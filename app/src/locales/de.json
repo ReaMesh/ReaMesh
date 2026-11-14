@@ -499,6 +499,7 @@
   "openInReaperInSession": "Verlasse die Session, um ein anderes Projekt zu öffnen",
   "openInReaperNoReaper": "REAPER läuft nicht",
   "showInExplorer": "Im Explorer zeigen",
+  "showInFileManager": "Im Dateimanager zeigen",
   "lastSession": "Letzte Session",
   "lastSessionLeft": "Du hast die Session verlassen",
   "lastSessionBack": "Die Session ist wieder offen",
