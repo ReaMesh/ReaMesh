@@ -2023,6 +2023,7 @@ constexpr CursorHash kCursorHashes[] = {
     {0x2d7fb55bd125cb69ull, "size-border"},
     {0xbf4312a6e281471dull, "size-right"},
     {0xff82ae56ec42c8fdull, "border_right"},
+    {0xf0cb5fdb0570f8d1ull, "arrowcop"},
     {0xb5d9ed37c8ca66f0ull, "curve_fadein"},
     {0xa3ef47902fdb70fdull, "curve_fadeout"},
     {0x9fd559a687d88397ull, "adjustfade2"},

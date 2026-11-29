@@ -298,12 +298,15 @@ struct CursorName {
   const char* file;  // REAPER's cursor resource / file name
   const char* key;   // glyph key
 };
+// The fades: arrowcop / adjustfade2 drag the length of a fade-in / fade-out
+// (its shape with a double arrow), curve_fadein / curve_fadeout bend its curve.
 inline constexpr CursorName kCursorNames[] = {
-    {"size-left", "trim_l"},       {"border_left", "trim_l"},      {"size-border", "trim_m"},
-    {"size-right", "trim_r"},      {"border_right", "trim_r"},     {"curve_fadein", "fade_in"},
-    {"curve_fadeout", "fade_out"}, {"adjustfade2", "fade_curve"},  {"fade_width", "fade_len"},
-    {"curve_fadeinout_l_r", "xfade"}, {"xfade_move", "xfade_move"}, {"arrowslip", "slip"},
-    {"razor", "razor"},            {"razor_move", "razor_move"},   {"razor_copy", "razor_copy"},
+    {"size-left", "trim_l"},          {"border_left", "trim_l"},       {"size-border", "trim_m"},
+    {"size-right", "trim_r"},         {"border_right", "trim_r"},      {"arrowcop", "fade_in"},
+    {"adjustfade2", "fade_out"},      {"curve_fadein", "fade_curve"},  {"curve_fadeout", "fade_curve"},
+    {"fade_width", "fade_len"},       {"curve_fadeinout_l_r", "xfade"}, {"xfade_move", "xfade_move"},
+    {"arrowslip", "slip"},            {"razor", "razor"},              {"razor_move", "razor_move"},
+    {"razor_copy", "razor_copy"},
 };
 
 }  // namespace cursor_glyphs
