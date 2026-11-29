@@ -9,13 +9,13 @@ Downloads and install notes are on the
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.3.0-banner-dark.png">
-  <img alt="ReaMesh 1.3: a REAPER project next to the ReaMesh window asking whether to join Nightfall, with three missing plugins listed first, how many tracks use each and where to get them" src="proprietary/changelog/1.3.0-banner-light.png">
+  <img alt="ReaMesh 1.3: the ReaMesh window asking whether to join Nightfall, with three missing plugins listed first, how many tracks use each and where to get them, next to the session where Sam joined without plugins and shows as view only" src="proprietary/changelog/1.3.0-banner-light.png">
 </picture>
 
 ReaMesh 1.3 works with 1.2. Sessions can mix both versions, so there is no need for
 everyone to update at the same time.
 
-### See what's missing before you join
+### Missing plugins, and where to get them
 
 The join dialog now lists the plugins you don't have first, with how many tracks
 use each one and a link to where you can get it. If you have a plugin, but in
