@@ -23,7 +23,12 @@ handles sessions, invitations and setup alongside REAPER.
 
 You'll need REAPER 7.12 or newer and the ReaMesh app on each computer. See
 [Releases](https://github.com/ReaMesh/ReaMesh/releases) for packaged builds, or
-[build from source](#building-from-source).
+[build from source](#building-from-source). On macOS you can also install it
+with [Homebrew](https://github.com/ReaMesh/homebrew-tap):
+
+```sh
+brew install --cask reamesh/tap/reamesh
+```
 
 1. Open ReaMesh and follow the setup to install its bundled REAPER extension.
    If your REAPER resource folder isn't found, select it manually.
