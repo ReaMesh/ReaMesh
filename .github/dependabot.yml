@@ -9,6 +9,12 @@ updates:
       # pass on a newer release.
       - dependency-name: yrs
         versions: [">=0.27"]
+      # windows follows the version tao pulls in, and windows-future has to
+      # match it; a newer pair only builds once tao moves.
+      - dependency-name: windows
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: windows-future
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       cargo:
         update-types: [minor, patch]
