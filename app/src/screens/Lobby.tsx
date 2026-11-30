@@ -1358,11 +1358,23 @@ function ReconnectRow({ log, port }: { log: ExtState["log"]; port: number | null
 }
 
 /** Why the session ended, in the block under the session's name. */
-function lastSessionReason(reason: LogEntry): string {
+function lastSessionReason(reason: LogEntry, retry: RetryOutcome): string {
   // The name is right above it: the block needs no second one.
-  const text = reason.code === "reconnect_failed" ? t("lastSessionRetryFailed") : localizeLogEntry(reason);
+  const text =
+    reason.code !== "reconnect_failed"
+      ? localizeLogEntry(reason)
+      : retry === "back"
+        ? t("lastSessionBack")
+        : retry === "unreachable"
+          ? t("lastSessionUnreachable")
+          : t("lastSessionGone");
   return text.replace(/\.$/, "");
 }
+
+/** After the automatic rejoin gave up: the session is announced on this
+ *  network again, it was joined by link (so this network can't tell whether
+ *  it still runs), or it is no longer announced here. */
+type RetryOutcome = "back" | "unreachable" | "gone";
 
 /** The session that just ended: why, the way back, and the copy it left. Stays
  *  until it is closed or something new starts. */
@@ -1395,6 +1407,12 @@ function LastSessionBlock({
   // The folder itself is what's in the way: from here on the dialog has to ask.
   // Through the session's own card, or for a host beyond this network through
   // the invite card, with the code that led here.
+  const retry: RetryOutcome =
+    lastJoin && sessions.some((s) => s.session_id === lastJoin.session_id)
+      ? "back"
+      : lastJoin?.ticket
+        ? "unreachable"
+        : "gone";
   const joinAgain =
     isCopyRefusal(last.reason) && lastJoin
       ? sessions.some((s) => s.session_id === lastJoin.session_id)
@@ -1435,7 +1453,9 @@ function LastSessionBlock({
             <div className="min-w-0 flex-1">
               <p className="truncate text-[13px] font-semibold">{last.name}</p>
               {last.reason ? (
-                <p className="text-[12px] text-amber-500">{lastSessionReason(last.reason)}</p>
+                <p className={cn("text-[12px]", retry === "back" ? "text-muted-foreground" : "text-amber-500")}>
+                  {lastSessionReason(last.reason, retry)}
+                </p>
               ) : (
                 <p className="text-[12px] text-muted-foreground">{t("lastSessionLeft")}</p>
               )}
@@ -1447,7 +1467,7 @@ function LastSessionBlock({
                 className="h-7 shrink-0 px-3 text-[12px]"
                 onClick={() => send({ cmd: "reconnect" }, port ?? undefined)}
               >
-                {t("reconnectAction")}
+                {last.reason?.code === "reconnect_failed" ? t("tryAgain") : t("reconnectAction")}
               </Button>
             )}
             {joinAgain && (
