@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { inkFor } from "./colors";
 import { formatBytes, reaperVersionKey } from "./format";
-import { hostSeenCount, recordHostJoin } from "./knownHosts";
+import { familiarFirst, hostSeenCount, recordHostJoin } from "./knownHosts";
 import { localizeLogEntry } from "./log";
 import { DEFAULT_CUSTOM_FOLDER, cleanRelativeFolder as cleanFolder, expandFolderTemplate } from "./mediaFolder";
 import { initials, nameNumber, normalizeState, type Peer } from "./types";
@@ -168,5 +168,15 @@ describe("nameNumber", () => {
     expect(ps.map((p) => nameNumber(p, ps))).toEqual([3, null, 2]);
     const rev = [...ps].reverse();
     expect(rev.map((p) => nameNumber(p, rev))).toEqual([2, null, 3]);
+  });
+});
+
+describe("familiarFirst", () => {
+  beforeEach(() => localStorage.clear());
+  it("puts hosts joined before first and keeps the rest in order", () => {
+    recordHostJoin("b");
+    recordHostJoin("c");
+    recordHostJoin("c");
+    expect(familiarFirst(["a", "b", "d", "c"], (x) => x)).toEqual(["c", "b", "a", "d"]);
   });
 });

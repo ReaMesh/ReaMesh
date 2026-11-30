@@ -41,3 +41,10 @@ export function recordHostJoin(peerId: string): void {
     // localStorage unavailable: the dialog just stays on "never joined".
   }
 }
+
+/** Hosts this machine has joined before come first, the most joined on top;
+ *  everyone else keeps the order they arrived in. */
+export function familiarFirst<T>(list: T[], owner: (item: T) => string): T[] {
+  const seen = new Map(list.map((x) => [x, hostSeenCount(owner(x))]));
+  return [...list].sort((a, b) => seen.get(b)! - seen.get(a)!);
+}

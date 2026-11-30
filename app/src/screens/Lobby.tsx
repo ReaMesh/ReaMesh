@@ -50,7 +50,7 @@ import {
   type RelayRow,
   type RelaySection,
 } from "@/lib/relayLists";
-import { recordHostJoin } from "@/lib/knownHosts";
+import { recordHostJoin, familiarFirst } from "@/lib/knownHosts";
 import { formatBytes } from "@/lib/format";
 import { t } from "@/lib/i18n";
 import { relayHost } from "@/lib/relay";
@@ -1542,7 +1542,7 @@ function RelaySessions({
         </SectionLabel>
         <Group>
           <AnimatePresence initial={false}>
-            {rows.map((row, i) => (
+            {familiarFirst(rows, (r) => r.session.owner).map((row, i) => (
               <ListSlot key={row.session.session_id}>
                 {i > 0 && <Divider />}
                 <SessionCard
@@ -1702,9 +1702,12 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
   const relay = useActiveInstance()?.relay;
   const relayLists = relay?.lists ?? {};
   const { sections, contested } = relaySections(relays, relayLists, state.sessions);
-  const sessions = contested.size
-    ? state.sessions.map((s) => (contested.has(s.session_id) ? { ...s, contested: true } : s))
-    : state.sessions;
+  const sessions = familiarFirst(
+    contested.size
+      ? state.sessions.map((s) => (contested.has(s.session_id) ? { ...s, contested: true } : s))
+      : state.sessions,
+    (s) => s.owner,
+  );
   const count = sessions.length;
   // An empty local network says nothing while a relay has sessions to show.
   const showLan = count > 0 || !sections.some((s) => s.rows.length > 0);
