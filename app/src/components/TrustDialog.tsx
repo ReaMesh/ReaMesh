@@ -470,7 +470,7 @@ export function TrustDialog({
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             {t("cancel")}
           </Button>
-          <Button disabled={noRoom || found === undefined} onClick={() => onJoin(nofx, into)}>
+          <Button data-default disabled={noRoom || found === undefined} onClick={() => onJoin(nofx, into)}>
             <SwapText value={nofx ? "view" : "join"}>{t(nofx ? "joinViewOnly" : "joinAnyway")}</SwapText>
           </Button>
         </DialogFooter>

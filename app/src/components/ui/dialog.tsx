@@ -82,6 +82,19 @@ function DialogContent({
           ;(e.currentTarget as HTMLElement | null)?.focus()
         }}
         {...props}
+        // Enter while nothing inside has focus presses the dialog's default
+        // button (marked `data-default`), so a dialog that opens with focus on
+        // itself still answers to the keyboard. A focused control keeps Enter.
+        onKeyDown={(e) => {
+          props.onKeyDown?.(e)
+          if (e.defaultPrevented || e.key !== "Enter" || e.target !== e.currentTarget) return
+          const btn = (e.currentTarget as HTMLElement).querySelector<HTMLButtonElement>(
+            "button[data-default]"
+          )
+          if (!btn || btn.disabled) return
+          e.preventDefault()
+          btn.click()
+        }}
       >
         {children}
         {showCloseButton && (

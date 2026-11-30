@@ -274,6 +274,22 @@ function InviteCode({
 }) {
   const [copied, setCopied] = useState(false);
   const [reveal, setReveal] = useState(false);
+  // Cmd/Ctrl+C anywhere on this screen copies the invite, as long as nothing
+  // else would be copied: no selected text, no text field, no dialog open.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "c") return;
+      if (window.getSelection()?.toString()) return;
+      const el = document.activeElement;
+      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return;
+      if (el instanceof HTMLElement && el.isContentEditable) return;
+      if (document.querySelector('[role="dialog"], [role="menu"]')) return;
+      e.preventDefault();
+      void copyText(ticket).then((ok) => (ok ? setCopied(true) : setReveal(true)));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ticket]);
   useEffect(() => {
     if (!copied) return;
     const id = setTimeout(() => setCopied(false), 2500);

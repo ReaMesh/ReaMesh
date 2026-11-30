@@ -72,7 +72,7 @@ export function RelayLinkDialog({ hosting }: { hosting: boolean }) {
           <Button variant="secondary" onClick={clearRelayLink}>
             {t("cancel")}
           </Button>
-          <Button onClick={() => add().catch((e) => toast.error(String(e)))}>
+          <Button data-default onClick={() => add().catch((e) => toast.error(String(e)))}>
             {t("relayAddShort")}
           </Button>
         </DialogFooter>

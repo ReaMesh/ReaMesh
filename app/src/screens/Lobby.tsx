@@ -1223,6 +1223,8 @@ function HostCard({
               {t("cancel")}
             </Button>
             <Button
+              // Enter confirms the plain case only; a real problem needs a click.
+              data-default={!(w && (w.cloud || !!w.loose || (w.files > 0 && w.free_known && !w.enough))) || undefined}
               onClick={() => {
                 dismissWarning();
                 host(true);
