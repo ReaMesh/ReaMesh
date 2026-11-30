@@ -18,7 +18,7 @@ import { TrackLabel } from "@/components/TrackLabel";
 import { t, useLang } from "@/lib/i18n";
 import { takeLockExplain } from "@/lib/lockExplain";
 import { localizeLogEntry, reconnectingText } from "@/lib/log";
-import { displayName, type Peer, type PingEntry } from "@/lib/types";
+import { displayName, nameNumber, type Peer, type PingEntry } from "@/lib/types";
 import { useOverlaySettings } from "@/lib/overlaySettings";
 import { cn } from "@/lib/utils";
 import { useOverlayState } from "./useOverlayState";
@@ -37,11 +37,14 @@ const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
 // stopped responding is dimmed; the tooltip says why.
 function PeerRow({
   peer,
+  number,
   onReveal,
   onFollow,
   followsYou = false,
 }: {
   peer: Peer;
+  /** Set when someone else in the session has the same name ("Ben 2"). */
+  number?: number | null;
   onReveal?: (peer: Peer) => void;
   /** Left out for the person you already follow. */
   onFollow?: (peer: Peer) => void;
@@ -118,6 +121,11 @@ function PeerRow({
           <PeerAvatar peer={peer} size="xs" />
           <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
             <span className="truncate text-[12px] font-medium">{displayName(peer)}</span>
+            {number != null && (
+              <span className="shrink-0 text-[12px] font-medium text-muted-foreground tabular-nums">
+                {number}
+              </span>
+            )}
             {peer.is_self && (
               <span className="shrink-0 text-[11px] text-muted-foreground">{t("youBadge")}</span>
             )}
@@ -704,6 +712,7 @@ export function Overlay({ port }: { port: number | null }) {
                             <PeerRow
                               key={p.id}
                               peer={p}
+                              number={nameNumber(p, peers)}
                               onReveal={reveal}
                               onFollow={p.id === followingId ? undefined : follow}
                               followsYou={!p.is_self && !!self && p.follow === self.id}

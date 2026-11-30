@@ -355,6 +355,18 @@ export function displayName(p: Peer): string {
   return t("guest");
 }
 
+/** When two people in a session go by the same name, every one after the first
+ *  gets a number ("Ben", "Ben 2"). Ordered by peer id, so every roster in the
+ *  session numbers them alike. null for a unique name and for the first one. */
+export function nameNumber(p: Peer, peers: Peer[]): number | null {
+  const key = (x: Peer) => displayName(x).trim().toLocaleLowerCase();
+  const k = key(p);
+  const same = peers.filter((x) => key(x) === k).map((x) => x.id);
+  if (same.length < 2) return null;
+  const rank = [...new Set(same)].sort().indexOf(p.id);
+  return rank > 0 ? rank + 1 : null;
+}
+
 /** Normalize array fields at the process boundary. The extension versions
  *  independently of the app, so missing or malformed arrays must not reach
  *  components that call map or filter without further checks. */

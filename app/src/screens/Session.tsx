@@ -30,7 +30,7 @@ import { useRelays } from "@/lib/relays";
 import { ticketAddrs, ticketReach } from "@/lib/ticket";
 import { relayAbout } from "@/lib/relays";
 import { noticeApplies, noticeLine, relayNotes, type RelayAbout } from "@/lib/relayInfo";
-import { displayName, type ExtState, type Peer, type RelayStatus } from "@/lib/types";
+import { displayName, nameNumber, type ExtState, type Peer, type RelayStatus } from "@/lib/types";
 import { cn, focusRing } from "@/lib/utils";
 
 /** What someone else is doing right now, as one line of text, most urgent
@@ -116,6 +116,7 @@ function PeerRow({
   onBan?: () => void;
 }) {
   const name = displayName(peer);
+  const number = nameNumber(peer, peers);
   const onTrack = peer.track != null && peer.track > 0;
   // Click-to-jump, same as the overlay HUD: only meaningful for someone else
   // who's actually on a track.
@@ -154,6 +155,11 @@ function PeerRow({
           <div className="flex min-w-0 flex-1 flex-col gap-px">
             <div className="flex min-w-0 items-baseline gap-1.5">
               <span className="truncate text-[13px] font-semibold">{name}</span>
+              {number != null && (
+                <span className="shrink-0 text-[13px] font-semibold text-muted-foreground tabular-nums">
+                  {number}
+                </span>
+              )}
               {peer.is_self && (
                 <span className="shrink-0 text-[12px] text-muted-foreground">{t("youBadge")}</span>
               )}

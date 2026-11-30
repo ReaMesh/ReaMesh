@@ -4,7 +4,7 @@ import { formatBytes, reaperVersionKey } from "./format";
 import { hostSeenCount, recordHostJoin } from "./knownHosts";
 import { localizeLogEntry } from "./log";
 import { DEFAULT_CUSTOM_FOLDER, cleanRelativeFolder as cleanFolder, expandFolderTemplate } from "./mediaFolder";
-import { initials, normalizeState } from "./types";
+import { initials, nameNumber, normalizeState, type Peer } from "./types";
 
 describe("initials", () => {
   it("is the name's first letter, uppercased", () => {
@@ -148,5 +148,25 @@ describe("DEFAULT_CUSTOM_FOLDER", () => {
     const at = new Date(2026, 2, 7);
     expect(expandFolderTemplate(DEFAULT_CUSTOM_FOLDER, { project: "Nightfall", author: "", at })).toBe("Nightfall Media");
     expect(expandFolderTemplate(DEFAULT_CUSTOM_FOLDER, { project: "", author: "", at })).toBe("Media");
+  });
+});
+
+describe("nameNumber", () => {
+  const peer = (id: string, name: string): Peer => ({
+    id,
+    name,
+    color: "#ffffff",
+    is_self: false,
+    is_owner: false,
+  });
+  it("leaves unique names alone", () => {
+    const ps = [peer("a", "Ben"), peer("b", "Lena")];
+    expect(ps.map((p) => nameNumber(p, ps))).toEqual([null, null]);
+  });
+  it("numbers the same name by peer id, whatever the list order", () => {
+    const ps = [peer("c", "Ben"), peer("a", "ben "), peer("b", "Ben")];
+    expect(ps.map((p) => nameNumber(p, ps))).toEqual([3, null, 2]);
+    const rev = [...ps].reverse();
+    expect(rev.map((p) => nameNumber(p, rev))).toEqual([2, null, 3]);
   });
 });
