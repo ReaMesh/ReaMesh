@@ -1620,6 +1620,32 @@ fn ensure_hud_overlay(app: &AppHandle, port: u16, pid: u32) -> Result<(), String
     Ok(())
 }
 
+/// Let the HUD take keystrokes while it shows a text field (the ping note),
+/// and hand them back to REAPER when the field closes. The HUD otherwise never
+/// takes focus, so clicking it doesn't pull REAPER out of the foreground.
+#[tauri::command]
+fn overlay_interactive(app: AppHandle, on: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.run_on_main_thread(move || native_overlay::set_interactive(on));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = &app;
+        overlay_panel_win::set_interactive(on);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        // A plain window here: focusing it is enough, and closing the field
+        // leaves the focus to the window manager.
+        if on {
+            if let Some(w) = app.get_webview_window("overlay") {
+                let _ = w.set_focus();
+            }
+        }
+    }
+}
+
 /// Close the presence overlay (on leaving/stopping a session).
 #[tauri::command]
 fn close_overlay(app: AppHandle) -> Result<(), String> {
@@ -2019,6 +2045,7 @@ pub fn run() {
             show_system_menu,
             open_overlay,
             close_overlay,
+            overlay_interactive,
             get_reaper_path,
             set_reaper_path,
             get_language,

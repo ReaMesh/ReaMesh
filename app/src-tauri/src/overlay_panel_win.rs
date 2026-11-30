@@ -308,6 +308,28 @@ pub fn attach(hwnd: isize, scale: f64, reaper_pid: u32) {
     std::thread::spawn(follow_loop);
 }
 
+/// Let the HUD take the keyboard for its text field (on), or give it back to
+/// REAPER (off). NOACTIVATE comes off only for as long as the field is open;
+/// while it is the foreground window the follow loop counts it as REAPER.
+pub fn set_interactive(on: bool) {
+    let hwnd = OVERLAY.load(Ordering::SeqCst);
+    if hwnd == 0 {
+        return;
+    }
+    let overlay = HWND(hwnd as *mut _);
+    unsafe {
+        let ex = GetWindowLongPtrW(overlay, GWL_EXSTYLE);
+        let noactivate = WS_EX_NOACTIVATE.0 as isize;
+        if on {
+            SetWindowLongPtrW(overlay, GWL_EXSTYLE, ex & !noactivate);
+            let _ = SetForegroundWindow(overlay);
+        } else {
+            SetWindowLongPtrW(overlay, GWL_EXSTYLE, ex | noactivate);
+            let _ = activate_reaper(REAPER_PID.load(Ordering::SeqCst));
+        }
+    }
+}
+
 /// Stop following. The window itself is closed by the caller.
 pub fn detach() {
     RUNNING.store(false, Ordering::SeqCst);

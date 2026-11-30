@@ -149,6 +149,8 @@
   "pingKeep": "Als Marker setzen",
   "pingKept": "Marker gesetzt",
   "pingFrom": "Ping von {name}",
+  "pingNote": "Ping mit Notiz",
+  "pingNotePlaceholder": "Notiz, dann Enter",
   "stopFollowing": "Nicht mehr folgen",
   "followingName": "Du folgst {name}",
   "followPerson": "{name} folgen",

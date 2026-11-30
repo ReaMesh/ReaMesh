@@ -8,7 +8,8 @@
 
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
-import { BookmarkPlus, ChevronUp, Eye, Flag } from "lucide-react";
+import { BookmarkPlus, ChevronUp, Eye, Flag, MessageSquareText } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
 import { emitTo } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { Hint, HintProvider, ROSTER_DELAY } from "@/components/Hint";
@@ -32,6 +33,8 @@ const WIDTH = 232;
 const MAX_HEIGHT_FRACTION = 0.5;
 /// Floor for the clamp, so a tiny/odd monitor report can't collapse the HUD.
 const MIN_MAX_HEIGHT = 160;
+/** A ping note is a few words; the extension caps the name at 200 bytes. */
+const PING_NOTE_MAX = 60;
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
 
 // One person per row: face, name (plus "you" and the host's crown), and at
@@ -512,10 +515,27 @@ export function Overlay({ port }: { port: number | null }) {
     const id = setTimeout(() => setPinged(false), PINGED_MS);
     return () => clearTimeout(id);
   }, [pinged]);
-  const sendPing = () => {
+  const sendPing = (note = "") => {
     if (pinged || !self) return;
-    send({ cmd: "share_marker", name: displayName(self) });
+    // A note travels in the ping's name, which the rows show and "keep as
+    // marker" names the marker after; without one it is the sender's name.
+    send({ cmd: "share_marker", name: note.trim() || displayName(self) });
     setPinged(true);
+  };
+  // The note field: the HUD takes the keyboard only while it is open.
+  const [noting, setNoting] = useState(false);
+  const [note, setNote] = useState("");
+  const noteRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!noting) return;
+    invoke("overlay_interactive", { on: true })
+      .then(() => noteRef.current?.focus())
+      .catch(() => {});
+    return () => void invoke("overlay_interactive", { on: false }).catch(() => {});
+  }, [noting]);
+  const closeNote = () => {
+    setNoting(false);
+    setNote("");
   };
   // Pointing at someone else while following switches to them.
   const follow = (peer: Peer) => send({ cmd: "follow", peer_id: peer.id });
@@ -763,23 +783,64 @@ export function Overlay({ port }: { port: number | null }) {
                           {t("endFollow")}
                         </button>
                       </div>
+                    ) : noting ? (
+                      <form
+                        className="flex h-7 items-center gap-1 pl-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          sendPing(note);
+                          closeNote();
+                        }}
+                      >
+                        <Flag className="size-3.5 shrink-0 text-foreground/65" aria-hidden="true" />
+                        <input
+                          ref={noteRef}
+                          autoFocus
+                          value={note}
+                          maxLength={PING_NOTE_MAX}
+                          onChange={(e) => setNote(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              closeNote();
+                            }
+                          }}
+                          onBlur={closeNote}
+                          placeholder={t("pingNotePlaceholder")}
+                          aria-label={t("pingNote")}
+                          className="h-6 min-w-0 flex-1 bg-transparent px-1 text-[11.5px] outline-none placeholder:text-muted-foreground"
+                        />
+                      </form>
                     ) : (
-                      <Hint label={t("shareMarkerTitle")}>
-                        <button
-                          type="button"
-                          onClick={sendPing}
-                          className="flex h-7 w-full items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          <SwapIcon value={pinged ? "check" : "flag"} from={pinged ? 0.85 : 0.25} className="size-3.5">
-                            {pinged ? (
-                              <DrawnCheck className="size-3.5 text-found" />
-                            ) : (
-                              <Flag className="size-3.5" aria-hidden="true" />
-                            )}
-                          </SwapIcon>
-                          {t("markerTool")}
-                        </button>
-                      </Hint>
+                      <div className="flex items-center gap-0.5">
+                        <Hint label={t("shareMarkerTitle")}>
+                          <button
+                            type="button"
+                            onClick={() => sendPing()}
+                            className="flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <SwapIcon value={pinged ? "check" : "flag"} from={pinged ? 0.85 : 0.25} className="size-3.5">
+                              {pinged ? (
+                                <DrawnCheck className="size-3.5 text-found" />
+                              ) : (
+                                <Flag className="size-3.5" aria-hidden="true" />
+                              )}
+                            </SwapIcon>
+                            {t("markerTool")}
+                          </button>
+                        </Hint>
+                        <Hint label={t("pingNote")}>
+                          <button
+                            type="button"
+                            onClick={() => setNoting(true)}
+                            disabled={pinged}
+                            aria-label={t("pingNote")}
+                            className="grid size-7 shrink-0 place-items-center rounded-md text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-40"
+                          >
+                            <MessageSquareText className="size-3.5" aria-hidden="true" />
+                          </button>
+                        </Hint>
+                      </div>
                     )}
                   </div>
                   {/* Below the footer, so a new one never moves anything under the pointer. */}
