@@ -282,6 +282,8 @@
   "profile": "Profil",
   "trustHostLabel": "Host",
   "trustSizeLabel": "Größe",
+  "trustViaRelay": "über das Relay",
+  "trustViaRelayHint": "Es gibt noch keine direkte Verbindung zum Host, daher zählt der Download zum Datenvolumen des Relays.",
   "hostSeenTimes": "{count}× beigetreten",
   "hostSeenNever": "noch nie beigetreten",
   "joinModeLabel": "Plugins",

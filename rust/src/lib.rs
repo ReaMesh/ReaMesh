@@ -7803,6 +7803,12 @@ async fn run_network(
                                             preview["free"] = json!(free);
                                             preview["enough"] = json!(needed.saturating_add(DISK_RESERVE) <= free);
                                         }
+                                        // How the host is reached right now: "relay" when
+                                        // only a circuit carries it, so the download
+                                        // would cost the relay's traffic (a hole punch
+                                        // may still find a direct path).
+                                        let link = shared.links.lock().unwrap().get(&peer).map_or("", |l| l.label());
+                                        preview["link"] = json!(link);
                                         (true, preview)
                                     }
                                     _ => (false, JsonValue::Null),

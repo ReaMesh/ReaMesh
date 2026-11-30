@@ -378,6 +378,15 @@ export function TrustDialog({
             {totalBytes > 0 && (
               <DialogFact label={t("trustSizeLabel")}>
                 <span className="tabular-nums">{formatBytes(totalBytes)}</span>
+                {/* The relay carries the download for now: it costs that
+                    relay's traffic, and may be slower. */}
+                {preview?.link === "relay" && (preview.needed ?? totalBytes) > 0 && (
+                  <Hint label={t("trustViaRelayHint")}>
+                    <span className="shrink-0 font-normal text-muted-foreground">
+                      {t("trustViaRelay")}
+                    </span>
+                  </Hint>
+                )}
               </DialogFact>
             )}
             {noRoom && (

@@ -67,6 +67,9 @@ export interface SessionPreview {
   free?: number;
   /** `needed` fits in `free` with the download's reserve left over. */
   enough?: boolean;
+  /** How the host is reached at the moment of the check: "relay" when only a
+   *  relay circuit carries it (absent from an older extension). */
+  link?: string;
 }
 
 export interface SessionAd {
