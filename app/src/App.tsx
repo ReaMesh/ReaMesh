@@ -28,6 +28,7 @@ import { isWindows } from "@/lib/platform";
 import { localizeLogEntry } from "@/lib/log";
 import { getLastSession, lastSessionAfter, setLastSession } from "@/lib/lastSession";
 import { noteStarAskFrame } from "@/lib/starAsk";
+import { takeLockExplain } from "@/lib/lockExplain";
 import { pluginStatus, useInstalledPlugins } from "@/lib/plugins";
 import { isInviteLink } from "@/lib/ticket";
 import { isRelayCode } from "@/lib/relay";
@@ -257,11 +258,9 @@ function useOverrideToasts(state: ExtState | undefined, port: number | undefined
     port?: number;
     mode?: Mode;
     count: number;
-    lastAt: number;
     enteredAt: number;
   }>({
     count: 0,
-    lastAt: 0,
     enteredAt: 0,
   });
   useEffect(() => {
@@ -276,7 +275,6 @@ function useOverrideToasts(state: ExtState | undefined, port: number | undefined
       inSession &&
       sameSession &&
       count > prev.current.count &&
-      now - prev.current.lastAt > 4000 &&
       // Suppress conflict notices during the initial synchronization grace period.
       now - prev.current.enteredAt > 3000
     ) {
@@ -288,13 +286,21 @@ function useOverrideToasts(state: ExtState | undefined, port: number | undefined
       const holder = by
         ? state?.peers.find((p) => !p.is_self && displayName(p) === by)
         : undefined;
+      // One toast for a run of snap-backs: a later one replaces the text of the
+      // one still on screen instead of stacking under it.
+      const explain = takeLockExplain();
       toast(
         <span className="flex items-center gap-2.5">
           {holder && <PeerAvatar peer={holder} size="xs" />}
-          <span>{last ? localizeLogEntry(last) : t("editLocked")}</span>
+          <span>
+            {last ? localizeLogEntry(last) : t("editLocked")}
+            {explain && (
+              <span className="block text-muted-foreground">{t("editLockExplain")}</span>
+            )}
+          </span>
         </span>,
+        { id: "edit-locked", duration: explain ? 8000 : 4000 },
       );
-      prev.current.lastAt = now;
     }
     prev.current.mode = state?.mode;
     prev.current.port = port;

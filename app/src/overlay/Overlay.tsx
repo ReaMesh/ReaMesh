@@ -16,6 +16,7 @@ import { PeerAvatar } from "@/components/PeerAvatar";
 import { DrawnCheck, SwapIcon } from "@/components/Swap";
 import { TrackLabel } from "@/components/TrackLabel";
 import { t, useLang } from "@/lib/i18n";
+import { takeLockExplain } from "@/lib/lockExplain";
 import { localizeLogEntry, reconnectingText } from "@/lib/log";
 import { displayName, type Peer, type PingEntry } from "@/lib/types";
 import { useOverlaySettings } from "@/lib/overlaySettings";
@@ -385,7 +386,11 @@ export function Overlay({ port }: { port: number | null }) {
   // toasts it too, but that window is usually behind REAPER.
   const overridden = state?.overridden ?? 0;
   const lastOverridden = useRef<number | null>(null);
-  const [lockNotice, setLockNotice] = useState<{ text: string; by?: Peer } | null>(null);
+  const [lockNotice, setLockNotice] = useState<{
+    text: string;
+    by?: Peer;
+    explain: boolean;
+  } | null>(null);
   useEffect(() => {
     if (!state) return;
     const before = lastOverridden.current;
@@ -396,11 +401,12 @@ export function Overlay({ port }: { port: number | null }) {
     setLockNotice({
       text: last ? localizeLogEntry(last) : t("editLocked"),
       by: by ? state.peers.find((p) => !p.is_self && displayName(p) === by) : undefined,
+      explain: takeLockExplain(),
     });
   }, [overridden, state]);
   useEffect(() => {
     if (!lockNotice) return;
-    const id = setTimeout(() => setLockNotice(null), 4500);
+    const id = setTimeout(() => setLockNotice(null), lockNotice.explain ? 9000 : 4500);
     return () => clearTimeout(id);
   }, [lockNotice]);
 
@@ -613,7 +619,14 @@ export function Overlay({ port }: { port: number | null }) {
                 >
                   <div className="flex items-start gap-2 border-t border-white/10 px-2.5 py-2">
                     {lockNotice.by && <PeerAvatar peer={lockNotice.by} size="xs" />}
-                    <p className="min-w-0 flex-1 text-[11.5px] leading-snug">{lockNotice.text}</p>
+                    <p className="min-w-0 flex-1 text-[11.5px] leading-snug">
+                      {lockNotice.text}
+                      {lockNotice.explain && (
+                        <span className="mt-0.5 block text-muted-foreground">
+                          {t("editLockExplain")}
+                        </span>
+                      )}
+                    </p>
                   </div>
                 </motion.div>
               )}

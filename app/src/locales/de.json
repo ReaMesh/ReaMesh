@@ -201,6 +201,7 @@
   "editLockedTrack": "Deine Änderung an „{track}“ wurde rückgängig gemacht, weil jemand anderes die Spur gerade bearbeitet.",
   "editLockedBy": "{by} bearbeitet das gerade.",
   "editLockedByTrack": "{by} bearbeitet gerade „{track}“.",
+  "editLockExplain": "Wer etwas zuerst bearbeitet, hält es bis 2 Sekunden nach der letzten Änderung.",
   "peerTrackAdded": "Spur „{name}“ hinzugefügt",
   "peerTrackAddedUnnamed": "Eine Spur wurde hinzugefügt",
   "peerTrackRemoved": "Spur „{name}“ entfernt",
