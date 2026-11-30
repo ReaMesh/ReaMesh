@@ -31,6 +31,7 @@ const CODE_KEYS: Partial<Record<string, MsgKey>> = {
   media_timeout: "logMediaTimeout",
   copy_not_saved: "logCopyNotSaved",
   copy_opened: "logCopyOpened",
+  plugins_loading: "logPluginsLoading",
   open_in_session: "logOpenInSession",
   open_copy_failed: "logOpenCopyFailed",
   copy_not_opened: "logCopyNotOpened",
@@ -79,7 +80,9 @@ const CODE_KEYS: Partial<Record<string, MsgKey>> = {
 
 /** "Reconnecting to …", named from the newest `reconnecting` entry of the log. */
 export function reconnectingText(log: LogEntry[]): string {
-  const name = [...log].reverse().find((e) => e.code === "reconnecting")?.params?.name;
+  const name = [...log]
+    .reverse()
+    .find((e) => e.code === "reconnecting" || e.code === "plugins_loading")?.params?.name;
   return name ? t("reconnectingTo", { name: String(name) }) : t("reconnectingBanner");
 }
 

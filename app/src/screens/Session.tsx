@@ -525,6 +525,12 @@ export function Session({
     if (confirmStop && others <= 0) setConfirmStop(false);
   }, [confirmStop, others]);
 
+  const [confirmPlugins, setConfirmPlugins] = useState(false);
+  const loadPlugins = () => {
+    setConfirmPlugins(false);
+    send({ cmd: "load_plugins" }, port ?? undefined);
+  };
+
   const self = state.peers.find((p) => p.is_self);
   const loading = !hosting && !!state.loading;
   const banName = banTarget ? displayName(banTarget) : "";
@@ -537,7 +543,23 @@ export function Session({
         <h2 className="truncate text-[21px] leading-tight font-semibold tracking-[-0.015em]">
           {state.session || t("sessionFallback")}
         </h2>
-        {state.nofx && <p className="text-[12px] text-muted-foreground">{t("nofxSub")}</p>}
+        {state.nofx && (
+          <p className="flex items-baseline gap-2 text-[12px] text-muted-foreground">
+            <span className="min-w-0 truncate">{t("nofxSub")}</span>
+            {/* Leaves and rejoins the same session with plugins: a trust
+                question, asked again here. */}
+            <button
+              type="button"
+              onClick={() => setConfirmPlugins(true)}
+              className={cn(
+                "shrink-0 rounded font-medium text-foreground/80 transition-colors hover:text-foreground",
+                focusRing,
+              )}
+            >
+              {t("loadPlugins")}
+            </button>
+          </p>
+        )}
       </header>
 
       <AnimatePresence initial={false}>
@@ -619,6 +641,21 @@ export function Session({
             <Button variant="destructive" onClick={ban}>
               {t("banConfirm")}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmPlugins} onOpenChange={setConfirmPlugins}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("loadPluginsTitle")}</DialogTitle>
+            <DialogDescription>{t("loadPluginsBody")}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setConfirmPlugins(false)}>
+              {t("cancel")}
+            </Button>
+            <Button onClick={loadPlugins}>{t("loadPlugins")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

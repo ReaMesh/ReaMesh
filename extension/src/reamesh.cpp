@@ -6515,6 +6515,39 @@ static void startReconnect(const LastSession& session) {
   g_reconnect = std::move(rc);
 }
 
+// A view-only join (no plugins) asked to load the plugins after all: leave and
+// come back to the same session with them, through the auto-rejoin path (a
+// fresh swarm has to see the session's announce again, or re-dial its invite).
+// The files are already here, so the download only checks them. The app asks
+// the trust question first: from here on the host's plugins load.
+static void loadPlugins() {
+  if (g_mode != Mode::ClientActive || !g_noFx || !g_handle) return;
+  char* raw = reamesh_status(g_handle);
+  const json st = json::parse(raw ? raw : "{}", nullptr, false);
+  reamesh_free_string(raw);
+  if (!st.is_object()) return;
+  Reconnect rc;
+  rc.sessionId = jsonStr(st, "session_id");
+  rc.sessionName = jsonStr(st, "session_name");
+  if (rc.sessionName.empty()) rc.sessionName = "session";
+  rc.passphrase = g_joinPassphrase;
+  rc.ticket = g_joinTicket;
+  rc.dir = jsonStr(st, "dir");
+  if (rc.sessionId.empty() && rc.ticket.empty()) return;
+  leaveSession("", json::object(), "");  // silent, and a view-only copy isn't saved
+  g_noFx = false;
+  if (!startBrowse()) {
+    g_lastSession = static_cast<LastSession>(rc);
+    g_lastError = logEvent("host_lost", json::object(), "lost the connection to the host");
+    return;
+  }
+  rc.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+  logEvent("plugins_loading", {{"name", rc.sessionName}},
+           "joining \"" + rc.sessionName + "\" again with plugins");
+  g_lastSession = static_cast<LastSession>(rc);
+  g_reconnect = std::move(rc);
+}
+
 // Recover from a host crash or network interruption. If the host returns, the
 // session id remains valid and the staged download avoids duplicate transfers.
 // Keep watching the lobby and reuse the passphrase for a bounded retry window.
@@ -6982,6 +7015,8 @@ static void ctlDispatch(const json& cmd) {
       g_lastError = json();
       startReconnect(*g_lastSession);
     }
+  } else if (c == "load_plugins") {
+    loadPlugins();
   } else if (c == "open_confirm") {
     // The user read the "loads plugins that weren't listed" warning and chose
     // to continue: open the held-back download now.
