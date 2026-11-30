@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
 import { BookmarkPlus, ChevronUp, Eye, Flag } from "lucide-react";
+import { emitTo } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { Hint, HintProvider, ROSTER_DELAY } from "@/components/Hint";
 import { HostCrown } from "@/components/HostCrown";
@@ -18,7 +19,9 @@ import { TrackLabel } from "@/components/TrackLabel";
 import { t, useLang } from "@/lib/i18n";
 import { takeLockExplain } from "@/lib/lockExplain";
 import { localizeLogEntry, reconnectingText } from "@/lib/log";
-import { displayName, nameNumber, type Peer, type PingEntry } from "@/lib/types";
+import { displayName, nameNumber, type ExtState, type Peer, type PingEntry } from "@/lib/types";
+import { lastSessionAfter } from "@/lib/lastSession";
+import { copyDirName } from "@/lib/savedCopies";
 import { useOverlaySettings } from "@/lib/overlaySettings";
 import { cn } from "@/lib/utils";
 import { useOverlayState } from "./useOverlayState";
@@ -358,6 +361,28 @@ export function Overlay({ port }: { port: number | null }) {
             : ended;
     if (next !== ended) setEnded(next);
   }
+
+  // A guest's session ended on its own with a temporary copy behind: the notice
+  // offers to keep it, which the main window does (its folder dialog, its
+  // progress). Judged from the last frame of the session, as the Lobby does.
+  const prevFrame = useRef<ExtState | null>(null);
+  const [copyDir, setCopyDir] = useState("");
+  useEffect(() => {
+    if (!state) return;
+    const before = prevFrame.current;
+    prevFrame.current = state;
+    if (state.mode === "hosting" || state.mode === "client") {
+      setCopyDir("");
+      return;
+    }
+    if (before?.mode !== "client") return;
+    const last = lastSessionAfter(before, state, null);
+    setCopyDir(last && last.reason && last.dir && !last.linked ? copyDirName(last.dir) : "");
+  }, [state]);
+  const saveCopy = () => {
+    emitTo("main", "hud-save-copy", copyDir).catch(() => {});
+    setCopyDir("");
+  };
 
   const peers = state?.peers ?? [];
   const reveal = (peer: Peer) => send({ cmd: "reveal_peer", peer_id: peer.id });
@@ -813,8 +838,19 @@ export function Overlay({ port }: { port: number | null }) {
             transition={FOLD}
             className="overflow-hidden"
           >
-            <div onMouseDown={dragWindow} className="px-2.5 py-2 text-[11.5px] leading-snug">
-              {ended}
+            <div onMouseDown={dragWindow} className="flex items-center gap-2 py-2 pr-1.5 pl-2.5">
+              <p onMouseDown={dragWindow} className="min-w-0 flex-1 text-[11.5px] leading-snug">
+                {ended}
+              </p>
+              {copyDir && !state?.reconnecting && (
+                <button
+                  type="button"
+                  onClick={saveCopy}
+                  className="h-6 shrink-0 rounded px-1.5 text-[11.5px] font-semibold text-foreground transition-colors outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  {t("saveCopyAs")}
+                </button>
+              )}
             </div>
           </motion.div>
         )}

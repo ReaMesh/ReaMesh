@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -29,6 +30,7 @@ import { localizeLogEntry } from "@/lib/log";
 import { getLastSession, lastSessionAfter, setLastSession } from "@/lib/lastSession";
 import { noteStarAskFrame } from "@/lib/starAsk";
 import { takeLockExplain } from "@/lib/lockExplain";
+import { saveCopyAs } from "@/lib/savedCopies";
 import { pluginStatus, useInstalledPlugins } from "@/lib/plugins";
 import { isInviteLink } from "@/lib/ticket";
 import { isRelayCode } from "@/lib/relay";
@@ -549,6 +551,15 @@ export default function App() {
         setSettingsOpen(true);
       }),
       listen("menu:credits", () => setCreditsOpen(true)),
+      // The HUD's "Save as…" after a session ended: the folder dialog and the
+      // copy's progress belong to this window, so it comes to the front.
+      listen<string>("hud-save-copy", ({ payload }) => {
+        if (!payload) return;
+        invoke("show_main_window")
+          .then(() => getCurrentWindow().setFocus())
+          .catch(() => {});
+        void saveCopyAs(payload);
+      }),
     ];
     return () => {
       subs.forEach((un) => un.then((f) => f()));
