@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
-import { Ban, Copy, Ellipsis, Eye, EyeOff, LocateFixed, UserX } from "lucide-react";
+import { Ban, Copy, Ellipsis, Eye, EyeOff, LocateFixed, Share, UserX } from "lucide-react";
+import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,6 +25,7 @@ import { TrackLabel } from "@/components/TrackLabel";
 import { send, useConnections } from "@/lib/connection";
 import { forgetHostPass, getHostPass } from "@/lib/hostPass";
 import { t } from "@/lib/i18n";
+import { isMac } from "@/lib/platform";
 import { hostListNote, hostVisibleText, listRelays, useHiddenRelays } from "@/lib/relayLists";
 import type { RelayCode } from "@/lib/relay";
 import { useRelays } from "@/lib/relays";
@@ -298,20 +300,39 @@ function InviteCode({
   return (
     <InviteRow
       action={
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px] text-foreground/80"
-          onClick={async () => {
-            if (await copyText(ticket)) setCopied(true);
-            else setReveal(true);
-          }}
-        >
-          <SwapIcon value={copied ? "check" : "copy"} from={copied ? 0.85 : 0.25} className="size-3.5">
-            {copied ? <DrawnCheck className="size-3.5" /> : <Copy className="size-3.5" aria-hidden="true" />}
-          </SwapIcon>
-          <SwapText value={copied ? "copied" : "copy"}>{copied ? t("copied") : t("copy")}</SwapText>
-        </Button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {/* AirDrop, Messages, Mail: the system's share menu, anchored here. */}
+          {isMac && (
+            <Hint label={t("shareInvite")}>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={t("shareInvite")}
+                className="size-7 shrink-0 p-0 text-foreground/80"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  invoke("share_text", { text: ticket, x: r.x, y: r.y, w: r.width, h: r.height }).catch(() => {});
+                }}
+              >
+                <Share className="size-3.5" aria-hidden="true" />
+              </Button>
+            </Hint>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px] text-foreground/80"
+            onClick={async () => {
+              if (await copyText(ticket)) setCopied(true);
+              else setReveal(true);
+            }}
+          >
+            <SwapIcon value={copied ? "check" : "copy"} from={copied ? 0.85 : 0.25} className="size-3.5">
+              {copied ? <DrawnCheck className="size-3.5" /> : <Copy className="size-3.5" aria-hidden="true" />}
+            </SwapIcon>
+            <SwapText value={copied ? "copied" : "copy"}>{copied ? t("copied") : t("copy")}</SwapText>
+          </Button>
+        </div>
       }
     >
       {reveal ? (

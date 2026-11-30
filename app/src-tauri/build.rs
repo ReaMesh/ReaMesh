@@ -7,6 +7,7 @@ fn main() {
             .file("src/overlay_panel.m")
             .file("src/about_window.m")
             .file("src/ble.m")
+            .file("src/share.m")
             .flag("-fobjc-arc")
             .compile("reamesh_native");
         println!("cargo:rustc-link-lib=framework=Cocoa");
@@ -22,6 +23,7 @@ fn main() {
         println!("cargo:rerun-if-changed=src/about_window.h");
         println!("cargo:rerun-if-changed=src/ble.m");
         println!("cargo:rerun-if-changed=src/ble.h");
+        println!("cargo:rerun-if-changed=src/share.m");
     }
 
     build_info();

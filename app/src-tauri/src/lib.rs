@@ -906,6 +906,36 @@ fn focus_reaper(pid: u32) -> bool {
     }
 }
 
+/// Open the system share menu for `text` (the invite link) at the button the
+/// webview measured. macOS only; elsewhere the webview offers no Share button.
+#[tauri::command]
+fn share_text(window: tauri::WebviewWindow, text: String, x: f64, y: f64, w: f64, h: f64) {
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn reamesh_share_text(
+                ns_window: *mut std::ffi::c_void,
+                text: *const std::os::raw::c_char,
+                x: f64,
+                y: f64,
+                w: f64,
+                h: f64,
+            );
+        }
+        let Ok(text) = std::ffi::CString::new(text) else { return };
+        let win = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(ns) = win.ns_window() {
+                unsafe { reamesh_share_text(ns, text.as_ptr(), x, y, w, h) };
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, text, x, y, w, h);
+    }
+}
+
 /// Windows: the window's system menu at the pointer, for a right-click on our
 /// own title bar (the window is undecorated, so Windows doesn't offer it
 /// there). Only what the window can actually do is enabled: minimize and
@@ -2046,6 +2076,7 @@ pub fn run() {
             open_overlay,
             close_overlay,
             overlay_interactive,
+            share_text,
             get_reaper_path,
             set_reaper_path,
             get_language,
