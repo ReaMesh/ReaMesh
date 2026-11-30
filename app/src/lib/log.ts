@@ -31,6 +31,8 @@ const CODE_KEYS: Partial<Record<string, MsgKey>> = {
   media_timeout: "logMediaTimeout",
   copy_not_saved: "logCopyNotSaved",
   copy_opened: "logCopyOpened",
+  open_in_session: "logOpenInSession",
+  open_copy_failed: "logOpenCopyFailed",
   copy_not_opened: "logCopyNotOpened",
   copy_not_opened_playing: "logCopyNotOpenedPlaying",
   local_copy_changed: "logLocalCopyChanged",

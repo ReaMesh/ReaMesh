@@ -5792,6 +5792,44 @@ static void jumpTo(double pos) {
   UpdateArrange();
 }
 
+// The app's "Open in REAPER" for a joined or saved copy. Only a project file
+// whose folder carries ReaMesh's link sidecar (a copy this machine received),
+// and only outside a session, where switching the active project would turn
+// it into the shared one. A tab that already has it just comes to the front;
+// otherwise it opens in a tab of its own, leaving the current one alone.
+static void openProjectCopy(const std::string& path) {
+  if (g_mode != Mode::Idle && g_mode != Mode::Browsing) {
+    g_lastError = logEvent("open_in_session", json::object(),
+                           "Leave the session before opening another project");
+    return;
+  }
+  std::error_code ec;
+  const fs::path file = fsPath(path);
+  std::string ext = fsUtf8(file.extension());
+  std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)tolower(c); });
+  if (ext != ".rpp" || !fs::is_regular_file(file, ec) ||
+      !fs::is_regular_file(file.parent_path() / ".reamesh-link.json", ec) ||
+      fsUtf8(file.filename()) == ".reamesh-nofx.rpp") {
+    g_lastError = logEvent("open_copy_failed", json::object(), "That project could not be opened");
+    return;
+  }
+  for (int i = 0;; ++i) {
+    char buf[4096] = {0};
+    ReaProject* proj = EnumProjects(i, buf, sizeof(buf));
+    if (!proj) break;
+    if (buf[0] && fs::equivalent(fsPath(buf), file, ec)) {
+      SelectProjectInstance(proj);
+      return;
+    }
+  }
+  char cur[4096] = {0};
+  EnumProjects(-1, cur, sizeof(cur));
+  // An untitled, empty tab is reused; anything else keeps its tab.
+  if (cur[0] || CountTracks(nullptr) > 0) Main_OnCommand(40859, 0);  // New project tab
+  Main_openProject(fsUtf8(file).c_str());
+  g_groupNamesAt = -1;  // different project: the cached group names are stale
+}
+
 // A ping's "keep as marker": a normal project marker in the pinger's color,
 // so it syncs to everyone like any other marker. An ordinary local edit, with
 // an undo point of its own.
@@ -6949,6 +6987,8 @@ static void ctlDispatch(const json& cmd) {
     // to continue: open the held-back download now.
     if (!g_pendingOpenPath.empty() && g_mode == Mode::Downloading)
       finishDownload(g_pendingOpenPath);
+  } else if (c == "open_project") {
+    openProjectCopy(jsonStr(cmd, "path"));
   } else if (c == "retry_media") {
     retryMissingMedia();
   } else if (c == "share_marker") {

@@ -1334,6 +1334,8 @@ struct JoinedProject {
     owner: Option<String>,
     /// Stems of the project files inside, as REAPER reports an open project.
     projects: Vec<String>,
+    /// The linked project file (absolute), when the copy knows it.
+    file: Option<String>,
 }
 
 fn staging_root(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1395,7 +1397,9 @@ fn scan_joined(path: &Path, dir: String) -> JoinedProject {
         }
     }
     let link = links::read_link(path);
+    let file = link.as_ref().and_then(|l| links::project_file_info(path, l).0);
     JoinedProject {
+        file,
         kept: links::is_kept(path),
         project: link.as_ref().map(|l| l.project.clone()),
         owner: link.map(|l| l.owner),

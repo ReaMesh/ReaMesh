@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, FolderDown, LoaderCircle, Pin, Trash2, Unlink } from "lucide-react";
+import { AppWindow, ArrowLeft, FolderDown, LoaderCircle, Pin, Trash2, Unlink } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
-import { useConnections } from "@/lib/connection";
+import { send, useActiveInstance, useConnections } from "@/lib/connection";
 import { copyDaysLeft } from "@/lib/copyLink";
 import { formatBytes } from "@/lib/format";
 import { resolveLang, t, useLang } from "@/lib/i18n";
@@ -49,6 +49,39 @@ export interface JoinedProject {
   /** What it is a copy of, if it knows. */
   project?: string | null;
   owner?: string | null;
+  /** Its project file, absolute, when the copy knows which one it is. */
+  file?: string | null;
+}
+
+/** "Open in REAPER" for one copy: opens its project in a tab of the REAPER this
+ *  window talks to and brings REAPER to the front. Not during a session, where
+ *  another open project would become the shared one. */
+function OpenInReaper({ file, name }: { file?: string | null; name: string }) {
+  const instance = useActiveInstance();
+  if (!file) return null;
+  const mode = instance?.state?.mode;
+  const busy = mode === "hosting" || mode === "client" || mode === "downloading";
+  const reason = !instance?.state ? t("openInReaperNoReaper") : busy ? t("openInReaperInSession") : null;
+  return (
+    <Hint label={reason ?? t("openInReaper")}>
+      {/* A span keeps the hint working on a disabled button. */}
+      <span className="shrink-0">
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-label={`${t("openInReaper")}: ${name}`}
+          disabled={!!reason}
+          className="size-8 p-0 text-muted-foreground hover:text-foreground"
+          onClick={() => {
+            send({ cmd: "open_project", path: file }, instance?.port);
+            invoke("focus_reaper", { pid: instance?.pid ?? 0 }).catch(() => {});
+          }}
+        >
+          <AppWindow className="size-4" aria-hidden="true" />
+        </Button>
+      </span>
+    </Hint>
+  );
 }
 
 export const listJoinedProjects = () => invoke<JoinedProject[]>("joined_projects");
@@ -205,9 +238,15 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
                         )}
                       >
                         <p className="truncate text-[13px]">{copy.name}</p>
-                        <p className="truncate text-[12px] text-muted-foreground">{copy.path}</p>
+                        <p className="flex gap-3 truncate text-[12px] text-muted-foreground tabular-nums">
+                          {date(copy.modified ?? 0) && (
+                            <span className="shrink-0">{date(copy.modified ?? 0)}</span>
+                          )}
+                          <span className="truncate">{copy.path}</span>
+                        </p>
                       </button>
                     </Hint>
+                    <OpenInReaper file={copy.file} name={copy.name} />
                     <Hint label={t("unlink")}>
                       <Button
                         variant="ghost"
@@ -271,6 +310,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
                           </p>
                         </button>
                       </Hint>
+                      {!used && !inSession(p) && <OpenInReaper file={p.file} name={p.name} />}
                       <Hint label={t(p.kept ? "stopKeeping" : "keepCopy")}>
                         <Button
                           variant="ghost"

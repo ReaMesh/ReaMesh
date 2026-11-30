@@ -29,6 +29,12 @@ pub(crate) struct LinkedCopy {
     pub path: String,
     /// Kept where it is in the staging root, not saved to a folder of the user's.
     pub kept: bool,
+    /// The project file on disk (absolute), when it is there: what "Open in
+    /// REAPER" opens.
+    pub file: Option<String>,
+    /// When that file was last written (unix ms, 0 = unknown): the last time
+    /// the copy caught up with its session, or the user's own last save.
+    pub modified: u64,
     #[serde(flatten)]
     pub link: CopyLink,
 }
@@ -80,7 +86,9 @@ fn read_list(list: &Path) -> Vec<LinkedCopy> {
         .into_iter()
         .filter_map(|path| {
             let dir = Path::new(&path);
-            Some(LinkedCopy { link: read_link(dir)?, kept: is_kept(dir), path })
+            let link = read_link(dir)?;
+            let (file, modified) = project_file_info(dir, &link);
+            Some(LinkedCopy { link, kept: is_kept(dir), file, modified, path })
         })
         .collect();
     out.reverse();
@@ -137,6 +145,22 @@ fn local_project_file(dir: &Path, project_file: &str) -> Option<PathBuf> {
     let rel = Path::new(project_file);
     (!project_file.is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_))))
         .then(|| dir.join(rel))
+}
+
+/// The copy's project file as an absolute path, if it exists, and its
+/// modification time in unix ms.
+pub(crate) fn project_file_info(dir: &Path, link: &CopyLink) -> (Option<String>, u64) {
+    let Some(file) = local_project_file(dir, &link.project_file) else { return (None, 0) };
+    let Ok(meta) = fs::metadata(&file) else { return (None, 0) };
+    if !meta.is_file() {
+        return (None, 0);
+    }
+    let ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    (Some(file.to_string_lossy().into_owned()), ms)
 }
 
 fn list_file(app: &AppHandle) -> Result<PathBuf, String> {

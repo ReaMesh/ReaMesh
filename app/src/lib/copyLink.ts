@@ -15,6 +15,10 @@ export interface LinkedCopy {
   hash: string;
   /** Kept where it is among the joined copies, not saved to a folder of the user's. */
   kept?: boolean;
+  /** The project file on disk, absolute, when it is there. */
+  file?: string | null;
+  /** When the project file was last written, unix ms (0 = unknown). */
+  modified?: number;
 }
 
 /** How long the core's sweep lets a joined copy sit unused (`STAGING_MAX_AGE`). */
