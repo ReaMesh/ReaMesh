@@ -1719,15 +1719,14 @@ fn close_hud_overlay(app: &AppHandle) {
     }
 }
 
-// ---------- join attention ----------
+// ---------- missed joins ----------
 //
 // When someone joins the session while the user is neither in this app nor in
-// REAPER (where the overlay roster already shows the join), the dock icon gets
-// a badge counting the joins missed plus one polite attention bounce. The
-// webview decides "window unfocused" (document.hasFocus()); the REAPER half of
-// the check lives here because only the native side knows the frontmost app.
-
-static UNSEEN_JOINS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+// REAPER (where the overlay roster already shows the join), the Session roster
+// flashes the new row once the user comes back. No dock badge, no bounce: the
+// roster and the toast say it already. The webview decides "window unfocused"
+// (document.hasFocus()); the REAPER half of the check lives here because only
+// the native side knows the frontmost app.
 
 #[cfg(target_os = "macos")]
 fn frontmost_is_reaper() -> bool {
@@ -1752,32 +1751,11 @@ fn frontmost_is_reaper() -> bool {
 }
 
 /// A peer joined while the main window was unfocused. Returns whether the user
-/// was really away (badge set): only then does the webview queue the "who's
-/// new" row flash for when they come back.
+/// was really away (REAPER not in front either): only then does the webview
+/// queue the "who's new" row flash for when they come back.
 #[tauri::command]
-fn notify_join(app: AppHandle) -> bool {
-    use std::sync::atomic::Ordering;
-    if frontmost_is_reaper() {
-        return false;
-    }
-    let n = UNSEEN_JOINS.fetch_add(1, Ordering::SeqCst) + 1;
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_badge_count(Some(n));
-        let _ = win.request_user_attention(Some(tauri::UserAttentionType::Informational));
-    }
-    true
-}
-
-/// The user is back (window focused, or the session ended): clear the badge.
-#[tauri::command]
-fn clear_join_badge(app: AppHandle) {
-    use std::sync::atomic::Ordering;
-    if UNSEEN_JOINS.swap(0, Ordering::SeqCst) == 0 {
-        return; // Preserve badges not created by this feature.
-    }
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.set_badge_count(None);
-    }
+fn join_unseen() -> bool {
+    !frontmost_is_reaper()
 }
 
 /// Whether this app is hosting (vs merely a client) and the control port it's
@@ -2118,8 +2096,7 @@ pub fn run() {
             updater::set_update_channel,
             show_main_window,
             focus_main_window,
-            notify_join,
-            clear_join_badge,
+            join_unseen,
             installed_plugins,
             firewall_block,
             firewall_allowed,

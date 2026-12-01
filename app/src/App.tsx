@@ -67,8 +67,8 @@ const SCREEN_OUT = { duration: 0.12, ease: [0.16, 1, 0.3, 1] } as const;
 
 /** Show join and leave toasts during a session.
  *  Ignore mode changes so existing peers are not announced as new. If both
- *  this window and REAPER are out of view, badge the app and return unseen
- *  peer ids so Session can highlight them when the user returns. */
+ *  this window and REAPER are out of view, return the unseen peer ids so
+ *  Session can highlight them when the user returns. */
 function usePresenceToasts(state: ExtState | undefined, port: number | undefined): string[] {
   const prev = useRef<
     { port: number | undefined; mode: Mode; ids: Map<string, { name: string; color: string }> } | undefined
@@ -77,13 +77,10 @@ function usePresenceToasts(state: ExtState | undefined, port: number | undefined
   const [flash, setFlash] = useState<string[]>([]);
 
   useEffect(() => {
-    // The badge outlives `state` going undefined (REAPER quitting closes the
-    // socket), so clear it before that early return rather than after it.
+    // Unseen joins outlive `state` going undefined (REAPER quitting closes the
+    // socket), so drop them before that early return rather than after it.
     const inSession = state?.mode === "hosting" || state?.mode === "client";
-    if (!inSession && unseen.current.size) {
-      unseen.current.clear();
-      invoke("clear_join_badge").catch(() => {});
-    }
+    if (!inSession) unseen.current.clear();
     if (!state) {
       prev.current = undefined;
       return;
@@ -117,10 +114,10 @@ function usePresenceToasts(state: ExtState | undefined, port: number | undefined
           </span>,
         );
         if (!document.hasFocus()) {
-          // Highlight the peer only if the backend actually badged the app.
-          invoke<boolean>("notify_join")
-            .then((badged) => {
-              if (badged) unseen.current.add(id);
+          // Highlight the peer only if REAPER wasn't in front either.
+          invoke<boolean>("join_unseen")
+            .then((away) => {
+              if (away) unseen.current.add(id);
             })
             .catch(() => {});
         }
@@ -140,11 +137,10 @@ function usePresenceToasts(state: ExtState | undefined, port: number | undefined
     }
   }, [state, port]);
 
-  // The user is back: drop the badge and hand the missed joins to the Session
-  // screen for their one-shot row flash.
+  // The user is back: hand the missed joins to the Session screen for their
+  // one-shot row flash.
   useEffect(() => {
     const onFocus = () => {
-      invoke("clear_join_badge").catch(() => {});
       if (unseen.current.size) {
         setFlash([...unseen.current]);
         unseen.current.clear();
