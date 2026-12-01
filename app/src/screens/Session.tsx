@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
-import { Ban, Copy, Ellipsis, Eye, EyeOff, LocateFixed, Share, UserX } from "lucide-react";
+import { Ban, Copy, Ellipsis, Eye, EyeOff, LocateFixed, Upload, UserX } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import {
@@ -318,7 +318,7 @@ function InviteCode({
                   invoke("share_text", { text: ticket, title, x: r.x, y: r.y, w: r.width, h: r.height }).catch(() => {});
                 }}
               >
-                <Share className="size-3.5" aria-hidden="true" />
+                <Upload className="size-3.5" aria-hidden="true" />
               </Button>
             </Hint>
           )}
