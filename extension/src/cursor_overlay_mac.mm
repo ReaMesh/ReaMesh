@@ -17,6 +17,7 @@
 
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,7 @@
 
 #include "cursor_glyphs.h"
 #include "cursor_overlay.h"
+#include "cursor_preview.h"
 
 namespace {
 
@@ -75,6 +77,13 @@ struct Style {
   // Someone dragging items: a dashed outline in their colour where the items
   // would land; the originals are marked like a lock.
   double dragLine, dragDash, dragGap, dragFill;
+  // Someone dragging an item edge or fade handle: the new extent outlined
+  // like a drag, the part that goes dimmed like a lock, a fade as a wedge in
+  // their colour with its line. Kept up this long after they let go, until
+  // their edit reaches the item.
+  double fadeLine, fadeFill;
+  // Someone recording: a box in their colour on each track, with a red dot.
+  double takeFill, takeDot, takeDotInset;
   // Following someone: a frame round the arrange.
   double followLine, followOpacity, followTagInset;
   // Item someone else is editing: dimmed ("not yours right now") with a thin
@@ -139,6 +148,11 @@ constexpr Style kStyle = {
     .dragDash = 5,
     .dragGap = 4,
     .dragFill = 0.16,
+    .fadeLine = 1.5,
+    .fadeFill = 0.28,
+    .takeFill = 0.3,
+    .takeDot = 7,
+    .takeDotInset = 5,
     .followLine = 2,
     .followOpacity = 0.9,
     .followTagInset = 8,
@@ -180,6 +194,10 @@ struct Peer {
     bool shown = false;
   };
   std::map<std::string, DragItem> dragItems;
+  // Their item handle and razor gestures (cursor_preview.h), one layer per
+  // shape key.
+  cursor_preview::Gestures gest;
+  std::map<std::string, CALayer*> prims;
 
   CALayer* root = nil;  // positioned at the pointer tip
   // The pointer: a container (scaled about the hotspot while the button is
@@ -701,10 +719,12 @@ void buildLayers(Peer& p) {
 }
 
 void dropDragItem(Peer::DragItem& d);
+void dropPrims(std::map<std::string, CALayer*>& layers);
 
 void dropLayers(Peer& p) {
   for (auto& [item, d] : p.dragItems) dropDragItem(d);
   p.dragItems.clear();
+  dropPrims(p.prims);
   [p.root removeFromSuperlayer];
   [p.tag removeFromSuperlayer];
   [p.edge removeFromSuperlayer];
@@ -953,6 +973,8 @@ void layoutDrag(Peer& p, const Geo& g, bool net) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     d.origin.frame = at;
+    // A copy leaves the originals where they are, as they are.
+    d.origin.hidden = p.drag.copy;
     [CATransaction commit];
     if (net && d.shown && !g_reduceMotion) {
       const CGPoint from = d.ghostRect.origin;
@@ -966,6 +988,203 @@ void layoutDrag(Peer& p, const Geo& g, bool net) {
   }
 }
 
+// ---------- handle, razor and recording previews ----------
+
+// The part of the item a fade takes away, above its curve, or (line) the
+// curve itself, from the silent corner to full level (local coordinates, y
+// down). The curve is sampled finely enough to look smooth at its width.
+CGPathRef fadePath(CGSize sz, bool fadeIn, int shape, double curve, bool line) {
+  CGMutablePathRef path = CGPathCreateMutable();
+  const double w = sz.width, h = sz.height;
+  const int n = std::clamp(static_cast<int>(w / 3), 8, 96);
+  const auto at = [&](int i) {
+    const double u = static_cast<double>(i) / n;
+    const double level = cursor_overlay::fadeGain(shape, curve, fadeIn ? u : 1 - u);
+    return CGPointMake(u * w, h * (1 - level));
+  };
+  if (line) {
+    const CGPoint p0 = at(0);
+    CGPathMoveToPoint(path, nullptr, p0.x, p0.y);
+    for (int i = 1; i <= n; ++i) CGPathAddLineToPoint(path, nullptr, at(i).x, at(i).y);
+  } else {
+    CGPathMoveToPoint(path, nullptr, 0, 0);
+    CGPathAddLineToPoint(path, nullptr, w, 0);
+    for (int i = n; i >= 0; --i) CGPathAddLineToPoint(path, nullptr, at(i).x, at(i).y);
+    CGPathCloseSubpath(path);
+  }
+  return path;
+}
+
+// The double arrow through a stretched item's middle (local coordinates).
+CGPathRef stretchPath(CGSize sz) {
+  CGMutablePathRef path = CGPathCreateMutable();
+  const double w = sz.width, y = sz.height / 2, inset = std::min(4.0, w / 4), head = std::min(5.0, w / 4);
+  CGPathMoveToPoint(path, nullptr, inset, y);
+  CGPathAddLineToPoint(path, nullptr, w - inset, y);
+  if (w > 16) {
+    CGPathMoveToPoint(path, nullptr, inset + head, y - head);
+    CGPathAddLineToPoint(path, nullptr, inset, y);
+    CGPathAddLineToPoint(path, nullptr, inset + head, y + head);
+    CGPathMoveToPoint(path, nullptr, w - inset - head, y - head);
+    CGPathAddLineToPoint(path, nullptr, w - inset, y);
+    CGPathAddLineToPoint(path, nullptr, w - inset - head, y + head);
+  }
+  return path;
+}
+
+CAShapeLayer* strokeLayer(NSColor* c, double width) {
+  CAShapeLayer* l = [CAShapeLayer layer];
+  l.anchorPoint = CGPointZero;
+  l.fillColor = nil;
+  l.strokeColor = c.CGColor;
+  l.lineWidth = width;
+  l.lineCap = kCALineCapRound;
+  l.lineJoin = kCALineJoinRound;
+  l.contentsScale = g_scale;
+  return l;
+}
+
+CALayer* makePrim(cursor_preview::Shape shape, NSColor* c) {
+  using cursor_preview::Shape;
+  switch (shape) {
+    case Shape::Ghost: return dashedBox(c, [c colorWithAlphaComponent:kStyle.dragFill]);
+    case Shape::Cut: {
+      CALayer* l = [CALayer layer];
+      l.anchorPoint = CGPointZero;
+      l.backgroundColor = [NSColor colorWithWhite:0 alpha:kStyle.markDim * 1.6].CGColor;
+      return l;
+    }
+    case Shape::Wedge: {
+      CAShapeLayer* l = [CAShapeLayer layer];
+      l.anchorPoint = CGPointZero;
+      l.contentsScale = g_scale;
+      l.fillColor = [c colorWithAlphaComponent:kStyle.fadeFill].CGColor;
+      [l addSublayer:strokeLayer(c, kStyle.fadeLine)];
+      return l;
+    }
+    case Shape::Level:
+    case Shape::Stretch: return strokeLayer(c, kStyle.fadeLine);
+    case Shape::Take: {
+      CALayer* l = [CALayer layer];
+      l.anchorPoint = CGPointZero;
+      l.cornerRadius = kStyle.markRadius;
+      l.borderWidth = kStyle.markLine;
+      l.borderColor = c.CGColor;
+      l.backgroundColor = [c colorWithAlphaComponent:kStyle.takeFill].CGColor;
+      CALayer* dot = [CALayer layer];
+      dot.anchorPoint = CGPointZero;
+      dot.frame = CGRectMake(kStyle.takeDotInset, kStyle.takeDotInset, kStyle.takeDot, kStyle.takeDot);
+      dot.cornerRadius = kStyle.takeDot / 2;
+      dot.backgroundColor = [NSColor colorWithSRGBRed:0.93 green:0.26 blue:0.24 alpha:1].CGColor;
+      [l addSublayer:dot];
+      return l;
+    }
+  }
+  return [CALayer layer];
+}
+
+void placePrim(CALayer* l, const cursor_preview::Prim& p) {
+  using cursor_preview::Shape;
+  const CGRect r = CGRectMake(p.r.x, p.r.y, std::max(p.r.w, 1.0), std::max(p.r.h, 1.0));
+  switch (p.shape) {
+    case Shape::Ghost: setBox((CAShapeLayer*)l, r); return;
+    case Shape::Wedge: {
+      CAShapeLayer* fill = (CAShapeLayer*)l;
+      CAShapeLayer* line = (CAShapeLayer*)l.sublayers.firstObject;
+      fill.position = r.origin;
+      fill.bounds = CGRectMake(0, 0, r.size.width, r.size.height);
+      line.frame = fill.bounds;
+      CGPathRef area = fadePath(r.size, p.fadeIn, p.fadeShape, p.curve, false);
+      CGPathRef curve = fadePath(r.size, p.fadeIn, p.fadeShape, p.curve, true);
+      fill.path = area;
+      line.path = curve;
+      CGPathRelease(area);
+      CGPathRelease(curve);
+      return;
+    }
+    case Shape::Level: {
+      CAShapeLayer* s = (CAShapeLayer*)l;
+      s.frame = CGRectMake(r.origin.x, r.origin.y - 1, r.size.width, 2);
+      CGMutablePathRef path = CGPathCreateMutable();
+      CGPathMoveToPoint(path, nullptr, 0, 1);
+      CGPathAddLineToPoint(path, nullptr, r.size.width, 1);
+      s.path = path;
+      CGPathRelease(path);
+      return;
+    }
+    case Shape::Stretch: {
+      CAShapeLayer* s = (CAShapeLayer*)l;
+      s.frame = r;
+      CGPathRef path = stretchPath(r.size);
+      s.path = path;
+      CGPathRelease(path);
+      return;
+    }
+    default: l.frame = r; return;
+  }
+}
+
+// One layer per shape key: new keys get a layer, gone keys lose theirs.
+// `colorOf` gives a shape's colour (by its key).
+template <typename ColorOf>
+void syncPrims(std::map<std::string, CALayer*>& layers, const std::vector<cursor_preview::Prim>& prims,
+               ColorOf colorOf) {
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  std::set<std::string> want;
+  for (const auto& p : prims) {
+    want.insert(p.key);
+    CALayer* l = layers[p.key];
+    if (!l) {
+      l = makePrim(p.shape, parseColor(colorOf(p.key)));
+      layers[p.key] = l;
+      [g_markRoot addSublayer:l];
+    }
+    placePrim(l, p);
+  }
+  for (auto it = layers.begin(); it != layers.end();) {
+    if (want.count(it->first)) {
+      ++it;
+      continue;
+    }
+    [it->second removeFromSuperlayer];
+    it = layers.erase(it);
+  }
+  [CATransaction commit];
+}
+
+void dropPrims(std::map<std::string, CALayer*>& layers) {
+  for (auto& [key, l] : layers) [l removeFromSuperlayer];
+  layers.clear();
+}
+
+cursor_preview::View viewOf(const Geo& g) { return {g.t0, g.spp, g.W, g.H}; }
+
+// A peer's handle and razor gestures.
+void layoutGestures(Peer& p, const Geo& g, double t) {
+  std::vector<cursor_preview::Prim> prims;
+  if (g.ok) cursor_preview::layout(p.gest, g_host, viewOf(g), t, t - p.lastMsg <= kStyle.staleAfter, &prims);
+  syncPrims(p.prims, prims, [&](const std::string&) { return p.color; });
+}
+
+// Everyone's recordings.
+std::map<std::string, cursor_preview::Take> g_takes;
+std::map<std::string, CALayer*> g_takeLayers;
+
+void layoutTakes(const Geo& g, double t) {
+  if (g_takes.empty() && g_takeLayers.empty()) return;
+  // The observer runs far more often than the screen refreshes.
+  static double last = 0;
+  if (t - last < 1.0 / 120) return;
+  last = t;
+  std::vector<cursor_preview::Prim> prims;
+  if (g.ok) cursor_preview::layoutTakes(g_takes, g_host, viewOf(g), t, &prims);
+  syncPrims(g_takeLayers, prims, [&](const std::string& key) {
+    auto it = g_takes.find(cursor_preview::takeOwner(key));
+    return it == g_takes.end() ? std::string() : it->second.rec.color;
+  });
+}
+
 // Moves a peer's layers to where its spot is now. With a network update
 // pending they spring toward it (or fade across on a long jump); otherwise
 // only the view moved and they snap (glued). Returns whether the view moved
@@ -977,6 +1196,7 @@ bool layoutPeer(Peer& p, const Geo& g, double t) {
   p.pendingSpring = false;
   if (!p.drag.items.empty() && t - p.lastMsg > kStyle.staleAfter) p.drag = {};
   layoutDrag(p, g, net);
+  layoutGestures(p, g, t);
 
   if (pl.kind == Place::Cursor) {
     const CGPoint tagAt = CGPointMake(pl.p.x + p.tagOff.x, pl.p.y + p.tagOff.y);
@@ -1084,15 +1304,55 @@ bool quiet(const Geo& g, double t) {
   return true;
 }
 
+// REAPER draws the track view's scroll bars inside the view itself, so the
+// layer covers only its client area: what SWELL's GetClientRect answers,
+// asked the same way (WM_NCCALCSIZE, which REAPER's scroll bars handle). The
+// bars come and go with the content, so this is asked again a few times a
+// second, and at once when the view resizes.
+struct SwellRect {
+  int left, top, right, bottom;
+};
+struct SwellNcCalc {
+  SwellRect rgrc[3];
+  void* lppos;
+};
+constexpr unsigned kWmNcCalcSize = 0x0083;
+
+NSRect clientFrame() {
+  const NSRect b = g_tv.bounds;
+  static const SEL sel = NSSelectorFromString(@"onSwellMessage:p1:p2:");
+  if (![g_tv respondsToSelector:sel]) return b;
+  SwellNcCalc p{};
+  p.rgrc[0] = {0, 0, static_cast<int>(std::lround(b.size.width)), static_cast<int>(std::lround(b.size.height))};
+  using Send = intptr_t (*)(id, SEL, unsigned, uintptr_t, intptr_t);
+  reinterpret_cast<Send>(objc_msgSend)(g_tv, sel, kWmNcCalcSize, 0, reinterpret_cast<intptr_t>(&p));
+  const double w = p.rgrc[0].right - p.rgrc[0].left, h = p.rgrc[0].bottom - p.rgrc[0].top;
+  if (w <= 0 || h <= 0 || w > b.size.width || h > b.size.height) return b;
+  return NSMakeRect(b.origin.x, g_tv.isFlipped ? b.origin.y : b.origin.y + b.size.height - h, w, h);
+}
+
+void fitToClient() {
+  static NSRect lastBounds = NSZeroRect;
+  static double lastAsked = 0;
+  const double t = now();
+  if (NSEqualRects(g_tv.bounds, lastBounds) && t - lastAsked < 0.25) return;
+  lastBounds = g_tv.bounds;
+  lastAsked = t;
+  const NSRect f = clientFrame();
+  if (!NSEqualRects(g_view.frame, f)) g_view.frame = f;
+}
+
 // The glue pass: every peer to its current pixel (`onlyPending`: just the
 // peers with a network update waiting).
 void glue(bool onlyPending = false) {
   if (!g_attached) return;
-  if (!NSEqualRects(g_view.frame, g_tv.bounds)) g_view.frame = g_tv.bounds;
-  if (g_peers.empty() && g_marks.empty()) return;
+  fitToClient();
+  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeLayers.empty()) return;
   const double t = now();
   checkScale();
   const Geo g = readGeo();
+  // A take being recorded grows on every pass.
+  layoutTakes(g, t);
   if (!onlyPending && quiet(g, t)) return;
   if (!onlyPending) layoutMarks(g);
   for (auto& [id, p] : g_peers)
@@ -1293,7 +1553,7 @@ bool attach(void* mainWindow, const Host& host) {
     g_tv = tv;
     g_scale = tv.window ? tv.window.backingScaleFactor : 2;
 
-    ReaMeshCursorView* v = [[ReaMeshCursorView alloc] initWithFrame:tv.bounds];
+    ReaMeshCursorView* v = [[ReaMeshCursorView alloc] initWithFrame:clientFrame()];
     CALayer* root = [CALayer layer];
     root.masksToBounds = YES;
     v.layer = root;  // layer-hosting: AppKit leaves the sublayers alone
@@ -1362,9 +1622,14 @@ void detach() {
     }
     if (g_clickMonitor) [NSEvent removeMonitor:g_clickMonitor];
     g_clickMonitor = nil;
-    for (auto& [id, p] : g_peers) p.dragItems.clear();
+    for (auto& [id, p] : g_peers) {
+      p.dragItems.clear();
+      p.prims.clear();
+    }
     g_peers.clear();
     g_marks.clear();
+    g_takes.clear();
+    g_takeLayers.clear();
     g_marksDirty = false;
     g_hoverTag = nil;
     g_hoverText = nil;
@@ -1423,6 +1688,13 @@ void setFollow(const std::string& id, const std::string& name, const std::string
     setPill(g_followTag, g_followText, name, color, kStyle.tagFont, kStyle.tagHeight, kStyle.tagPadX);
     setPos(g_followTag, CGPointMake(g_root.bounds.size.width - kStyle.followTagInset, kStyle.followTagInset));
     if (!was) fade(g_followFrame, kStyle.followOpacity, kStyle.fadeIn * 2);
+  }
+}
+
+void setRecordings(const std::vector<Recording>& recs) {
+  if (!g_attached) return;
+  @autoreleasepool {
+    cursor_preview::noteRecordings(g_takes, recs, now());
   }
 }
 
@@ -1511,6 +1783,7 @@ void update(const Remote& r) {
     const bool dragChanged = r.drag.items != p.drag.items || r.drag.dt != p.drag.dt || r.drag.dtr != p.drag.dtr;
     p.drag = r.drag;
     if (dragChanged) p.pendingSpring = true;
+    if (cursor_preview::note(p.gest, r, t)) p.pendingSpring = true;
     p.t = r.t;
     p.fy = r.fy;
     p.guid = r.guid;
@@ -1548,6 +1821,8 @@ void tick() {
         p.fresh = fresh;
         p.pendingSpring = true;
       }
+      // A finished edge/fade drag waits for its edit on every pass.
+      if (cursor_preview::lingering(p.gest)) p.pendingSpring = true;
       updateTag(p, t);
       pruneParts(p, t);
       // A cursor resting a while dims to half; the person we follow never
@@ -1685,6 +1960,9 @@ bool sampleLocal(Local* out) {
     out->px = vp.x;
     out->py = vp.y;
     if (out->in) out->tool = keyOfCursor(NSCursor.currentCursor);
+    const NSEventModifierFlags f = NSEvent.modifierFlags;
+    out->mods = ((f & NSEventModifierFlagShift) ? 1 : 0) | ((f & NSEventModifierFlagCommand) ? 2 : 0) |
+                ((f & NSEventModifierFlagOption) ? 4 : 0);
   }
   return true;
 }

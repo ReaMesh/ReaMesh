@@ -7365,6 +7365,7 @@ static void ctlPublishState() {
       p.erase("age");
       p.erase("sel");
       p.erase("fx");
+      p.erase("rec");
       if (guid.empty()) continue;
       if (MediaTrack* tr = findTrackByGuid(guid)) {
         int n = static_cast<int>(GetMediaTrackInfo_Value(tr, "IP_TRACKNUMBER"));
@@ -7640,11 +7641,31 @@ static void pushLocalPresence() {
     g_presFx = json();
     g_presSampled = {};
   }
+  // A recording in progress: where it started and the tracks it records on,
+  // so the others see the take grow before it exists for them.
+  static bool recording = false;
+  static double recStart = 0;
+  json rec;
+  if ((GetPlayState() & 4) && (g_mode == Mode::Hosting || g_mode == Mode::ClientActive)) {
+    if (!recording) recStart = GetPlayPosition();
+    recording = true;
+    json tracks = json::array();
+    for (int i = 0, n = CountTracks(nullptr); i < n && tracks.size() < 64; ++i) {
+      MediaTrack* tr = GetTrack(nullptr, i);
+      // Record mode 2 is "none": armed for monitoring only, nothing is written.
+      if (GetMediaTrackInfo_Value(tr, "I_RECARM") != 0 && GetMediaTrackInfo_Value(tr, "I_RECMODE") != 2)
+        tracks.push_back(trackGuid(tr));
+    }
+    if (!tracks.empty()) rec = {{"t0", recStart}, {"tracks", tracks}};
+  } else {
+    recording = false;
+  }
   json p = {{"focus", focus}, {"play", play},          {"v0", v0},
             {"v1", v1},       {"playing", playing},    {"follow", g_followPeer},
             {"sel", g_presSel}, {"fx", g_presFx},
             // Joined without effects: rosters say this person only watches.
-            {"view", g_noFx && g_mode == Mode::ClientActive}};
+            {"view", g_noFx && g_mode == Mode::ClientActive},
+            {"rec", rec}};
   // Deliberately UNCONDITIONAL (no change-gate): every call also proves the
   // main thread is alive, which is what keeps this peer's beacon from
   // reporting "frozen" while the user simply sits still.
@@ -8026,6 +8047,43 @@ static bool cursorItemSpan(const char* guid, double* t0, double* t1, double* y, 
   return true;
 }
 
+// The fade lengths REAPER draws: an automatic (crossfade) length, when the
+// item has one, overrides the manual one.
+static void itemFadeLens(MediaItem* it, double* in, double* out) {
+  const double ain = GetMediaItemInfo_Value(it, "D_FADEINLEN_AUTO");
+  const double aout = GetMediaItemInfo_Value(it, "D_FADEOUTLEN_AUTO");
+  *in = ain > 0 ? ain : GetMediaItemInfo_Value(it, "D_FADEINLEN");
+  *out = aout > 0 ? aout : GetMediaItemInfo_Value(it, "D_FADEOUTLEN");
+}
+
+static bool cursorItemLook(const char* guid, cursor_overlay::ItemLook* out) {
+  MediaItem* it = cursorItem(guid);
+  if (!it) return false;
+  itemFadeLens(it, &out->in.len, &out->out.len);
+  out->in.shape = static_cast<int>(GetMediaItemInfo_Value(it, "C_FADEINSHAPE"));
+  out->out.shape = static_cast<int>(GetMediaItemInfo_Value(it, "C_FADEOUTSHAPE"));
+  out->in.curve = GetMediaItemInfo_Value(it, "D_FADEINDIR");
+  out->out.curve = GetMediaItemInfo_Value(it, "D_FADEOUTDIR");
+  out->vol = GetMediaItemInfo_Value(it, "D_VOL");
+  MediaItem_Take* take = GetActiveTake(it);
+  out->rate = take ? GetMediaItemTakeInfo_Value(take, "D_PLAYRATE") : 1.0;
+  return true;
+}
+
+// A take recorded on `track` from t0 to t1 has arrived: an item there starts
+// near t0 and reaches past the middle of the recording.
+static bool cursorRecordingLanded(const char* track, double t0, double t1) {
+  MediaTrack* tr = cursorTrack(track);
+  if (!tr) return true;  // the track is gone: nothing left to wait for
+  for (int i = 0, n = CountTrackMediaItems(tr); i < n; ++i) {
+    MediaItem* it = GetTrackMediaItem(tr, i);
+    const double pos = GetMediaItemInfo_Value(it, "D_POSITION");
+    const double end = pos + GetMediaItemInfo_Value(it, "D_LENGTH");
+    if (std::fabs(pos - t0) < 0.5 && end > (t0 + t1) / 2) return true;
+  }
+  return false;
+}
+
 static bool cursorTrackShift(const char* guid, int by, std::string* out) {
   MediaTrack* tr = cursorTrack(guid);
   if (!tr) return false;
@@ -8129,7 +8187,9 @@ static json cursorDrag(const cursor_overlay::Local& l, bool pressed) {
   }
   double t0 = 0, spp = 0;
   if (!cursorTimeAxis(&t0, &spp)) return json();
-  if (pressed && l.in) {
+  // Only a press with the plain pointer moves items; over a handle (an edge,
+  // a fade) REAPER shows another cursor and the press edits the item instead.
+  if (pressed && l.in && l.tool.empty()) {
     armed = false;
     items.clear();
     MediaTrack* tr = cursorTrack(l.guid);
@@ -8188,7 +8248,325 @@ static json cursorDrag(const cursor_overlay::Local& l, bool pressed) {
   if (GetToggleCommandState(1157) == 1) dt = SnapToGrid(nullptr, origStart + dt) - origStart;
   if (MediaTrack* tr = l.in ? cursorTrack(l.guid) : nullptr)
     lastDtr = static_cast<int>(GetMediaTrackInfo_Value(tr, "IP_TRACKNUMBER")) - pressTrack;
-  return {{"items", items}, {"dt", dt}, {"dtr", lastDtr}};
+  // REAPER copies instead of moving with command (macOS) / ctrl held.
+  return {{"items", items}, {"dt", dt}, {"dtr", lastDtr}, {"copy", (l.mods & 2) != 0}};
+}
+
+// ---------- item handles and razor edits, for the others' preview ----------
+//
+// REAPER changes an item while one of its handles is dragged (an edge, a fade
+// or its curve, a crossfade, the volume line) but commits only when the
+// button is let go, so the edit reaches the others only then. Meanwhile what
+// the item would become goes out with the cursor: read off the items
+// themselves as soon as REAPER moves them, and until then (or where it
+// doesn't) worked out from the pointer for the handles whose effect is plain.
+
+// What a handle drag can change on an item.
+struct HandleVals {
+  double p = 0, l = 0, fi = 0, fo = 0, ci = 0, co = 0, v = 1, r = 1;
+};
+
+static HandleVals handleVals(MediaItem* it) {
+  HandleVals h;
+  h.p = GetMediaItemInfo_Value(it, "D_POSITION");
+  h.l = GetMediaItemInfo_Value(it, "D_LENGTH");
+  itemFadeLens(it, &h.fi, &h.fo);
+  h.ci = GetMediaItemInfo_Value(it, "D_FADEINDIR");
+  h.co = GetMediaItemInfo_Value(it, "D_FADEOUTDIR");
+  h.v = GetMediaItemInfo_Value(it, "D_VOL");
+  MediaItem_Take* take = GetActiveTake(it);
+  h.r = take ? GetMediaItemTakeInfo_Value(take, "D_PLAYRATE") : 1.0;
+  return h;
+}
+
+// The fields of `now` that differ from `was`, as a preview item (null when
+// nothing does). `volOnly`: a press with the plain pointer, which can only be
+// the volume line here; the start of an item move must not read as a trim.
+static json handleDiff(const std::string& guid, const HandleVals& was, const HandleVals& now, bool volOnly) {
+  json o = {{"g", guid}};
+  const auto put = [&](const char* k, double a, double b) {
+    if (std::fabs(a - b) > 1e-9 && (!volOnly || k[0] == 'v')) o[k] = b;
+  };
+  put("p", was.p, now.p);
+  put("l", was.l, now.l);
+  put("fi", was.fi, now.fi);
+  put("fo", was.fo, now.fo);
+  put("ci", was.ci, now.ci);
+  put("co", was.co, now.co);
+  put("v", was.v, now.v);
+  put("r", was.r, now.r);
+  return o.size() > 1 ? o : json();
+}
+
+static double snapped(double at) { return GetToggleCommandState(1157) == 1 ? SnapToGrid(nullptr, at) : at; }
+
+// The items on the pointer's track whose rows hold the pointer's height, give
+// or take a few pixels: a fade handle sits on the item's top edge and is
+// grabbed just above it as often as just below.
+static std::vector<MediaItem*> itemsInRow(const cursor_overlay::Local& l) {
+  std::vector<MediaItem*> out;
+  MediaTrack* tr = l.in ? cursorTrack(l.guid) : nullptr;
+  if (!tr) return out;
+  const double ly = l.fy * GetMediaTrackInfo_Value(tr, "I_TCPH");
+  const double slack = 6 * cursor_overlay::pixelScale();
+  for (int i = 0, n = CountTrackMediaItems(tr); i < n; ++i) {
+    MediaItem* c = GetTrackMediaItem(tr, i);
+    const double iy = GetMediaItemInfo_Value(c, "I_LASTY"), ih = GetMediaItemInfo_Value(c, "I_LASTH");
+    if (ih > 0 && (ly < iy - slack || ly >= iy + ih + slack)) continue;
+    out.push_back(c);
+  }
+  return out;
+}
+
+static json cursorHandle(const cursor_overlay::Local& l, bool pressed, bool moving) {
+  enum Role { Pressed, Selected, Left, Right, Near };
+  struct Held {
+    std::string guid;
+    HandleVals was;
+    Role role;
+  };
+  static bool armed = false, live = false, alt = false, curveOut = false;
+  static std::string kind;
+  static double pressT = 0, pressFy = 0, handleAt = 0;
+  static std::vector<Held> items;
+  if (!l.down) {
+    armed = false;
+    items.clear();
+    return json();
+  }
+  double t0 = 0, spp = 0;
+  if (!cursorTimeAxis(&t0, &spp)) return json();
+  if (pressed) {
+    armed = live = false;
+    items.clear();
+    kind = l.tool;
+    alt = (l.mods & 4) != 0;
+    if (kind.rfind("razor", 0) == 0) return json();
+    const double slack = 10 * cursor_overlay::pixelScale() * spp;
+    // Where each item's handle for this glyph sits; the press grabbed the
+    // nearest one (later items are drawn on top, so they win a tie).
+    MediaItem* best = nullptr;
+    double bestDist = slack;
+    const std::vector<MediaItem*> row = itemsInRow(l);
+    for (MediaItem* c : row) {
+      const HandleVals h = handleVals(c);
+      const double end = h.p + h.l;
+      double dist = 0;
+      if (kind == "trim_l") dist = std::fabs(l.t - h.p);
+      else if (kind == "trim_r") dist = std::fabs(l.t - end);
+      else if (kind == "fade_in") dist = std::fabs(l.t - (h.p + h.fi));
+      else if (kind == "fade_out") dist = std::fabs(l.t - (end - h.fo));
+      else if (kind == "fade_curve") dist = (std::min)(std::fabs(l.t - (h.p + h.fi)), std::fabs(l.t - (end - h.fo)));
+      else dist = l.t < h.p ? h.p - l.t : l.t > end ? l.t - end : 0;
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = c;
+      }
+    }
+    if (!best) return json();
+    const HandleVals b = handleVals(best);
+    const std::string hit = itemGuid(best);
+    items.push_back({hit, b, Pressed});
+    curveOut = kind == "fade_curve" && std::fabs(l.t - (b.p + b.l - b.fo)) < std::fabs(l.t - (b.p + b.fi));
+    handleAt = kind == "trim_l"     ? b.p
+               : kind == "trim_r"   ? b.p + b.l
+               : kind == "fade_in"  ? b.p + b.fi
+               : kind == "fade_out" ? b.p + b.l - b.fo
+                                    : l.t;
+    // Items next to it or overlapping it: one end of a crossfade or of a
+    // shared edge.
+    for (MediaItem* c : row) {
+      if (c == best || items.size() >= 8) continue;
+      const HandleVals h = handleVals(c);
+      const bool touches = h.p <= b.p + b.l + slack && h.p + h.l >= b.p - slack;
+      if (!touches) continue;
+      Role role = Near;
+      if (std::fabs(h.p + h.l - l.t) <= slack && h.p < l.t) role = Left;
+      else if (std::fabs(h.p - l.t) <= slack && h.p + h.l > l.t) role = Right;
+      items.push_back({itemGuid(c), h, role});
+    }
+    // REAPER changes the whole selection when the pressed item is part of it.
+    if (GetMediaItemInfo_Value(best, "B_UISEL") != 0)
+      for (int i = 0, n = CountSelectedMediaItems(nullptr); i < n && items.size() < 8; ++i)
+        if (MediaItem* it = GetSelectedMediaItem(nullptr, i)) {
+          const std::string g = itemGuid(it);
+          if (std::none_of(items.begin(), items.end(), [&](const Held& h) { return h.guid == g; }))
+            items.push_back({g, handleVals(it), Selected});
+        }
+    // The pressed item's own role on a shared edge.
+    if (kind == "trim_m" || kind == "xfade_move")
+      items[0].role = std::fabs(b.p + b.l - l.t) < std::fabs(b.p - l.t) ? Left : Right;
+    // A crossfade's curve: the earlier of the two items under the pointer
+    // fades out, the later one fades in.
+    if (kind == "xfade") {
+      Held* first = nullptr;
+      Held* last = nullptr;
+      for (Held& h : items) {
+        if (h.role == Selected || l.t < h.was.p || l.t > h.was.p + h.was.l) continue;
+        if (!first || h.was.p < first->was.p) first = &h;
+        if (!last || h.was.p >= last->was.p) last = &h;
+      }
+      if (first && last && first != last) {
+        first->role = Left;
+        last->role = Right;
+      }
+    }
+    pressT = l.t;
+    pressFy = l.fy;
+    armed = true;
+  }
+  if (!armed || moving) return json();
+
+  json out = json::array();
+  // As REAPER has them right now.
+  std::vector<HandleVals> now(items.size());
+  for (size_t i = 0; i < items.size(); ++i) {
+    MediaItem* it = cursorItem(items[i].guid);
+    now[i] = it ? handleVals(it) : items[i].was;
+    if (!handleDiff(items[i].guid, items[i].was, now[i], kind.empty()).is_null()) live = true;
+  }
+  if (!live) {
+    // REAPER hasn't moved anything (yet): what the pointer says, for the
+    // handles whose effect is plain.
+    const double d = snapped(handleAt + (l.t - pressT)) - handleAt;
+    for (size_t i = 0; i < items.size(); ++i) {
+      HandleVals& h = now[i];
+      const HandleVals& w = items[i].was;
+      const Role role = items[i].role;
+      const bool mine = role == Pressed || role == Selected;
+      const double minLen = 2 * spp;
+      if (kind == "trim_l" && mine) {
+        h.p = w.p + (std::min)(d, w.l - minLen);
+        h.l = w.l - (h.p - w.p);
+      } else if (kind == "trim_r" && mine) {
+        h.l = (std::max)(w.l + d, minLen);
+      } else if (kind == "fade_in" && mine) {
+        h.fi = std::clamp(w.fi + d, 0.0, w.l);
+      } else if (kind == "fade_out" && mine) {
+        h.fo = std::clamp(w.fo - d, 0.0, w.l);
+      } else if (kind == "fade_curve" && mine) {
+        // Dragging up bends towards a fast start.
+        const double c = std::clamp((curveOut ? w.co : w.ci) + (pressFy - l.fy) * 2, -1.0, 1.0);
+        (curveOut ? h.co : h.ci) = c;
+      } else if (kind == "xfade" && (role == Left || role == Right)) {
+        // Dragging up bends both fades outwards, as for a single fade.
+        double& c = role == Left ? h.co : h.ci;
+        c = std::clamp((role == Left ? w.co : w.ci) + (pressFy - l.fy) * 2, -1.0, 1.0);
+      } else if ((kind == "trim_m" || kind == "xfade_move") && role == Left) {
+        h.l = (std::max)(w.l + d, minLen);
+      } else if ((kind == "trim_m" || kind == "xfade_move") && role == Right) {
+        h.p = w.p + (std::min)(d, w.l - minLen);
+        h.l = w.l - (h.p - w.p);
+      }
+      // A trim with option / alt held stretches the item instead.
+      if (alt && mine && (kind == "trim_l" || kind == "trim_r") && h.l > 0) h.r = w.r * w.l / h.l;
+    }
+  }
+  for (size_t i = 0; i < items.size(); ++i) {
+    json o = handleDiff(items[i].guid, items[i].was, now[i], kind.empty());
+    if (!o.is_null()) out.push_back(std::move(o));
+  }
+  if (out.empty()) return json();
+  json m = {{"kind", kind}, {"items", out}};
+  // Older builds drop a cursor message over 2 KiB whole.
+  while (m["items"].size() > 1 && dumpJson(m).size() > 1500) m["items"].erase(m["items"].size() - 1);
+  return m;
+}
+
+// Track-level razor areas (envelope areas left out), in track order.
+static std::vector<cursor_overlay::Razor::Area> razorAreas() {
+  std::vector<cursor_overlay::Razor::Area> out;
+  char buf[4096];
+  for (int i = 0, n = CountTracks(nullptr); i < n; ++i) {
+    MediaTrack* tr = GetTrack(nullptr, i);
+    buf[0] = 0;
+    if (!GetSetMediaTrackInfo_String(tr, "P_RAZOREDITS", buf, false) || !buf[0]) continue;
+    // "start end \"envelope GUID or empty\"" triples.
+    const char* s = buf;
+    while (*s) {
+      char* e = nullptr;
+      const double a = strtod(s, &e);
+      if (e == s) break;
+      s = e;
+      const double b = strtod(s, &e);
+      if (e == s) break;
+      s = e;
+      while (*s == ' ') ++s;
+      std::string env;
+      if (*s == '"') {
+        const char* q = strchr(s + 1, '"');
+        if (!q) break;
+        env.assign(s + 1, q);
+        s = q + 1;
+      }
+      if (env.empty() && b > a) out.push_back({a, b, trackGuid(tr)});
+      while (*s == ' ') ++s;
+    }
+  }
+  return out;
+}
+
+static bool sameAreas(const std::vector<cursor_overlay::Razor::Area>& a,
+                      const std::vector<cursor_overlay::Razor::Area>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (a[i].track != b[i].track || std::fabs(a[i].t0 - b[i].t0) > 1e-9 || std::fabs(a[i].t1 - b[i].t1) > 1e-9)
+      return false;
+  return true;
+}
+
+// A razor edit being drawn or dragged: its areas as REAPER has them once it
+// changes them, until then from the pointer (a new area from the press to
+// the pointer across the tracks between; a move or copy shifts the areas).
+static json cursorRazor(const cursor_overlay::Local& l, bool pressed) {
+  static bool armed = false;
+  static std::string kind;
+  static double pressT = 0;
+  static int pressTrack = 0;
+  static std::vector<cursor_overlay::Razor::Area> before;
+  if (!l.down) {
+    armed = false;
+    return json();
+  }
+  const auto trackNo = [](const std::string& guid) {
+    MediaTrack* tr = guid.empty() ? nullptr : cursorTrack(guid);
+    return tr ? static_cast<int>(GetMediaTrackInfo_Value(tr, "IP_TRACKNUMBER")) : 0;
+  };
+  if (pressed) {
+    armed = l.in && (l.tool == "razor" || l.tool == "razor_move" || l.tool == "razor_copy");
+    if (!armed) return json();
+    kind = l.tool;
+    pressT = l.t;
+    pressTrack = trackNo(l.guid);
+    before = razorAreas();
+  }
+  if (!armed) return json();
+  std::vector<cursor_overlay::Razor::Area> areas = razorAreas();
+  if (sameAreas(areas, before)) {
+    const int cur = l.in ? trackNo(l.guid) : pressTrack;
+    areas.clear();
+    if (kind == "razor") {
+      const double a = snapped((std::min)(pressT, l.t)), b = snapped((std::max)(pressT, l.t));
+      if (b > a && pressTrack > 0 && cur > 0)
+        for (int n = (std::min)(pressTrack, cur); n <= (std::max)(pressTrack, cur) && areas.size() < 16; ++n)
+          if (MediaTrack* tr = GetTrack(nullptr, n - 1)) areas.push_back({a, b, trackGuid(tr)});
+    } else if (!before.empty()) {
+      const double dt = snapped(before[0].t0 + (l.t - pressT)) - before[0].t0;
+      const int dtr = cur > 0 && pressTrack > 0 ? cur - pressTrack : 0;
+      for (const auto& a : before) {
+        const int n = trackNo(a.track) + dtr;
+        if (MediaTrack* tr = n >= 1 && n <= CountTracks(nullptr) ? GetTrack(nullptr, n - 1) : nullptr)
+          areas.push_back({a.t0 + dt, a.t1 + dt, trackGuid(tr)});
+      }
+    }
+  }
+  if (areas.empty()) return json();
+  json arr = json::array();
+  for (const auto& a : areas) {
+    if (arr.size() >= 16) break;
+    arr.push_back(json::array({a.t0, a.t1, a.track}));
+  }
+  return {{"kind", kind}, {"areas", arr}};
 }
 
 // ---------- follow mode and the followed person's item drag ----------
@@ -8366,6 +8744,35 @@ static void cursorPump() {
           r.drag.dt = jsonNum(d, "dt", 0.0);
           r.drag.dtr = static_cast<int>(jsonNum(d, "dtr", 0.0));
         }
+        if (c.contains("drag") && c["drag"].is_object()) r.drag.copy = jsonBool(c["drag"], "copy", false);
+        if (c.contains("trim") && c["trim"].is_object()) {
+          const json& d = c["trim"];
+          r.trim.kind = jsonStr(d, "kind");
+          if (d.contains("items") && d["items"].is_array())
+            for (const auto& i : d["items"]) {
+              if (!i.is_object()) continue;
+              cursor_overlay::ItemEdit e;
+              e.item = jsonStr(i, "g");
+              const auto num = [&](const char* k) { return i.contains(k) && i[k].is_number() ? i[k].get<double>() : cursor_overlay::kNone; };
+              e.p = num("p");
+              e.l = num("l");
+              e.fi = num("fi");
+              e.fo = num("fo");
+              e.ci = num("ci");
+              e.co = num("co");
+              e.v = num("v");
+              e.r = num("r");
+              if (!e.item.empty()) r.trim.items.push_back(std::move(e));
+            }
+        }
+        if (c.contains("razor") && c["razor"].is_object()) {
+          const json& d = c["razor"];
+          r.razor.kind = jsonStr(d, "kind");
+          if (d.contains("areas") && d["areas"].is_array())
+            for (const auto& a : d["areas"])
+              if (a.is_array() && a.size() >= 3 && a[0].is_number() && a[1].is_number() && a[2].is_string())
+                r.razor.areas.push_back({a[0].get<double>(), a[1].get<double>(), a[2].get<std::string>()});
+        }
         if (!g_followPeer.empty() && r.id == g_followPeer) followNoteCursor(r);
         cursor_overlay::update(r);
       }
@@ -8394,14 +8801,39 @@ static void cursorPump() {
   }
   if (toolSeen != toolShown && (l.down || now - toolSince >= std::chrono::milliseconds(70))) toolShown = toolSeen;
   l.tool = l.in ? toolShown : "";
-  json drag;
+  // While the button is down, REAPER's cursor says what the drag does: it
+  // keeps a handle's cursor for the whole drag. The press itself can show the
+  // plain arrow for a moment (an item that isn't selected yet gets selected
+  // first), so a handle's cursor showing up later takes the press again as
+  // that handle's drag, from where it started.
+  static cursor_overlay::Local pressLocal;
+  static std::string pressTool;
+  if (pressed) {
+    pressLocal = l;
+    pressTool = l.tool;
+  }
+  bool retake = false;
+  if (l.down && !pressed && !l.tool.empty() && l.tool != pressTool && l.tool.rfind("razor", 0) != 0) {
+    pressTool = l.tool;
+    retake = true;
+  }
+  json drag, trim, razor;
   if (g_cursorShared) {
+    if (retake) {
+      cursorDrag(cursor_overlay::Local{}, false);  // not an item move after all
+      cursor_overlay::Local p = pressLocal;
+      p.tool = l.tool;
+      cursorHandle(p, true, false);
+    }
     drag = cursorDrag(l, pressed);
+    trim = cursorHandle(l, pressed, !drag.is_null());
+    razor = cursorRazor(l, pressed);
   } else {
     if (!last.in) return;
     l = cursor_overlay::Local{};
   }
-  const std::string dragKey = drag.is_null() ? "" : dumpJson(drag);
+  const std::string dragKey = (drag.is_null() ? "" : dumpJson(drag)) + (trim.is_null() ? "" : dumpJson(trim)) +
+                              (razor.is_null() ? "" : dumpJson(razor));
   // Leaving the arrange goes out only once it lasts: crossing the ruler or a
   // scroll bar on the way back shouldn't make the others' cursor blink.
   static auto outSince = std::chrono::steady_clock::time_point{};
@@ -8420,6 +8852,8 @@ static void cursorPump() {
   if (!send) return;
   json m = {{"t", l.t}, {"g", l.guid}, {"fy", l.fy}, {"in", l.in}, {"click", l.click}, {"down", l.down}};
   if (!drag.is_null()) m["drag"] = drag;
+  if (!trim.is_null()) m["trim"] = trim;
+  if (!razor.is_null()) m["razor"] = razor;
   if (!l.tool.empty()) m["k"] = l.tool;
   reamesh_send_cursor(g_handle, dumpJson(m).c_str());
   last = l;
@@ -8445,13 +8879,35 @@ static void cursorPresence() {
       break;
     }
   cursor_overlay::setFollow(followName.empty() ? "" : g_followPeer, followName, followColor);
+
+  // Everyone recording: where they started, and where their transport is now
+  // (their beaconed position plus how old that is and half the way here).
+  std::vector<cursor_overlay::Recording> recs;
+  if (peers.is_array())
+    for (const auto& p : peers) {
+      if (!p.is_object() || jsonBool(p, "is_self", false) || !p.contains("rec") || !p["rec"].is_object()) continue;
+      const json& rc = p["rec"];
+      cursor_overlay::Recording r;
+      r.id = jsonStr(p, "id");
+      r.name = jsonStr(p, "name");
+      r.color = jsonStr(p, "color");
+      r.t0 = jsonNum(rc, "t0", 0.0);
+      r.playing = jsonBool(p, "playing", false);
+      r.pos = jsonNum(p, "play", r.t0);
+      if (r.playing) r.pos += (jsonNum(p, "age", 0.0) + jsonNum(p, "rtt", 0.0) / 2) / 1000.0;
+      if (rc.contains("tracks") && rc["tracks"].is_array())
+        for (const auto& t : rc["tracks"])
+          if (t.is_string()) r.tracks.push_back(t.get<std::string>());
+      if (!r.id.empty() && !r.tracks.empty()) recs.push_back(std::move(r));
+    }
+  cursor_overlay::setRecordings(recs);
 }
 
 static void cursorTick() {
   if (!g_cursorAttached) {
     static const cursor_overlay::Host host = {
         cursorReady,     cursorTimeAxis, cursorTrackSpan,   cursorTrackAt,     cursorItemSpan,
-        cursorTrackShift, cursorRowsStamp, cursorPump};
+        cursorTrackShift, cursorRowsStamp, cursorPump,    cursorItemLook,    cursorRecordingLanded};
     g_cursorAttached = cursor_overlay::attach(GetMainHwnd(), host);
     if (!g_cursorAttached) return;
   }

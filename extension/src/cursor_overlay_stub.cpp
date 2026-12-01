@@ -10,6 +10,7 @@ void setShowCursors(bool) {}
 void update(const Remote&) {}
 void setFollow(const std::string&, const std::string&, const std::string&) {}
 void setMarks(const std::vector<Mark>&) {}
+void setRecordings(const std::vector<Recording>&) {}
 void tick() {}
 bool sampleLocal(Local*) { return false; }
 bool viewSize(double*, double*) { return false; }

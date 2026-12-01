@@ -1562,7 +1562,31 @@ fn cursor_round_trip(pass: &str) {
     assert!(owner.send_cursor(r#"{"in":true,"drag":{"items":[]}}"#));
     let r = next_cursor(&client).expect("plain cursor never arrived");
     assert!(r["drag"].is_null());
+    assert!(r["trim"].is_null());
     assert_eq!(r["k"], "");
+
+    // An item handle preview: each item's new values, at most 8 items; a
+    // razor preview: well-formed areas only.
+    let trim = serde_json::json!({
+        "in": true,
+        "trim": {
+            "kind": "fade_in",
+            "items": (0..12).map(|i| serde_json::json!({ "g": format!("{{I{i}}}"), "fi": 0.75, "ci": 3.0, "x": 1 })).collect::<Vec<_>>(),
+        },
+        "razor": { "kind": "razor_move", "areas": [[1.0, 2.0, "{T1}"], [3.0, 2.0, "{T1}"], [1.0, 2.0, ""]] },
+        "drag": { "dt": 1.0, "items": ["{I1}"], "copy": true },
+    });
+    assert!(owner.send_cursor(&trim.to_string()));
+    let r = next_cursor(&client).expect("trim preview never arrived");
+    assert_eq!(r["trim"]["kind"], "fade_in");
+    assert_eq!(r["trim"]["items"].as_array().unwrap().len(), 8);
+    assert_eq!(r["trim"]["items"][0], serde_json::json!({ "g": "{I0}", "fi": 0.75, "ci": 1.0 }));
+    assert_eq!(r["razor"]["areas"], serde_json::json!([[1.0, 2.0, "{T1}"]]));
+    assert_eq!(r["drag"]["copy"], true);
+    assert!(owner.send_cursor(r#"{"in":true,"trim":{"items":[{"p":1}]},"razor":{"areas":[]}}"#));
+    let r = next_cursor(&client).expect("odd trim never arrived");
+    assert!(r["trim"].is_null());
+    assert!(r["razor"].is_null());
 
     // The glyph key travels; anything that isn't a short lowercase key is dropped.
     assert!(owner.send_cursor(r#"{"in":true,"k":"trim_l"}"#));
@@ -1643,8 +1667,11 @@ fn presence_selection_and_fx_propagate() {
     // selection + FX window from the wire, sanitized, not from local state.
     let fx = serde_json::json!({"track": "{T-1}", "item": "{I-1}", "take": 0, "fx": 2, "float": true});
     reamesh::set_presence(
-        &serde_json::json!({ "sel": ["{I-1}", "{I-2}"], "fx": fx, "focus": "{T-1}", "view": true })
-            .to_string(),
+        &serde_json::json!({
+            "sel": ["{I-1}", "{I-2}"], "fx": fx, "focus": "{T-1}", "view": true,
+            "rec": { "t0": 4.5, "tracks": ["{T-1}", "", 7], "junk": 1 },
+        })
+        .to_string(),
     );
     let seen = wait_until(Duration::from_secs(10), || {
         let check = |peer: &Reamesh| {
@@ -1654,6 +1681,7 @@ fn presence_selection_and_fx_propagate() {
                     && p["sel"] == serde_json::json!(["{I-1}", "{I-2}"])
                     && p["fx"] == fx
                     && p["view"] == true
+                    && p["rec"] == serde_json::json!({ "t0": 4.5, "tracks": ["{T-1}"] })
             })
         };
         check(&owner) && check(&client)
@@ -1670,6 +1698,7 @@ fn presence_selection_and_fx_propagate() {
                 && p["sel"] == serde_json::json!([])
                 && p["fx"].is_null()
                 && p["view"] == false
+                && p["rec"].is_null()
         })
     });
     assert!(cleared, "cleared detail never propagated: {}", client.peers_json());

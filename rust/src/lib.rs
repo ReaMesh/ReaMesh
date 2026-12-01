@@ -211,10 +211,11 @@ const PRESENCE_FAST_INTERVAL: Duration = Duration::from_millis(100);
 /// sender's peer id), so open-topic bystanders can't inject markers.
 const TAG_MARKER: u8 = b'M';
 /// Live mouse cursor over the arrange: `'C'` + JSON
-/// `{"t","g","fy","in","click","down","drag","k","mac"}` (project seconds,
+/// `{"t","g","fy","in","click","down","drag","trim","razor","k","mac"}` (project seconds,
 /// track GUID, 0..1 within the track, false once the mouse left the arrange, a
 /// press at this spot, the button held, an item drag: see
-/// `sanitize_cursor_drag`, the glyph REAPER's cursor stands for: see
+/// `sanitize_cursor_drag`, an item handle drag: see `sanitize_cursor_trim`, a
+/// razor edit: see `sanitize_cursor_razor`, the glyph REAPER's cursor stands for: see
 /// `sanitize_cursor_tool`). Sent at most ~30
 /// times a second and only while it changes (plus a keep-alive every few
 /// seconds); receivers queue them for the in-REAPER cursor layer. MAC'd like a
@@ -850,6 +851,9 @@ struct PeerPresence {
     /// This peer joined without effects: it watches and never proposes an
     /// edit. Rosters say so; nothing else depends on it.
     view: bool,
+    /// What this peer is recording right now (see `sanitize_rec`), Null when
+    /// not recording: the arrange layer grows a box for it.
+    rec: JsonValue,
     last_seen: Instant,
     /// Verified beacons received from this peer so far (tests read the rate
     /// through `Reamesh::beacon_count`; nothing on the wire depends on it).
@@ -966,6 +970,9 @@ struct LivePresence {
     fx: JsonValue,
     /// This user joined without effects, i.e. view-only.
     view: bool,
+    /// What this user is recording right now (see `sanitize_rec`), Null when
+    /// not recording.
+    rec: JsonValue,
 }
 
 static LIVE: Mutex<LivePresence> = Mutex::new(LivePresence {
@@ -978,6 +985,7 @@ static LIVE: Mutex<LivePresence> = Mutex::new(LivePresence {
     sel: Vec::new(),
     fx: JsonValue::Null,
     view: false,
+    rec: JsonValue::Null,
 });
 
 /// Most selected-item GUIDs a presence beacon carries. A followed peer beacons
@@ -1000,12 +1008,43 @@ fn sanitize_sel(v: Option<&JsonValue>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Most tracks a beacon's `rec` names.
+const PRESENCE_REC_MAX: usize = 64;
+
+/// Bound a beacon's `rec` field: `{"t0": project seconds the recording
+/// started at, "tracks": [GUIDs of the tracks recording]}`. Anything else, or
+/// no track, is Null (= not recording).
+fn sanitize_rec(v: Option<&JsonValue>) -> JsonValue {
+    let Some(o) = v.and_then(|x| x.as_object()) else {
+        return JsonValue::Null;
+    };
+    let tracks: Vec<String> = o
+        .get("tracks")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|x| !x.is_empty())
+                .take(PRESENCE_REC_MAX)
+                .map(|x| x.chars().take(64).collect())
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(t0) = o.get("t0").and_then(|x| x.as_f64()).filter(|x| x.is_finite()) else {
+        return JsonValue::Null;
+    };
+    if tracks.is_empty() {
+        return JsonValue::Null;
+    }
+    json!({ "t0": t0.clamp(-1e7, 1e7), "tracks": tracks })
+}
+
 /// Bound a beacon's `fx` field to the known keys with their expected types
 /// (`track`/`item` GUID strings, `take`/`fx` integers, `float` bool). Anything
 /// else, or a missing track, collapses to Null (= no FX window).
 /// Largest cursor message accepted (a drag preview lists up to
 /// `CURSOR_DRAG_MAX` item GUIDs).
-const CURSOR_MAX_BYTES: usize = 2048;
+const CURSOR_MAX_BYTES: usize = 4096;
 const CURSOR_DRAG_MAX: usize = 16;
 
 /// The glyph a cursor shows (`"k"`: "trim_l", "razor", ...; "" the plain
@@ -1018,7 +1057,8 @@ fn sanitize_cursor_tool(v: Option<&JsonValue>) -> JsonValue {
 }
 
 /// An item drag in progress: `{"dt": seconds moved, "dtr": tracks moved,
-/// "items": [item GUIDs]}` (null when not dragging).
+/// "items": [item GUIDs], "copy": the drag copies them}` (null when not
+/// dragging).
 fn sanitize_cursor_drag(v: Option<&JsonValue>) -> JsonValue {
     let Some(o) = v.and_then(|x| x.as_object()) else {
         return JsonValue::Null;
@@ -1040,7 +1080,86 @@ fn sanitize_cursor_drag(v: Option<&JsonValue>) -> JsonValue {
     }
     let dt = o.get("dt").and_then(|x| x.as_f64()).filter(|x| x.is_finite()).unwrap_or(0.0);
     let dtr = o.get("dtr").and_then(|x| x.as_i64()).unwrap_or(0).clamp(-1000, 1000);
-    json!({ "dt": dt, "dtr": dtr, "items": items })
+    let copy = o.get("copy").and_then(|x| x.as_bool()).unwrap_or(false);
+    json!({ "dt": dt, "dtr": dtr, "items": items, "copy": copy })
+}
+
+/// Most items one edge/fade/volume preview carries, and most razor areas.
+const CURSOR_TRIM_MAX: usize = 8;
+const CURSOR_RAZOR_MAX: usize = 16;
+
+/// An item handle being dragged (an edge, a fade, a crossfade, the volume
+/// line): `{"kind": the glyph it started on, "items": [{"g": item GUID, then
+/// whatever of "p" position, "l" length, "fi"/"fo" fade lengths, "ci"/"co"
+/// fade curvatures, "v" volume, "r" playrate differs from before the drag}]}`
+/// (null when not dragging one). Values are where the item would end up.
+fn sanitize_cursor_trim(v: Option<&JsonValue>) -> JsonValue {
+    let Some(o) = v.and_then(|x| x.as_object()) else {
+        return JsonValue::Null;
+    };
+    let items: Vec<JsonValue> = o
+        .get("items")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_object())
+                .filter_map(|it| {
+                    let g = it.get("g").and_then(|x| x.as_str()).filter(|x| !x.is_empty())?;
+                    let mut out = serde_json::Map::new();
+                    out.insert("g".into(), json!(g.chars().take(64).collect::<String>()));
+                    for (k, lo, hi) in [
+                        ("p", -1e7, 1e7),
+                        ("l", 0.0, 1e7),
+                        ("fi", 0.0, 1e7),
+                        ("fo", 0.0, 1e7),
+                        ("ci", -1.0, 1.0),
+                        ("co", -1.0, 1.0),
+                        ("v", 0.0, 1e3),
+                        ("r", 1e-3, 1e3),
+                    ] {
+                        if let Some(n) = it.get(k).and_then(|x| x.as_f64()).filter(|x| x.is_finite()) {
+                            out.insert(k.into(), json!(n.clamp(lo, hi)));
+                        }
+                    }
+                    Some(JsonValue::Object(out))
+                })
+                .take(CURSOR_TRIM_MAX)
+                .collect()
+        })
+        .unwrap_or_default();
+    if items.is_empty() {
+        return JsonValue::Null;
+    }
+    json!({ "kind": sanitize_cursor_tool(o.get("kind")), "items": items })
+}
+
+/// A razor edit being drawn or dragged: `{"kind": "razor"|"razor_move"|
+/// "razor_copy", "areas": [[start, end, track GUID]]}` (null when not
+/// dragging one).
+fn sanitize_cursor_razor(v: Option<&JsonValue>) -> JsonValue {
+    let Some(o) = v.and_then(|x| x.as_object()) else {
+        return JsonValue::Null;
+    };
+    let areas: Vec<JsonValue> = o
+        .get("areas")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_array())
+                .filter_map(|r| {
+                    let t0 = r.first()?.as_f64().filter(|x| x.is_finite())?;
+                    let t1 = r.get(1)?.as_f64().filter(|x| x.is_finite())?;
+                    let g = r.get(2)?.as_str().filter(|x| !x.is_empty())?;
+                    (t1 > t0).then(|| json!([t0.clamp(-1e7, 1e7), t1.clamp(-1e7, 1e7), g.chars().take(64).collect::<String>()]))
+                })
+                .take(CURSOR_RAZOR_MAX)
+                .collect()
+        })
+        .unwrap_or_default();
+    if areas.is_empty() {
+        return JsonValue::Null;
+    }
+    json!({ "kind": sanitize_cursor_tool(o.get("kind")), "areas": areas })
 }
 
 /// Largest live-values message accepted, and how many tracks one may carry.
@@ -1172,6 +1291,7 @@ pub fn set_presence(json: &str) {
     p.sel = sanitize_sel(v.get("sel"));
     p.fx = sanitize_fx(v.get("fx"));
     p.view = v.get("view").and_then(|x| x.as_bool()).unwrap_or(false);
+    p.rec = sanitize_rec(v.get("rec"));
 }
 
 // ---------- persistent network identity ----------
@@ -2894,6 +3014,8 @@ impl Reamesh {
             "click": v.get("click").and_then(|x| x.as_bool()).unwrap_or(false),
             "down": v.get("down").and_then(|x| x.as_bool()).unwrap_or(false),
             "drag": sanitize_cursor_drag(v.get("drag")),
+            "trim": sanitize_cursor_trim(v.get("trim")),
+            "razor": sanitize_cursor_razor(v.get("razor")),
             "k": sanitize_cursor_tool(v.get("k")),
         });
         self.cmd_tx.send(Command::Cursor(body)).is_ok()
@@ -3066,6 +3188,7 @@ impl Reamesh {
             true,
         )];
         arr[0]["view"] = json!(me.view);
+        arr[0]["rec"] = me.rec.clone();
         let mut rtts = self.shared.peer_rtt.lock().unwrap();
         rtts.retain(|_, (_, at)| at.elapsed() < RTT_STALE);
         let mut infos = self.shared.peers_info.lock().unwrap();
@@ -3121,6 +3244,7 @@ impl Reamesh {
                 );
                 let (link, punch_failed) = links.get(&id).copied().unwrap_or(("", false));
                 e["view"] = json!(info.view);
+                e["rec"] = info.rec.clone();
                 e["link"] = json!(link);
                 e["relay_only"] = json!(link == "relay" && punch_failed);
                 arr.push(e);
@@ -5042,6 +5166,7 @@ fn publish_presence(swarm: &mut Swarm<Behaviour>, shared: &Shared, topic: &gossi
             // "REAPER isn't responding".
             "frozen": main_thread_stale(),
             "view": live.view,
+            "rec": live.rec,
             "mac": mac,
         })
         .to_string()
@@ -7408,6 +7533,7 @@ async fn run_network(
                                             fx: sanitize_fx(v.get("fx")),
                                             frozen: v.get("frozen").and_then(|x| x.as_bool()).unwrap_or(false),
                                             view: v.get("view").and_then(|x| x.as_bool()).unwrap_or(false),
+                                            rec: sanitize_rec(v.get("rec")),
                                             last_seen: Instant::now(),
                                             beacons,
                                         },
@@ -7475,6 +7601,8 @@ async fn run_network(
                                         "click": v.get("click").and_then(|x| x.as_bool()).unwrap_or(false),
                                         "down": v.get("down").and_then(|x| x.as_bool()).unwrap_or(false),
                                         "drag": sanitize_cursor_drag(v.get("drag")),
+                                        "trim": sanitize_cursor_trim(v.get("trim")),
+                                        "razor": sanitize_cursor_razor(v.get("razor")),
                                         "k": sanitize_cursor_tool(v.get("k")),
                                     }));
                                 }
