@@ -372,6 +372,16 @@ pub fn publish(state: &str) {
     broadcast(&ctl.clients, state);
 }
 
+/// Send a one-off frame to every connected app (not remembered for late
+/// joiners, unlike the state). Returns how many apps it reached, so the
+/// extension can tell "no app is running" apart.
+pub fn event(msg: &str) -> usize {
+    let Some(ctl) = CTL.get() else { return 0 };
+    let mut clients = ctl.clients.lock().unwrap();
+    clients.retain(|tx| tx.try_send(msg.to_string()).is_ok());
+    clients.len()
+}
+
 /// Releases a `MAX_CLIENTS` slot when a connection task ends, however it ends.
 struct Slot(Arc<CtlShared>);
 impl Drop for Slot {

@@ -2928,7 +2928,8 @@ impl Reamesh {
     }
 
     /// Pings (shared markers) received from peers since the last call, as a JSON array
-    /// of `{"name","pos","by","color"}` ("[]" when none).
+    /// of `{"name","pos","by","color","from"}` (`from` = the sender's peer id;
+    /// "[]" when none).
     pub fn drain_markers(&self) -> String {
         let drained: Vec<JsonValue> =
             std::mem::take(&mut *self.shared.marker_inbox.lock().unwrap());
@@ -7505,6 +7506,7 @@ async fn run_network(
                                             "pos": v.get("pos").and_then(|x| x.as_f64()).unwrap_or(0.0),
                                             "by": get("by").chars().take(64).collect::<String>(),
                                             "color": get("color").chars().take(16).collect::<String>(),
+                                            "from": src.to_string(),
                                         }));
                                     }
                                 }
@@ -9736,7 +9738,7 @@ pub extern "C" fn reamesh_share_marker(handle: *mut Reamesh, marker_json: *const
 }
 
 /// Shared markers received from peers since the last call, as a JSON array of
-/// `{"name","pos","by","color"}` ("[]" when none). Free with
+/// `{"name","pos","by","color","from"}` ("[]" when none). Free with
 /// `reamesh_free_string`.
 #[unsafe(no_mangle)]
 pub extern "C" fn reamesh_drain_markers(handle: *mut Reamesh) -> *mut c_char {
@@ -9854,6 +9856,15 @@ pub extern "C" fn reamesh_ctl_poll() -> *mut c_char {
 pub extern "C" fn reamesh_ctl_publish(state_json: *const c_char) {
     let Some(s) = cstr_arg(state_json) else { return };
     let _ = std::panic::catch_unwind(|| ctl::publish(&s));
+}
+
+/// Send a one-off JSON frame (an object with a `type`) to every connected
+/// ReaMesh app; it is not replayed to apps that connect later. Returns how
+/// many apps it reached (0 = none connected).
+#[unsafe(no_mangle)]
+pub extern "C" fn reamesh_ctl_event(event_json: *const c_char) -> u32 {
+    let Some(s) = cstr_arg(event_json) else { return 0 };
+    std::panic::catch_unwind(|| ctl::event(&s) as u32).unwrap_or(0)
 }
 
 /// Mark the extension's main-thread timer alive. Call once per timer tick;

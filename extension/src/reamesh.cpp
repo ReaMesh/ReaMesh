@@ -51,6 +51,7 @@
 #define REAPERAPI_WANT_ReorderSelectedTracks
 #define REAPERAPI_WANT_TrackList_AdjustWindows
 #define REAPERAPI_WANT_UpdateArrange
+#define REAPERAPI_WANT_RefreshToolbar2
 #define REAPERAPI_WANT_CountSelectedMediaItems
 #define REAPERAPI_WANT_GetSelectedMediaItem
 #define REAPERAPI_WANT_SetMediaItemSelected
@@ -223,6 +224,13 @@
 #include <thread>
 #include <tuple>
 #include <vector>
+#ifdef _WIN32
+#include <shellapi.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+extern char** environ;
+#endif
 
 using nlohmann::json;
 namespace fs = std::filesystem;
@@ -471,6 +479,9 @@ static bool g_tintEnabled = true;
 // The app's cursor settings (set_cursors): draw other people's cursors in the
 // arrange, send ours.
 static bool g_cursorsShown = true;
+// The app's HUD setting, as it last told us (set_hud): only for the toggle
+// action's toolbar state, the HUD itself is the app's.
+static bool g_hudShown = true;
 static bool g_cursorShared = true;
 // Last session-ending event, shown by the app as an error toast. Structured
 // like a log entry ({code, params, text}); JSON null when there is none.
@@ -663,16 +674,44 @@ static std::string g_joinDest;
 // Hosting: the project's lasting id, which a guest's linked copy goes by.
 static std::string g_hostProjectId;
 
-// Two parameter-free convenience actions; the ReaMesh app is the real UI
-// and drives everything (browse/join/leave) over the control server instead.
-static int g_cmdHost = 0, g_cmdLeave = 0, g_cmdPing = 0;
-static custom_action_register_t g_caHost = {
-    0, "REAMESH_HOST", "ReaMesh: Host session (share current project on LAN)", nullptr};
-static custom_action_register_t g_caLeave = {
-    0, "REAMESH_LEAVE", "ReaMesh: Leave session / stop hosting", nullptr};
-// The HUD's Ping button from the keyboard: the edit cursor, under your name.
-static custom_action_register_t g_caPing = {
-    0, "REAMESH_PING", "ReaMesh: Ping the edit cursor to everyone in the session", nullptr};
+// Parameter-free, keybindable convenience actions. The ReaMesh app is the
+// real UI and drives everything (browse/join/leave) over the control server;
+// these are shortcuts for what a hand on the keyboard wants mid-session. The
+// toggles report their state (toggleActionState), so a toolbar button lights.
+enum class Act {
+  Host,
+  Leave,
+  Ping,          // the HUD's Ping button: the edit cursor, under your name
+  FollowHost,    // toggle
+  FollowPinger,  // whoever pinged last (again: stop)
+  FollowNext,    // cycles through everyone, then stops; on while following anyone
+  FollowStop,
+  JumpPing,      // the HUD ping's "jump there"
+  MarkPing,      // the HUD ping's "keep as marker"
+  Hud,           // toggle, the app's HUD setting
+  Cursors,       // toggle, the app's "show others' cursors" setting
+  OpenApp,
+  Count
+};
+static custom_action_register_t g_actions[] = {
+    {0, "REAMESH_HOST", "ReaMesh: Host a session with the current project", nullptr},
+    {0, "REAMESH_LEAVE", "ReaMesh: Leave session / stop hosting", nullptr},
+    {0, "REAMESH_PING", "ReaMesh: Ping the edit cursor to everyone in the session", nullptr},
+    {0, "REAMESH_FOLLOW_HOST", "ReaMesh: Follow the host (toggle)", nullptr},
+    {0, "REAMESH_FOLLOW_PINGER", "ReaMesh: Follow whoever pinged last", nullptr},
+    {0, "REAMESH_FOLLOW_NEXT", "ReaMesh: Follow the next person (cycles, then stops)", nullptr},
+    {0, "REAMESH_FOLLOW_STOP", "ReaMesh: Stop following", nullptr},
+    {0, "REAMESH_JUMP_PING", "ReaMesh: Jump to the latest ping", nullptr},
+    {0, "REAMESH_MARK_PING", "ReaMesh: Add a marker at the latest ping", nullptr},
+    {0, "REAMESH_TOGGLE_HUD", "ReaMesh: Show/hide the session HUD", nullptr},
+    {0, "REAMESH_TOGGLE_CURSORS", "ReaMesh: Show/hide other people's cursors", nullptr},
+    {0, "REAMESH_OPEN_APP", "ReaMesh: Open the ReaMesh app", nullptr},
+};
+static_assert(sizeof(g_actions) / sizeof(g_actions[0]) == (size_t)Act::Count,
+              "one registration per Act");
+static int g_actionCmd[(size_t)Act::Count] = {};
+// Last toggle state a toolbar was told about, per action (-1 = not a toggle).
+static int g_actionToggleSent[(size_t)Act::Count] = {};
 
 // Activity log streamed to the ReaMesh app (never the REAPER console).
 // Entries are structured ({"code", "params", "text"}) so the app can render
@@ -5703,10 +5742,15 @@ struct Ping {
   uint64_t id = 0;
   long long at = 0;  // unix ms; the HUD times the notice from it
   std::string name, by, color, label;
+  std::string from;  // sender's peer id ("" for our own)
   double pos = 0.0;
   bool self = false;
 };
 static std::vector<Ping> g_pings;
+// The newest ping from someone else and the newest of our own, kept for the
+// whole session (the HUD's list expires after kPingKeepMs): what the
+// keyboard actions "jump to / mark / follow the latest ping" act on.
+static std::optional<Ping> g_lastPeerPing, g_lastOwnPing;
 static uint64_t g_pingSeq = 0;
 // The HUD shows a ping for ~8s; the extension keeps it a little longer so a
 // HUD that (re)connects in the meantime still sees it, and only a few at once.
@@ -5719,7 +5763,7 @@ static long long unixMsNow() {
 }
 
 static void addPing(const std::string& name, double pos, const std::string& by,
-                    const std::string& color, bool self) {
+                    const std::string& color, bool self, const std::string& from = "") {
   Ping p;
   p.id = ++g_pingSeq;
   p.at = unixMsNow();
@@ -5728,10 +5772,12 @@ static void addPing(const std::string& name, double pos, const std::string& by,
   p.color = color;
   p.pos = pos;
   p.self = self;
+  p.from = from;
   // In this user's own ruler format (bars/beats, time, ...), as REAPER shows it.
   char buf[64] = "";
   format_timestr_pos(pos, buf, sizeof(buf), -1);
   p.label = buf;
+  (self ? g_lastOwnPing : g_lastPeerPing) = p;
   g_pings.push_back(std::move(p));
   if (g_pings.size() > kPingMax) g_pings.erase(g_pings.begin());
 }
@@ -5739,7 +5785,11 @@ static void addPing(const std::string& name, double pos, const std::string& by,
 // Recent pings for the ctl state; drops expired ones, and all of them outside
 // a session.
 static json pingsJson() {
-  if (g_mode != Mode::Hosting && g_mode != Mode::ClientActive) g_pings.clear();
+  if (g_mode != Mode::Hosting && g_mode != Mode::ClientActive) {
+    g_pings.clear();
+    g_lastPeerPing.reset();
+    g_lastOwnPing.reset();
+  }
   const long long now = unixMsNow();
   g_pings.erase(std::remove_if(g_pings.begin(), g_pings.end(),
                                [now](const Ping& p) { return now - p.at > kPingKeepMs; }),
@@ -5780,7 +5830,7 @@ static void drainPings() {
     const std::string name = sanitizeMarkerName(jsonStr(m, "name").c_str());
     const std::string by = jsonStr(m, "by");
     if (name.empty()) continue;
-    addPing(name, jsonNum(m, "pos", 0.0), by, jsonStr(m, "color"), false);
+    addPing(name, jsonNum(m, "pos", 0.0), by, jsonStr(m, "color"), false, jsonStr(m, "from"));
     logEvent("ping_received", {{"name", name}, {"by", by}},
              by.empty() ? "ping \"" + name + "\"" : by + " pinged \"" + name + "\"");
   }
@@ -5856,6 +5906,176 @@ static void addMarkerAt(const std::string& rawName, double pos, const std::strin
   AddProjectMarker2(nullptr, false, pos, 0, name.c_str(), -1, colorFromHex(colorHex));
   Undo_OnStateChange("ReaMesh: add marker");
   UpdateArrange();
+}
+
+// ---------- keyboard actions ----------
+//
+// What the REAMESH_* actions do beyond host/leave/ping. Each does nothing
+// outside the state it makes sense in (no session, no ping yet, no app).
+
+static void stopFollowing();
+
+static bool inSession() {
+  return (g_mode == Mode::Hosting || g_mode == Mode::ClientActive) && g_handle;
+}
+
+// Start following `pid` ("" stops). Following yourself means nothing.
+static void followPeer(const std::string& pid) {
+  if (pid.empty()) {
+    stopFollowing();
+  } else if (jsonStr(selfPeerEntry(), "id") != pid) {
+    stopFollowing();
+    g_followPeer = pid;
+  }
+}
+
+// Everyone else in the session, in roster order.
+static std::vector<std::string> otherPeerIds() {
+  std::vector<std::string> ids;
+  json peers = handleJson(reamesh_peers, json::array());
+  if (!peers.is_array()) return ids;
+  for (const auto& p : peers)
+    if (p.is_object() && !jsonBool(p, "is_self", false) && !jsonStr(p, "id").empty())
+      ids.push_back(jsonStr(p, "id"));
+  return ids;
+}
+
+static std::string hostPeerId() {
+  json peers = handleJson(reamesh_peers, json::array());
+  if (peers.is_array())
+    for (const auto& p : peers)
+      if (p.is_object() && jsonBool(p, "is_owner", false) && !jsonBool(p, "is_self", false))
+        return jsonStr(p, "id");
+  return "";
+}
+
+static void followHostAction() {
+  if (!inSession() || g_mode != Mode::ClientActive) return;
+  const std::string host = hostPeerId();
+  if (host.empty()) return;
+  followPeer(g_followPeer == host ? "" : host);
+}
+
+// Whoever pinged last; a second press while following them stops.
+static void followPingerAction() {
+  if (!inSession() || !g_lastPeerPing || g_lastPeerPing->from.empty()) return;
+  const std::string who = g_lastPeerPing->from;
+  if (g_followPeer == who) {
+    stopFollowing();
+    return;
+  }
+  const auto ids = otherPeerIds();
+  if (std::find(ids.begin(), ids.end(), who) != ids.end()) followPeer(who);
+}
+
+// Not following: the first person. Following someone: the one after them.
+// Past the last one: stop, so pressing it through goes round once and ends.
+static void followNextAction() {
+  if (!inSession()) return;
+  const auto ids = otherPeerIds();
+  if (ids.empty()) {
+    stopFollowing();
+    return;
+  }
+  auto it = std::find(ids.begin(), ids.end(), g_followPeer);
+  if (g_followPeer.empty() || it == ids.end()) {
+    followPeer(ids.front());
+  } else if (++it == ids.end()) {
+    stopFollowing();
+  } else {
+    followPeer(*it);
+  }
+}
+
+// The ping the jump/mark actions act on: the newest from someone else, else
+// our own newest.
+static const Ping* latestPing() {
+  if (g_lastPeerPing) return &*g_lastPeerPing;
+  if (g_lastOwnPing) return &*g_lastOwnPing;
+  return nullptr;
+}
+
+static void jumpToPingAction() {
+  if (const Ping* p = inSession() ? latestPing() : nullptr) jumpTo(p->pos);
+}
+
+// Same rule as the HUD, which hides its marker button for a view-only join
+// and while media is still loading (the edit would only snap back).
+static void markPingAction() {
+  if (!inSession() || g_noFx || g_mediaLoading) return;
+  const Ping* p = latestPing();
+  if (!p) return;
+  const std::string color = p->self ? jsonStr(selfPeerEntry(), "color") : p->color;
+  addMarkerAt(p->name, p->pos, color);
+}
+
+// A one-off frame to every connected ReaMesh app; how many it reached.
+static unsigned ctlEvent(const json& e) {
+  return reamesh_ctl_event(dumpJson(e).c_str());
+}
+
+// The HUD is the app's window, so the app flips its own setting (and tells
+// us the result back through set_hud). Without an app there is no HUD.
+static void toggleHudAction() {
+  if (ctlEvent({{"type", "action"}, {"action", "hud"}, {"show", !g_hudShown}}) > 0)
+    g_hudShown = !g_hudShown;
+}
+
+// Others' cursors are drawn here, so flip them at once; the app keeps the
+// setting, so it hears the new value and stores it.
+static void toggleCursorsAction() {
+  g_cursorsShown = !g_cursorsShown;
+  cursor_overlay::setShowCursors(g_cursorsShown);
+  ctlEvent({{"type", "action"}, {"action", "cursors"}, {"show", g_cursorsShown}});
+}
+
+// Hand a URL to the system (the ReaMesh app registers reamesh://). Never
+// waits for it.
+static void openUrl(const char* url) {
+#ifdef _WIN32
+  ShellExecuteA(nullptr, "open", url, nullptr, nullptr, SW_SHOWNORMAL);
+#else
+#ifdef __APPLE__
+  const char* tool = "/usr/bin/open";
+#else
+  const char* tool = "xdg-open";
+#endif
+  char* argv[] = {const_cast<char*>(tool), const_cast<char*>(url), nullptr};
+  pid_t pid = 0;
+  if (posix_spawnp(&pid, tool, nullptr, nullptr, argv, environ) == 0)
+    std::thread([pid] { waitpid(pid, nullptr, 0); }).detach();
+#endif
+}
+
+// A running app brings its window forward; none connected means it isn't
+// running, so start it through its URL scheme.
+static void openAppAction() {
+  if (ctlEvent({{"type", "action"}, {"action", "show"}}) == 0) openUrl("reamesh://open");
+}
+
+// Toolbar state of the toggle actions: 1/0, or -1 for the others.
+static int toggleActionState(Act a) {
+  switch (a) {
+    case Act::FollowHost: {
+      if (g_followPeer.empty()) return 0;
+      return inSession() && g_followPeer == hostPeerId() ? 1 : 0;
+    }
+    case Act::FollowNext: return g_followPeer.empty() ? 0 : 1;
+    case Act::Hud: return g_hudShown ? 1 : 0;
+    case Act::Cursors: return g_cursorsShown ? 1 : 0;
+    default: return -1;
+  }
+}
+
+// REAPER asks before drawing a toolbar button or menu item; it only asks
+// again when told something changed, which the timer does here.
+static void refreshActionToggles() {
+  for (size_t i = 0; i < (size_t)Act::Count; ++i) {
+    const int state = toggleActionState((Act)i);
+    if (state < 0 || state == g_actionToggleSent[i]) continue;
+    g_actionToggleSent[i] = state;
+    if (g_actionCmd[i]) RefreshToolbar2(0, g_actionCmd[i]);
+  }
 }
 
 // Follow mode: mirror the followed peer's transport and view. Runs every
@@ -7048,14 +7268,7 @@ static void ctlDispatch(const json& cmd) {
   } else if (c == "unban") {
     unbanPeer(jsonStr(cmd, "peer_id"));
   } else if (c == "follow") {
-    // "" stops following. Following yourself is meaningless: ignore it.
-    const std::string pid = jsonStr(cmd, "peer_id");
-    if (pid.empty()) {
-      stopFollowing();
-    } else if (jsonStr(selfPeerEntry(), "id") != pid) {
-      stopFollowing();
-      g_followPeer = pid;
-    }
+    followPeer(jsonStr(cmd, "peer_id"));
   } else if (c == "check") {
     // Passphrase pre-check: verify with the owner BEFORE the app shows the
     // trust dialog or starts downloading. Stays in Browsing; the result rides
@@ -7095,6 +7308,9 @@ static void ctlDispatch(const json& cmd) {
     g_cursorsShown = jsonBool(cmd, "show", true);
     g_cursorShared = jsonBool(cmd, "share", true);
     cursor_overlay::setShowCursors(g_cursorsShown);
+  } else if (c == "set_hud") {
+    // App setting: the HUD window at all (for the toggle action's state).
+    g_hudShown = jsonBool(cmd, "on", true);
   } else if (c == "set_media_folder") {
     // App setting: where media copied into the project goes (mediaCopyDir).
     // Applies to the next copy; what was copied before stays where it is.
@@ -8476,6 +8692,7 @@ static void timerTickBody() {
   // Idle (the app may connect before any session exists).
   ctlTick();
   healPersistedTints();
+  refreshActionToggles();
   if (!g_handle || (g_mode != Mode::Hosting && g_mode != Mode::ClientActive)) cursorStop();
   if (!g_handle) return;
 
@@ -8584,6 +8801,14 @@ static void timerTick() {
 
 // ---------- actions / entry point ----------
 
+// Which of our actions a command id is (Act::Count: not ours).
+static Act ourAction(int command) {
+  if (command == 0) return Act::Count;
+  for (size_t i = 0; i < (size_t)Act::Count; ++i)
+    if (g_actionCmd[i] == command) return (Act)i;
+  return Act::Count;
+}
+
 static bool dispatchCommand(int command) {
   if (command == 0) return false;
   // Save protection: just before REAPER serializes the project, drop the local
@@ -8595,17 +8820,39 @@ static bool dispatchCommand(int command) {
   // Same rule as the timer: nothing may unwind into REAPER's action dispatch.
   try {
     if (isSaveCommand(command)) restoreAllItemTints();
-    if (command == g_cmdHost) { onHost(""); return true; }
-    if (command == g_cmdLeave) { onLeave(); return true; }
-    if (command == g_cmdPing) { pingFromAction(); return true; }
+    switch (ourAction(command)) {
+      case Act::Host: onHost(""); break;
+      case Act::Leave: onLeave(); break;
+      case Act::Ping: pingFromAction(); break;
+      case Act::FollowHost: followHostAction(); break;
+      case Act::FollowPinger: followPingerAction(); break;
+      case Act::FollowNext: followNextAction(); break;
+      case Act::FollowStop: stopFollowing(); break;
+      case Act::JumpPing: jumpToPingAction(); break;
+      case Act::MarkPing: markPingAction(); break;
+      case Act::Hud: toggleHudAction(); break;
+      case Act::Cursors: toggleCursorsAction(); break;
+      case Act::OpenApp: openAppAction(); break;
+      case Act::Count: return false;
+    }
+    refreshActionToggles();
+    return true;
   } catch (const std::exception& e) {
     recoverFromTickError(e.what());
-    return command == g_cmdHost || command == g_cmdLeave || command == g_cmdPing;
   } catch (...) {
     recoverFromTickError("unknown error");
-    return command == g_cmdHost || command == g_cmdLeave || command == g_cmdPing;
   }
-  return false;
+  return ourAction(command) != Act::Count;
+}
+
+static int toggleAction(int command) {
+  const Act a = ourAction(command);
+  if (a == Act::Count) return -1;
+  try {
+    return toggleActionState(a);
+  } catch (...) {
+    return -1;
+  }
 }
 
 static bool hookCommand(int command, int flag) {
@@ -8637,9 +8884,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
       g_rec->Register("-hookcommand2", (void*)hookCommand2);
       g_rec->Register("-atexit", (void*)restoreAllItemTints);
       g_rec->Register("-projectconfig", &g_tintLedgerReg);
-      g_rec->Register("-custom_action", &g_caHost);
-      g_rec->Register("-custom_action", &g_caLeave);
-      g_rec->Register("-custom_action", &g_caPing);
+      g_rec->Register("-toggleaction", (void*)toggleAction);
+      for (auto& a : g_actions) g_rec->Register("-custom_action", &a);
     }
     g_unloading = true;  // REAPER is on its way out: leave its project alone
     leaveSession("", json::object(), "");
@@ -8673,9 +8919,11 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
     const std::string idPath = std::string(GetResourcePath()) + "/reamesh-identity.key";
     reamesh_identity_init(idPath.c_str());
   }
-  g_cmdHost = rec->Register("custom_action", &g_caHost);
-  g_cmdLeave = rec->Register("custom_action", &g_caLeave);
-  g_cmdPing = rec->Register("custom_action", &g_caPing);
+  for (size_t i = 0; i < (size_t)Act::Count; ++i) {
+    g_actionCmd[i] = rec->Register("custom_action", &g_actions[i]);
+    g_actionToggleSent[i] = -1;
+  }
+  rec->Register("toggleaction", (void*)toggleAction);
   rec->Register("hookcommand", (void*)hookCommand);
   rec->Register("hookcommand2", (void*)hookCommand2);
   rec->Register("timer", (void*)timerTick);

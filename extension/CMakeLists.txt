@@ -78,5 +78,6 @@ elseif(WIN32)
     # peer cursor layer (cursor_overlay_win.cpp); dcomp.dll is loaded at run
     # time, so a system without it keeps the colour tint instead
     user32 comctl32 d3d11 d2d1 dwrite dxguid
+    shell32  # "Open the ReaMesh app" action (ShellExecute)
   )
 endif()

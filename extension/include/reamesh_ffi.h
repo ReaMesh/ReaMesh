@@ -240,7 +240,7 @@ bool reamesh_share_marker(struct ReameshHandle *handle, const char *marker_json)
 
 /**
  * Shared markers received from peers since the last call, as a JSON array of
- * `{"name","pos","by","color"}` ("[]" when none). Free with
+ * `{"name","pos","by","color","from"}` ("[]" when none). Free with
  * `reamesh_free_string`.
  */
 char *reamesh_drain_markers(struct ReameshHandle *handle);
@@ -309,6 +309,13 @@ char *reamesh_ctl_poll(void);
  * app (and replay it to apps that connect later).
  */
 void reamesh_ctl_publish(const char *state_json);
+
+/**
+ * Send a one-off JSON frame (an object with a `type`) to every connected
+ * ReaMesh app; it is not replayed to apps that connect later. Returns how
+ * many apps it reached (0 = none connected).
+ */
+uint32_t reamesh_ctl_event(const char *event_json);
 
 /**
  * Mark the extension's main-thread timer alive. Call once per timer tick;

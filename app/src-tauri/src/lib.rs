@@ -1801,6 +1801,17 @@ fn show_main_window(app: AppHandle) {
     }
 }
 
+/// Bring the main window forward from wherever it is (hidden, minimized,
+/// behind REAPER): REAPER's "Open the ReaMesh app" action.
+#[tauri::command]
+fn focus_main_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
 /// Tell the extension to leave/stop the session over its control server,
 /// presenting the run token like the webview does. Best-effort,
 /// fire-and-forget.
@@ -2106,6 +2117,7 @@ pub fn run() {
             updater::get_update_channel,
             updater::set_update_channel,
             show_main_window,
+            focus_main_window,
             notify_join,
             clear_join_badge,
             installed_plugins,

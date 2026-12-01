@@ -93,6 +93,7 @@ function attach(port: number, ws: WebSocket) {
     sendProfile(port);
     sendTint(port);
     sendCursors(port);
+    sendHud(port);
     sendRelays(port);
     sendRelayListing(port);
     sendMediaFolder(port);
@@ -124,6 +125,13 @@ function attach(port: number, ws: WebSocket) {
       // Watchdog from the control server: REAPER's main thread stopped
       // ticking (usually a modal dialog waiting for an answer over there).
       inst.busy = Boolean(msg.busy);
+    } else if (msg.type === "action") {
+      // A REAMESH_* action pressed in REAPER that the app carries out (show
+      // the window, flip a setting). Not state: nothing to store.
+      const action = typeof msg.action === "string" ? msg.action : "";
+      const show = typeof msg.show === "boolean" ? msg.show : undefined;
+      for (const l of actionListeners) l({ action, show });
+      return;
     } else if (msg.type === "relay") {
       // The hosting run's relay reservations, the latest relay test and what
       // the relays said about themselves.
@@ -175,6 +183,11 @@ export function startScanning() {
       lastCursorsSent = c;
       for (const p of sockets.keys()) sendCursors(p);
     }
+    const { hud } = getOverlaySettings();
+    if (hud !== lastHudSent) {
+      lastHudSent = hud;
+      for (const p of sockets.keys()) sendHud(p);
+    }
   });
 }
 
@@ -213,6 +226,26 @@ export function sendMediaFolder(port: number) {
 
 let lastTintSent: boolean | null = null;
 let lastCursorsSent: string | null = null;
+let lastHudSent: boolean | null = null;
+
+/** A REAMESH_* action from REAPER for the app to carry out. */
+export interface ExtAction {
+  action: string;
+  show?: boolean;
+}
+const actionListeners = new Set<(a: ExtAction) => void>();
+
+/** Listen for actions pressed in REAPER. Only the main window should: every
+ *  window has its own connection and gets each one. */
+export function onExtAction(cb: (a: ExtAction) => void): () => void {
+  actionListeners.add(cb);
+  return () => actionListeners.delete(cb);
+}
+
+/** Tell the extension whether the HUD is on (its toggle action shows it). */
+export function sendHud(port: number) {
+  send({ cmd: "set_hud", on: getOverlaySettings().hud }, port);
+}
 
 /** Tell the extension whether to show and share mouse cursors in REAPER. */
 export function sendCursors(port: number) {

@@ -19,10 +19,10 @@ import { Settings } from "@/screens/Settings";
 import { Credits } from "@/screens/Credits";
 import { JoinedProjects } from "@/screens/JoinedProjects";
 import { ExtMismatch } from "@/screens/ExtMismatch";
-import { startScanning, send, useActiveInstance } from "@/lib/connection";
+import { startScanning, send, useActiveInstance, onExtAction } from "@/lib/connection";
 import { offerInvite } from "@/lib/invite";
 import { openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
-import { useOverlaySettings } from "@/lib/overlaySettings";
+import { setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
 import { loadReaperPath, refreshStatus, useExtensionStale, useReaperStatus } from "@/lib/install";
 import { t, useLang } from "@/lib/i18n";
 import { isWindows } from "@/lib/platform";
@@ -46,6 +46,9 @@ import { useNearbySync } from "@/lib/nearby";
 // How long a fresh launch waits for REAPER to answer before showing the
 // waiting screen (see `holdBlank`).
 const LAUNCH_GRACE_MS = 1200;
+
+// What REAPER's "Open the ReaMesh app" action opens when no app is connected.
+const isOpenLink = (url: string) => /^reamesh:\/\/open\/?$/i.test(url.trim());
 
 startScanning();
 loadReaperPath().then(refreshStatus);
@@ -454,6 +457,8 @@ export default function App() {
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     onOpenUrl((urls) => {
+      // REAPER's "Open the ReaMesh app" action, when the app wasn't running.
+      if (urls.some(isOpenLink)) void invoke("focus_main_window").catch(() => {});
       // A relay code asks right where it is, whatever the screen.
       const relay = urls.find(isRelayCode);
       if (relay) offerRelayLink(relay);
@@ -467,6 +472,16 @@ export default function App() {
       .catch(() => {});
     return () => unlisten?.();
   }, []);
+  // REAMESH_* actions pressed in REAPER that are the app's to carry out.
+  useEffect(
+    () =>
+      onExtAction(({ action, show }) => {
+        if (action === "show") void invoke("focus_main_window").catch(() => {});
+        else if (action === "hud" && show !== undefined) setOverlaySetting("hud", show);
+        else if (action === "cursors" && show !== undefined) setOverlaySetting("cursors", show);
+      }),
+    [],
+  );
   const reaperClosed = !state && lastLive.current != null;
   const closedWasSession =
     reaperClosed &&
