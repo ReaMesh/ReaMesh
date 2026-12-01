@@ -264,11 +264,14 @@ function InviteRow({ children, action }: { children: React.ReactNode; action: Re
 // shows when the clipboard refuses it, so it can be copied by hand.
 function InviteCode({
   ticket,
+  session,
   line,
   notes = [],
   listing,
 }: {
   ticket: string;
+  /** The session's name, for the share menu's header. */
+  session: string;
   line: InviteLine | null;
   notes?: InviteLine[];
   /** Makes the second line open where the session is listed. */
@@ -311,7 +314,8 @@ function InviteCode({
                 className="size-7 shrink-0 p-0 text-foreground/80"
                 onClick={(e) => {
                   const r = e.currentTarget.getBoundingClientRect();
-                  invoke("share_text", { text: ticket, x: r.x, y: r.y, w: r.width, h: r.height }).catch(() => {});
+                  const title = session ? t("shareInviteTitle", { name: session }) : t("shareInvite");
+                  invoke("share_text", { text: ticket, title, x: r.x, y: r.y, w: r.width, h: r.height }).catch(() => {});
                 }}
               >
                 <Share className="size-3.5" aria-hidden="true" />
@@ -621,6 +625,7 @@ export function Session({
               {!!state.ticket && (
                 <InviteCode
                   ticket={state.ticket}
+                  session={state.session}
                   line={relayLine(relayStatus) ?? reachLine(state.ticket)}
                   notes={relayExtraLines(relayStatus, relayLine(relayStatus), relayState?.info)}
                   listing={

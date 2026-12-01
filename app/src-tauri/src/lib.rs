@@ -907,15 +907,26 @@ fn focus_reaper(pid: u32) -> bool {
 }
 
 /// Open the system share menu for `text` (the invite link) at the button the
-/// webview measured. macOS only; elsewhere the webview offers no Share button.
+/// webview measured, with `title` as its header line. macOS only; elsewhere the
+/// webview offers no Share button.
 #[tauri::command]
-fn share_text(window: tauri::WebviewWindow, text: String, x: f64, y: f64, w: f64, h: f64) {
+#[allow(clippy::too_many_arguments)]
+fn share_text(
+    window: tauri::WebviewWindow,
+    text: String,
+    title: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) {
     #[cfg(target_os = "macos")]
     {
         extern "C" {
             fn reamesh_share_text(
                 ns_window: *mut std::ffi::c_void,
                 text: *const std::os::raw::c_char,
+                title: *const std::os::raw::c_char,
                 x: f64,
                 y: f64,
                 w: f64,
@@ -923,16 +934,17 @@ fn share_text(window: tauri::WebviewWindow, text: String, x: f64, y: f64, w: f64
             );
         }
         let Ok(text) = std::ffi::CString::new(text) else { return };
+        let title = std::ffi::CString::new(title).unwrap_or_default();
         let win = window.clone();
         let _ = window.run_on_main_thread(move || {
             if let Ok(ns) = win.ns_window() {
-                unsafe { reamesh_share_text(ns, text.as_ptr(), x, y, w, h) };
+                unsafe { reamesh_share_text(ns, text.as_ptr(), title.as_ptr(), x, y, w, h) };
             }
         });
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, text, x, y, w, h);
+        let _ = (window, text, title, x, y, w, h);
     }
 }
 
