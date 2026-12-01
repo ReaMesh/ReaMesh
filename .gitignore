@@ -1,6 +1,7 @@
 .DS_Store
 rust/target/
 extension/build/
+extension/build-native/
 
 # Secrets: environment files, signing and API keys, certificates.
 .env

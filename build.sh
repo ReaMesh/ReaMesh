@@ -4,13 +4,18 @@
 #
 #   ./build.sh            everything
 #   ./build.sh --no-app   stop after the extension (CI signs it before the app build)
+#   ./build.sh --native   macOS: only the build machine's architecture, into extension/build-native/
+#                         (about half the Rust build time; a compile check, never bundled,
+#                         so it stops after the extension like --no-app)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 NO_APP=0
+NATIVE=0
 for arg in "$@"; do
   case "$arg" in
     --no-app) NO_APP=1 ;;
+    --native) NATIVE=1; NO_APP=1 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -29,6 +34,17 @@ if [[ "$PLATFORM" == windows ]]; then
   EXT_OUT="extension/build/Release/reaper_reamesh.dll"
 else
   EXT_OUT="extension/build/reaper_reamesh.dylib"
+fi
+# A single-architecture macOS build gets its own folder, so the universal
+# dylib the app bundles is never replaced by one Intel Macs can't load.
+EXT_DIR=extension/build
+if [[ "$PLATFORM" == macos && $NATIVE == 1 ]]; then
+  EXT_DIR=extension/build-native
+  EXT_OUT="$EXT_DIR/reaper_reamesh.dylib"
+  case "$(uname -m)" in
+    arm64) MAC_NATIVE_ARCH=arm64 ;;
+    *)     MAC_NATIVE_ARCH=x86_64 ;;
+  esac
 fi
 
 # The ReaMesh app bundles the extension binary produced by step 3, so it has
@@ -62,7 +78,10 @@ if [[ "$PLATFORM" == macos && -z "${SDKROOT:-}" ]]; then
 fi
 
 echo "==> [1/$STEPS] Building Rust library (release)"
-if [[ "$PLATFORM" == macos ]]; then
+if [[ "$PLATFORM" == macos && $NATIVE == 1 ]]; then
+  (cd rust && cargo build --release)
+  RUST_LIB="$PWD/rust/target/release/libreamesh.a"
+elif [[ "$PLATFORM" == macos ]]; then
   (cd rust && cargo build --release "${MAC_ARCHS[@]/#/--target=}")
   RUST_LIB="$PWD/rust/target/universal-apple-darwin/release/libreamesh.a"
   mkdir -p "$(dirname "$RUST_LIB")"
@@ -90,14 +109,14 @@ if [[ "$PLATFORM" == windows ]]; then
 elif [[ "$PLATFORM" == macos ]]; then
   # Passed explicitly so an older build dir's cached single-arch values
   # can't win over them.
-  cmake -S extension -B extension/build -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+  cmake -S extension -B "$EXT_DIR" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_ARCHITECTURES="${MAC_NATIVE_ARCH:-arm64;x86_64}" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$MAC_MIN" \
     -DREAMESH_RUST_LIB="$RUST_LIB" >/dev/null
 else
   cmake -S extension -B extension/build -DCMAKE_BUILD_TYPE=Release >/dev/null
 fi
-cmake --build extension/build --config Release
+cmake --build "$EXT_DIR" --config Release
 
 echo
 echo "Built: $EXT_OUT"
