@@ -665,11 +665,14 @@ static std::string g_hostProjectId;
 
 // Two parameter-free convenience actions; the ReaMesh app is the real UI
 // and drives everything (browse/join/leave) over the control server instead.
-static int g_cmdHost = 0, g_cmdLeave = 0;
+static int g_cmdHost = 0, g_cmdLeave = 0, g_cmdPing = 0;
 static custom_action_register_t g_caHost = {
     0, "REAMESH_HOST", "ReaMesh: Host session (share current project on LAN)", nullptr};
 static custom_action_register_t g_caLeave = {
     0, "REAMESH_LEAVE", "ReaMesh: Leave session / stop hosting", nullptr};
+// The HUD's Ping button from the keyboard: the edit cursor, under your name.
+static custom_action_register_t g_caPing = {
+    0, "REAMESH_PING", "ReaMesh: Ping the edit cursor to everyone in the session", nullptr};
 
 // Activity log streamed to the ReaMesh app (never the REAPER console).
 // Entries are structured ({"code", "params", "text"}) so the app can render
@@ -5783,6 +5786,14 @@ static void drainPings() {
   }
 }
 
+// The "ReaMesh: Ping" action: the same ping as the HUD's button, under the
+// sender's profile name. Outside a session it does nothing.
+static void pingFromAction() {
+  if (g_mode != Mode::Hosting && g_mode != Mode::ClientActive) return;
+  std::string name = jsonStr(selfPeerEntry(), "name");
+  sharePing(name.empty() ? std::string("Ping") : name);
+}
+
 // A ping's "jump there": move the edit cursor and scroll the arrange view to
 // it (a rolling transport follows, like click-to-follow).
 static void jumpTo(double pos) {
@@ -8584,12 +8595,13 @@ static bool dispatchCommand(int command) {
     if (isSaveCommand(command)) restoreAllItemTints();
     if (command == g_cmdHost) { onHost(""); return true; }
     if (command == g_cmdLeave) { onLeave(); return true; }
+    if (command == g_cmdPing) { pingFromAction(); return true; }
   } catch (const std::exception& e) {
     recoverFromTickError(e.what());
-    return command == g_cmdHost || command == g_cmdLeave;
+    return command == g_cmdHost || command == g_cmdLeave || command == g_cmdPing;
   } catch (...) {
     recoverFromTickError("unknown error");
-    return command == g_cmdHost || command == g_cmdLeave;
+    return command == g_cmdHost || command == g_cmdLeave || command == g_cmdPing;
   }
   return false;
 }
@@ -8625,6 +8637,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
       g_rec->Register("-projectconfig", &g_tintLedgerReg);
       g_rec->Register("-custom_action", &g_caHost);
       g_rec->Register("-custom_action", &g_caLeave);
+      g_rec->Register("-custom_action", &g_caPing);
     }
     g_unloading = true;  // REAPER is on its way out: leave its project alone
     leaveSession("", json::object(), "");
@@ -8660,6 +8673,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
   }
   g_cmdHost = rec->Register("custom_action", &g_caHost);
   g_cmdLeave = rec->Register("custom_action", &g_caLeave);
+  g_cmdPing = rec->Register("custom_action", &g_caPing);
   rec->Register("hookcommand", (void*)hookCommand);
   rec->Register("hookcommand2", (void*)hookCommand2);
   rec->Register("timer", (void*)timerTick);
