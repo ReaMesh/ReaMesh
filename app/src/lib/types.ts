@@ -129,6 +129,9 @@ export interface ExtState {
   /** File counters for the same download. */
   files_done?: number;
   files_total?: number;
+  /** Peer ids that sent part of the download in the last few seconds (absent
+   *  from an older extension). */
+  sources?: string[];
   /** Relative path of the file currently being fetched ("" outside a download). */
   current_file?: string;
   /** True while REAPER is blocking in Main_openProject on the finished download. */

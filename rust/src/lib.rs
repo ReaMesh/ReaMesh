@@ -124,6 +124,8 @@ const CHUNK_SIZE: u64 = 4 * 1024 * 1024;
 /// the link stays full instead of idling one round-trip per chunk. With 4 MiB
 /// chunks this bounds in-flight buffers at 64 MiB.
 const DOWNLOAD_WINDOW: usize = 16;
+/// How long a peer counts as a source of the download after its last piece.
+const DOWNLOAD_SOURCE_FRESH: Duration = Duration::from_secs(3);
 /// Where the window starts (and its floor after a timeout). In-flight responses
 /// share one connection and complete together, so a window sized for the LAN
 /// would make every piece time out on a slower link; it grows toward
@@ -472,6 +474,9 @@ struct StatusState {
     /// File counters for the same download ("busy with file 3 of 41").
     files_done: u64,
     files_total: u64,
+    /// Peer ids that delivered a piece of the download in the last few
+    /// seconds: who the project is coming from right now (swarming).
+    sources: Vec<String>,
     /// Relative path of the file whose chunk arrived most recently ("" outside
     /// a download): the ReaMesh app's download screen shows its name.
     current_file: String,
@@ -512,6 +517,7 @@ impl StatusState {
             "total_bytes": self.total_bytes,
             "files_done": self.files_done,
             "files_total": self.files_total,
+            "sources": self.sources,
             "current_file": self.current_file,
             "background": self.background,
             // Mid-session fetches, which the counters above don't cover (see
@@ -2110,6 +2116,7 @@ impl Reamesh {
             total_bytes: 0,
             files_done: 0,
             files_total: 0,
+            sources: Vec::new(),
             current_file: String::new(),
             background: false,
             commit_pending: false,
@@ -2175,6 +2182,7 @@ impl Reamesh {
             total_bytes: 0,
             files_done: 0,
             files_total: 0,
+            sources: Vec::new(),
             current_file: String::new(),
             background: false,
             commit_pending: false,
@@ -4540,6 +4548,8 @@ struct Download {
     files: Vec<FileDl>,
     queue: VecDeque<Piece>,
     inflight: HashMap<request_response::OutboundRequestId, (Piece, Instant)>,
+    /// When each peer last delivered a good piece (for `StatusState::sources`).
+    senders: HashMap<PeerId, Instant>,
     /// Current pipelining depth (see DOWNLOAD_WINDOW_MIN).
     window: usize,
     peers: Vec<PeerId>,
@@ -6139,6 +6149,7 @@ fn start_join(
         files: Vec::new(),
         queue: VecDeque::new(),
         inflight: HashMap::new(),
+        senders: HashMap::new(),
         window: DOWNLOAD_WINDOW_MIN,
         peers: vec![owner],
         next_peer: 0,
@@ -8189,6 +8200,7 @@ mod transfer_safety_tests {
             files: Vec::new(),
             queue: VecDeque::new(),
             inflight: HashMap::new(),
+            senders: HashMap::new(),
             window: DOWNLOAD_WINDOW_MIN,
             peers: Vec::new(),
             next_peer: 0,
@@ -9008,6 +9020,7 @@ fn handle_download_piece(
     let Some((piece, sent)) = dl.inflight.remove(&request_id) else { return };
     // A piece without the server's proof of the passphrase is as good as no
     // answer: requeued for another peer.
+    let from = response.as_ref().map(|(peer, _)| *peer);
     let response = response.and_then(|(peer, r)| serve_proof_ok(&r, &dl.auth, &peer, &me).then_some(r));
     dl.last_activity = Instant::now();
     // Adapt the window to the link: a piece that came back quickly means there
@@ -9064,6 +9077,13 @@ fn handle_download_piece(
     }
     fd.remaining -= 1;
     let current = fd.meta.path.clone();
+    if let Some(peer) = from {
+        dl.senders.insert(peer, Instant::now());
+    }
+    dl.senders.retain(|_, at| at.elapsed() < DOWNLOAD_SOURCE_FRESH);
+    // Sorted: the state frame is only sent when it changed, and a map's order isn't stable.
+    let mut sources: Vec<String> = dl.senders.keys().map(|p| p.to_string()).collect();
+    sources.sort();
     dl.done += chunk.len() as u64;
     dl.last_progress = Instant::now();
     let progress = if dl.total == 0 { 1.0 } else { dl.done as f64 / dl.total as f64 };
@@ -9076,6 +9096,7 @@ fn handle_download_piece(
         s.files_done = fdone;
         s.files_total = ftotal;
         s.current_file = current;
+        s.sources = sources;
     });
 
     if dl.files[piece.file].remaining == 0 {

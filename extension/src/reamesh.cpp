@@ -7270,6 +7270,8 @@ static void ctlPublishState() {
   state["files_total"] = (st.contains("files_total") && st["files_total"].is_number())
                              ? st["files_total"].get<uint64_t>()
                              : 0;
+  // Who sent pieces of the download in the last few seconds (peer ids).
+  state["sources"] = (st.contains("sources") && st["sources"].is_array()) ? st["sources"] : json::array();
   // Relative path of the file currently being fetched, or "" outside a download.
   state["current_file"] = jsonStr(st, "current_file");
   state["opening"] = g_openingProject;

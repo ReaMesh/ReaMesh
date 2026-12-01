@@ -140,7 +140,23 @@ function WhoIsThere({ state }: { state: ExtState }) {
   const host = others.find((p) => p.is_owner);
   if (!host) return null;
   const people = [host, ...others.filter((p) => !p.is_owner)];
-  return <Faces shown={people.slice(0, MAX_FACES)} rest={Math.max(0, people.length - MAX_FACES)} />;
+  // While the download runs, the people sending pieces right now stay at full
+  // strength and the rest dim: who the project is coming from, without a word.
+  // Only worth showing when there is more than one face to tell apart.
+  const sending = sendingNow(state);
+  const active = people.length > 1 && sending.size > 0 ? sending : null;
+  return (
+    <Faces
+      shown={people.slice(0, MAX_FACES)}
+      rest={Math.max(0, people.length - MAX_FACES)}
+      active={active}
+    />
+  );
+}
+
+/** Peer ids that delivered part of the download in the last seconds. */
+function sendingNow(state: ExtState): Set<string> {
+  return new Set(state.mode === "downloading" && Array.isArray(state.sources) ? state.sources : []);
 }
 
 // One name tag for the whole row instead of a tooltip per face: it glides from
@@ -151,7 +167,16 @@ const TAG_EASE = [0.16, 1, 0.3, 1] as const;
 const TAG_DELAY_MS = 120; // as long as the other hints in the app wait
 const TAG_WARM_MS = 300; // shortly after it closed, the next face shows at once
 
-function Faces({ shown, rest }: { shown: Peer[]; rest: number }) {
+function Faces({
+  shown,
+  rest,
+  active = null,
+}: {
+  shown: Peer[];
+  rest: number;
+  /** Set while the download runs: the faces not in it dim. */
+  active?: Set<string> | null;
+}) {
   const faces = useRef<(HTMLSpanElement | null)[]>([]);
   const measure = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -194,7 +219,8 @@ function Faces({ shown, rest }: { shown: Peer[]; rest: number }) {
           ref={(el) => {
             faces.current[i] = el;
           }}
-          className="relative"
+          className="relative transition-opacity duration-500 ease-out"
+          style={active && !active.has(p.id) ? { opacity: 0.35 } : undefined}
           onPointerEnter={() => enter(i)}
         >
           <PeerAvatar peer={p} size="sm" />
