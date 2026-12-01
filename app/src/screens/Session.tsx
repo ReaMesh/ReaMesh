@@ -537,14 +537,25 @@ export function Session({
   const hostPass = hosting ? getHostPass(port) : "";
   const leave = () => {
     setConfirmStop(false);
+    setConfirmIncomplete(false);
     forgetHostPass(port);
     send({ cmd: "leave" }, port ?? undefined);
   };
-  // Confirm only when stopping the session would disconnect other people.
+  // A guest whose files are still arriving keeps an incomplete copy on leaving.
+  const arriving =
+    !hosting && (!!state.loading || (state.placeholders ?? 0) > 0 || (state.waiting_media ?? 0) > 0);
+  const [confirmIncomplete, setConfirmIncomplete] = useState(false);
+  // Confirm when stopping the session would disconnect other people, or when
+  // leaving now leaves files behind.
   const requestLeave = () => {
     if (hosting && others > 0) setConfirmStop(true);
+    else if (arriving) setConfirmIncomplete(true);
     else leave();
   };
+  // Nothing left to lose once the files are here.
+  useEffect(() => {
+    if (confirmIncomplete && !arriving) setConfirmIncomplete(false);
+  }, [confirmIncomplete, arriving]);
   // Close the confirmation if the last guest leaves while it is open.
   useEffect(() => {
     if (confirmStop && others <= 0) setConfirmStop(false);
@@ -682,6 +693,21 @@ export function Session({
               {t("cancel")}
             </Button>
             <Button onClick={loadPlugins}>{t("loadPlugins")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={confirmIncomplete} onOpenChange={setConfirmIncomplete}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("leaveArrivingTitle")}</DialogTitle>
+            <DialogDescription>{t("leaveArrivingBody")}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setConfirmIncomplete(false)}>
+              {t("cancel")}
+            </Button>
+            <Button onClick={leave}>{t("leaveAnyway")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
