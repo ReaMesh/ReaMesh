@@ -218,8 +218,12 @@ export function Setup() {
     }
   };
 
+  // The window is a fixed 440×540 (setup/src/main.rs). The page lays out at
+  // that height rather than the viewport's, because WebView2 reports a shorter
+  // viewport while the window is still hidden and corrects it on show, which
+  // made everything jump down as the window appeared.
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-[540px] flex-col">
       <TitleBar busy={stage === "work"} />
       <main className="flex min-h-0 flex-1 flex-col px-6 pb-6">
         <div className="flex flex-1 items-center justify-center">
