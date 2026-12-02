@@ -471,8 +471,10 @@ fn remove_extension(user_plugins: &Path) -> bool {
 /// folder, Setup's own).
 pub fn clean_up_after_exit(files: &[PathBuf], if_empty: &[PathBuf], trees: &[PathBuf]) {
     use std::os::windows::process::CommandExt;
+    // CREATE_NO_WINDOW alone: cmd gets a hidden console that ping inherits.
+    // With DETACHED_PROCESS the flag is ignored, cmd has no console at all and
+    // Windows opens a visible one for ping.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
     if files.is_empty() && if_empty.is_empty() && trees.is_empty() {
         return;
     }
@@ -489,7 +491,7 @@ pub fn clean_up_after_exit(files: &[PathBuf], if_empty: &[PathBuf], trees: &[Pat
     let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let _ = std::process::Command::new(system.join(r"System32\cmd.exe"))
         .raw_arg(format!("/d /s /c \"{script} >nul 2>&1\""))
-        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .creation_flags(CREATE_NO_WINDOW)
         .current_dir(std::env::temp_dir())
         .spawn();
 }
