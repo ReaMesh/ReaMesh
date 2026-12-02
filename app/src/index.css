@@ -80,6 +80,13 @@
     user-select: none;
     cursor: default;
   }
+  /* Linux has no SF Pro or Segoe UI, and system-ui is a different face on
+     every distro (Ubuntu Sans, Cantarell, Noto...), none of them fitted to
+     this layout. Inter is bundled instead: closest to SF Pro in width and
+     spacing, and what GNOME's own Adwaita Sans is based on. */
+  html.linux body {
+    font-family: "Inter Variable", system-ui, sans-serif;
+  }
   input,
   textarea {
     user-select: text;

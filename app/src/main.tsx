@@ -1,6 +1,9 @@
 import { MotionConfig } from "motion/react";
 import React from "react";
 import ReactDOM from "react-dom/client";
+// Inter's @font-face rules (variable weight, one file per script). Only the
+// Linux rule in index.css uses the family, so other platforms never load it.
+import "@fontsource-variable/inter";
 import "./index.css";
 import { initLanguage } from "./lib/i18n";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -122,6 +125,9 @@ window.addEventListener("contextmenu", (e) => {
   if (e.target instanceof Element && e.target.closest("input, textarea")) return;
   e.preventDefault();
 });
+
+// Every window, the HUD included: Linux gets the bundled Inter (index.css).
+if (isLinux) document.documentElement.classList.add("linux");
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 
