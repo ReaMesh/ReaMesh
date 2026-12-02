@@ -12,8 +12,9 @@ Downloads and install notes are on the
   <img alt="ReaMesh 1.4: three ReaMesh windows in the same session, Nightfall. Ben on macOS and Lena on Windows, who hosts, see everyone in the session, while Sam on Linux is downloading the project from Lena and Ben" src="proprietary/changelog/1.4.0-banner-light.png">
 </picture>
 
-ReaMesh 1.4 works with 1.3. Sessions can mix both versions, so there is no need for
-everyone to update at the same time.
+ReaMesh 1.4 works with 1.3 and 1.2. Sessions can mix these versions, so there is no
+need for everyone to update at the same time. The live previews of edits below only
+show between people on 1.4.
 
 ### ReaMesh on Linux
 
@@ -57,6 +58,18 @@ the next person, stop following, jump to the latest ping, add a marker there, sh
 hide the floating people list and the others' cursors, and open the ReaMesh app. On a
 toolbar, the follow and show/hide buttons light up while they are on.
 
+### A new installer for Windows
+
+ReaMesh Setup replaces the old NSIS installer. It looks like the app: the ReaMesh R
+fills up while it installs, and it says which version it installs, or from which
+version to which it updates. You can pick the folder and whether you want a desktop
+shortcut, and Setup closes a running ReaMesh by itself. If WebView2 is missing, it
+offers to install it.
+
+An update installs over the existing installation and keeps your settings. Removing
+ReaMesh can also take the extension out of REAPER and delete your settings and
+profile, if you tick those options.
+
 ### Other changes
 
 - On macOS, the invite code can be shared through the share menu, AirDrop included.
@@ -78,9 +91,7 @@ toolbar, the follow and show/hide buttons light up while they are on.
   saved.
 - Enter answers a dialog with its main button.
 - On macOS, the Dock icon no longer bounces and gets no badge when someone joins.
-- On Windows, the new ReaMesh Setup replaces the old installer. It installs, updates
-  and removes ReaMesh, and can take the extension out of REAPER on the way. A
-  right-click on the title bar opens the window menu.
+- On Windows, a right-click on the title bar opens the window menu.
 - On macOS, ReaMesh can be installed with Homebrew:
   `brew install --cask reamesh/tap/reamesh`.
 
