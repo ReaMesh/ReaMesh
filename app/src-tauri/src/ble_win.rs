@@ -24,7 +24,8 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristicProperties, GattCommunicationStatus, GattDeviceService,
     GattLocalCharacteristic, GattLocalCharacteristicParameters, GattProtectionLevel,
     GattProtocolError, GattReadRequest, GattReadRequestedEventArgs, GattServiceProvider,
-    GattServiceProviderAdvertisementStatus, GattServiceProviderAdvertisingParameters, GattSession,
+    GattServiceProviderAdvertisementStatus, GattServiceProviderAdvertisementStatusChangedEventArgs,
+    GattServiceProviderAdvertisingParameters, GattSession,
     GattSessionStatus, GattSessionStatusChangedEventArgs,
 };
 use windows::Devices::Bluetooth::{
@@ -63,6 +64,10 @@ const LINGER: Duration = Duration::from_secs(20);
 /// scanner takes for a new host and reads again, so restarting after every
 /// read would keep scanner and host reading each other in a loop.
 const REARM_INTERVAL: Duration = Duration::from_secs(60);
+/// A service that couldn't be published, or whose advertisement Windows
+/// gave up on, is made anew this much later, not on every tick: each attempt
+/// advertises from a new random address.
+const ADV_RETRY: Duration = Duration::from_secs(10);
 /// Guests followed at once; past that the oldest is let go.
 const MAX_SESSIONS: usize = 8;
 
@@ -99,6 +104,8 @@ pub fn init() {
             readers: HashMap::new(),
             rearm: false,
             advertised_at: None,
+            provider_made: None,
+            provider_failed: Arc::new(AtomicBool::new(false)),
             last_read: HashMap::new(),
             connecting: HashSet::new(),
             probed: None,
@@ -161,6 +168,10 @@ struct Worker {
     rearm: bool,
     /// When the advertisement was last started.
     advertised_at: Option<Instant>,
+    /// When the service was last made (or tried to be).
+    provider_made: Option<Instant>,
+    /// Windows gave up on the current provider's advertisement.
+    provider_failed: Arc<AtomicBool>,
     probed: Option<Instant>,
     access_checked: Option<Instant>,
 }
@@ -257,15 +268,17 @@ impl Worker {
         }
 
         if usable && self.advertising() {
-            let running = self.provider.as_ref().and_then(|p| p.AdvertisementStatus().ok()).is_some_and(|s| {
-                s != GattServiceProviderAdvertisementStatus::Stopped
-                    && s != GattServiceProviderAdvertisementStatus::Aborted
-            });
+            // Not `AdvertisementStatus`: with some adapters (MediaTek RZ616)
+            // it reads `Aborted` from the start while the advertisement is on
+            // the air, and `Started` after it went off. Only an abort that
+            // comes with an error (`provider_failed`) counts.
+            let running = self.provider.is_some() && !self.provider_failed.load(Ordering::Relaxed);
             let lingering = self.readers.values().any(|r| r.since.elapsed() >= LINGER);
+            let retry = self.provider_made.is_none_or(|t| t.elapsed() >= ADV_RETRY);
             // A pending rearm waits out REARM_INTERVAL; a lingering guest
-            // or a stopped advertisement is dealt with right away.
+            // is dealt with right away.
             let rearm = self.rearm && self.advertised_at.is_none_or(|t| t.elapsed() >= REARM_INTERVAL);
-            if !running || lingering {
+            if (!running && retry) || lingering {
                 self.stop_provider();
                 self.provider = self.start_provider();
             } else if rearm {
@@ -306,6 +319,9 @@ impl Worker {
     }
 
     fn start_provider(&mut self) -> Option<GattServiceProvider> {
+        self.provider_made = Some(Instant::now());
+        let failed = Arc::new(AtomicBool::new(false));
+        self.provider_failed = failed.clone();
         let res = wait(GattServiceProvider::CreateAsync(SERVICE).ok()?, Instant::now() + SETUP_TIMEOUT)?;
         if res.Error().ok()? != BluetoothError::Success {
             return None;
@@ -338,6 +354,19 @@ impl Worker {
             })
         });
         made.Characteristic().ok()?.ReadRequested(&handler).ok()?;
+        let status = TypedEventHandler::<GattServiceProvider, GattServiceProviderAdvertisementStatusChangedEventArgs>::new(
+            move |_, args| {
+                if let Some(a) = args.as_ref() {
+                    if a.Status()? == GattServiceProviderAdvertisementStatus::Aborted
+                        && a.Error()? != BluetoothError::Success
+                    {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                }
+                Ok(())
+            },
+        );
+        provider.AdvertisementStatusChanged(&status).ok()?;
         provider.StartAdvertisingWithParameters(&advertising()?).ok()?;
         self.advertised_at = Some(Instant::now());
         Some(provider)
@@ -357,6 +386,9 @@ impl Worker {
         self.readers.clear();
         self.rearm = false;
         if let Some(p) = self.provider.take() {
+            // Taken down on purpose (hosting ended, turned off): the next
+            // one is made right away.
+            self.provider_made = None;
             let _ = p.StopAdvertising();
         }
     }

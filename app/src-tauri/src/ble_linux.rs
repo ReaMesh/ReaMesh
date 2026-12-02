@@ -49,6 +49,8 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// A discovery or advertisement bluetoothd refused is tried again this much
 /// later, not on every tick.
 const RETRY_INTERVAL: Duration = Duration::from_secs(10);
+/// The pause after the first of several reads failing in a row.
+const FAILED_PAUSE: Duration = Duration::from_secs(2);
 /// How often a connected host is asked whether its services are known yet.
 const RESOLVE_POLL: Duration = Duration::from_millis(200);
 
@@ -170,9 +172,12 @@ struct Worker {
     /// Payloads read lately. A host may advertise from a new random address
     /// each time it restarts its advertisement (Windows does), which reads as
     /// a new device every time: a payload read again within REREAD_INTERVAL
-    /// pauses reading new devices for that long (`paused`).
+    /// pauses reading new devices for that long (`paused_until`). Reads that
+    /// fail in a row (an address gone again before the connection was made)
+    /// pause it too, twice as long each time up to REREAD_INTERVAL.
     payloads: HashMap<String, Instant>,
-    paused: Option<Instant>,
+    paused_until: Option<Instant>,
+    failures: u32,
     /// The device objects BlueZ had at the last look, and those among them
     /// that appeared while a discovery of ours ran: only those may be
     /// removed again after a read, never one that was there before.
@@ -203,7 +208,8 @@ impl Worker {
             last_read: HashMap::new(),
             connecting: HashSet::new(),
             payloads: HashMap::new(),
-            paused: None,
+            paused_until: None,
+            failures: 0,
             devices: HashSet::new(),
             created: HashSet::new(),
             payload: Arc::new(Mutex::new(None)),
@@ -219,12 +225,17 @@ impl Worker {
             Msg::Read(dev, value) => {
                 self.connecting.remove(&dev);
                 if let Some(v) = &value {
+                    self.failures = 0;
                     self.payloads.retain(|_, t| t.elapsed() < REREAD_INTERVAL);
                     if self.payloads.contains_key(v) {
-                        self.paused = Some(Instant::now());
+                        self.paused_until = Some(Instant::now() + REREAD_INTERVAL);
                     } else if self.payloads.len() < MAX_REMEMBERED {
                         self.payloads.insert(v.clone(), Instant::now());
                     }
+                } else {
+                    self.failures = (self.failures + 1).min(8);
+                    let pause = (FAILED_PAUSE * (1 << (self.failures - 1))).min(REREAD_INTERVAL);
+                    self.paused_until = Some(Instant::now() + pause);
                 }
                 if let (true, Some(v)) = (self.want_scan, value) {
                     super::on_found(&v);
@@ -459,7 +470,7 @@ impl Worker {
     /// A host is in range: read it, unless it was read a moment ago or enough
     /// reads are under way.
     fn seen(&mut self, adapter: &str, dev: String) {
-        if self.paused.is_some_and(|t| t.elapsed() < REREAD_INTERVAL) {
+        if self.paused_until.is_some_and(|t| Instant::now() < t) {
             return;
         }
         if self.connecting.contains(&dev) || self.connecting.len() >= MAX_CONNECTING {
@@ -937,13 +948,29 @@ mod tests {
         let (tx, _rx) = channel();
         let mut w = Worker::new(tx, None);
         w.handle(Msg::Read("/org/bluez/hci0/dev_01".into(), Some("p".into())));
-        assert!(w.paused.is_none());
+        assert!(w.paused_until.is_none());
         w.handle(Msg::Read("/org/bluez/hci0/dev_02".into(), Some("q".into())));
-        assert!(w.paused.is_none(), "another host's payload");
+        assert!(w.paused_until.is_none(), "another host's payload");
         w.handle(Msg::Read("/org/bluez/hci0/dev_03".into(), Some("p".into())));
-        assert!(w.paused.is_some());
+        assert!(w.paused_until.is_some());
         w.seen("/org/bluez/hci0", "/org/bluez/hci0/dev_04".into());
         assert!(w.connecting.is_empty() && w.last_read.is_empty());
+    }
+
+    #[test]
+    fn failed_reads_in_a_row_back_off() {
+        let (tx, _rx) = channel();
+        let mut w = Worker::new(tx, None);
+        let mut last = Duration::ZERO;
+        for i in 0..6 {
+            w.handle(Msg::Read(format!("/org/bluez/hci0/dev_{i}"), None));
+            let left = w.paused_until.unwrap().saturating_duration_since(Instant::now());
+            assert!(left + Duration::from_millis(100) >= last && left <= REREAD_INTERVAL);
+            last = left;
+        }
+        assert!(last > REREAD_INTERVAL - Duration::from_secs(1), "capped at REREAD_INTERVAL");
+        w.handle(Msg::Read("/org/bluez/hci0/dev_9".into(), Some("p".into())));
+        assert_eq!(w.failures, 0);
     }
 
     #[test]
