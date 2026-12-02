@@ -8461,12 +8461,21 @@ mod transfer_safety_tests {
         assert_eq!(download_build(&mut dl, many).unwrap_err().to_string(), TOO_LARGE_MESSAGE);
         assert!(dl.files.is_empty() && !dir.join(".reamesh-part-f0.wav").exists(), "nothing touched the disk");
 
-        // A plan that would need more than the disk has.
+        // A plan that would need more than the disk has: just past free space
+        // minus the reserve (with slack for the disk filling up meanwhile),
+        // split into files under the per-file cap. The guard keeps the total
+        // under the project cap, so only the disk check can refuse it.
         if let Some(free) = available_space(&dir)
             && free < MAX_PROJECT_BYTES - DISK_RESERVE
         {
             let mut dl = test_download(dir.clone());
-            let files = vec![meta("big.wav", free.min(MAX_FILE_BYTES), ""), meta("big2.wav", free.min(MAX_FILE_BYTES), "")];
+            let mut left = free.saturating_sub(DISK_RESERVE) + (64 << 20);
+            let mut files = Vec::new();
+            while left > 0 {
+                let size = left.min(MAX_FILE_BYTES);
+                files.push(meta(&format!("big{}.wav", files.len()), size, ""));
+                left -= size;
+            }
             assert_eq!(download_build(&mut dl, files).unwrap_err().to_string(), DISK_SPACE_MESSAGE);
         }
         assert_eq!(file_pieces(0, 3 * CHUNK_SIZE + 1).len(), 4);
