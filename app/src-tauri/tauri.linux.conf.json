@@ -24,6 +24,13 @@
       "appimage",
       "deb"
     ],
+    "icon": [
+      "../../proprietary/icons/linux/256x256.png",
+      "../../proprietary/icons/linux/32x32.png",
+      "../../proprietary/icons/linux/64x64.png",
+      "../../proprietary/icons/linux/128x128.png",
+      "../../proprietary/icons/linux/512x512.png"
+    ],
     "category": "Music",
     "shortDescription": "Work on REAPER projects together",
     "longDescription": "ReaMesh shares a REAPER project and keeps edits in sync between computers on a local network or VPN, or over the internet through a relay you run yourself.",

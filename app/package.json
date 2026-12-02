@@ -19,6 +19,7 @@
     "dmg:sign": "bash scripts/sign-dmg.sh",
     "icons:mac": "bun scripts/render-mac-icon.ts",
     "icons:windows": "bun scripts/render-windows-icon.ts",
+    "icons:linux": "bun scripts/render-linux-icon.ts",
     "icons:terminal": "bun scripts/render-terminal-mark.ts"
   },
   "dependencies": {
