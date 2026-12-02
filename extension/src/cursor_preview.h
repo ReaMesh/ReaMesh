@@ -1,7 +1,7 @@
 // What the arrange layer draws for other people's gestures that REAPER only
 // commits when they let go (an item handle, a razor edit) and for takes they
-// are recording, shared by both platform layers (cursor_overlay_mac.mm,
-// cursor_overlay_win.cpp).
+// are recording, shared by the platform layers (cursor_overlay_mac.mm,
+// cursor_overlay_win.cpp, cursor_overlay_linux.cpp).
 //
 // This part decides *what* to draw: plain shapes in arrange coordinates (the
 // units of cursor_overlay::Host), each under a stable key so the platform

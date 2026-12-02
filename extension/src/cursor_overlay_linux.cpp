@@ -72,6 +72,7 @@
 
 #include "cursor_glyphs.h"
 #include "cursor_overlay.h"
+#include "cursor_preview.h"
 
 // Headers only: nothing below links against these libraries.
 #include <cairo.h>
@@ -118,6 +119,8 @@ struct Style {
   double rippleRadius, rippleLine, rippleScaleFrom, rippleScaleTo, rippleOpacity, rippleDuration;
   double edgeInset, edgeHeight, edgeFont, edgePadX, edgeArrow, edgeOpacity;
   double dragLine, dragDash, dragGap, dragFill;
+  double fadeLine, fadeFill;
+  double takeFill, takeDot, takeDotInset;
   double followLine, followOpacity, followTagInset;
   double markLine, markRadius, markDim, markLinger, markFadeIn, markFadeOut;
   double markTagFont, markTagHeight, markTagPadX, markTagGap;
@@ -176,6 +179,11 @@ constexpr Style kStyle = {
     .dragDash = 5,
     .dragGap = 4,
     .dragFill = 0.16,
+    .fadeLine = 1.5,
+    .fadeFill = 0.28,
+    .takeFill = 0.3,
+    .takeDot = 7,
+    .takeDotInset = 5,
     .followLine = 2,
     .followOpacity = 0.9,
     .followTagInset = 8,
@@ -481,7 +489,7 @@ constexpr int kPangoWeightSemibold = 600;
   F(cairo_set_source_surface) F(cairo_set_operator) F(cairo_paint) F(cairo_paint_with_alpha) F(cairo_mask_surface) \
   F(cairo_rectangle) F(cairo_clip) F(cairo_new_path) F(cairo_move_to) F(cairo_line_to) F(cairo_arc)               \
   F(cairo_close_path) F(cairo_new_sub_path) F(cairo_fill) F(cairo_fill_preserve) F(cairo_stroke)                  \
-  F(cairo_set_line_width)                                                                                          \
+  F(cairo_set_line_width) F(cairo_set_line_cap)                                                                    \
   F(cairo_set_line_join) F(cairo_set_dash) F(cairo_pattern_set_filter) F(cairo_get_source) F(cairo_push_group)    \
   F(cairo_pop_group_to_source) F(cairo_font_options_create) F(cairo_font_options_set_antialias)                   \
   F(cairo_font_options_set_hint_style) F(cairo_font_options_set_hint_metrics)
@@ -1285,6 +1293,10 @@ struct Peer {
     bool shown = false;
   };
   std::map<std::string, DragItem> dragItems;
+  // Their item handle and razor gestures (cursor_preview.h), one visual per
+  // shape key.
+  cursor_preview::Gestures gest;
+  std::map<std::string, Node> prims;
 
   Node root = nullptr;   // positioned at the pointer tip
   Node arrow = nullptr;  // child of root: the glyph, scaled about the hotspot while pressed
@@ -1424,9 +1436,12 @@ void dropDragItem(Peer::DragItem& d) {
   dropNode(d.ghost);
 }
 
+void dropPrims(std::map<std::string, Node>& nodes);
+
 void dropLayers(Peer& p) {
   for (auto& [item, d] : p.dragItems) dropDragItem(d);
   p.dragItems.clear();
+  dropPrims(p.prims);
   p.arrow = nullptr;  // goes with root
   p.edgeArrow = nullptr;  // goes with edge
   dropNode(p.root);
@@ -1689,12 +1704,213 @@ void layoutDrag(Peer& p, const Geo& g, bool net) {
     const Box a = clipToView(at, g), b = clipToView(to, g);
     drawBox(d.origin, a.w, a.h, dimFill(), rgba(c), kStyle.markLine, false);
     setPos(d.origin, {a.x, a.y});
+    // A copy leaves the originals where they are, as they are.
+    setOpacityNow(d.origin, p.drag.copy ? 0 : 1);
     drawBox(d.ghost, b.w, b.h, rgba(c, kStyle.dragFill), rgba(c), kStyle.dragLine, true);
     if (net && d.shown && !g_reduceMotion) springTo(d.ghost, {d.ghostRect.x, d.ghostRect.y}, {b.x, b.y}, kStyle.springStiffness);
     else setPos(d.ghost, {b.x, b.y});
     d.ghostRect = b;
     d.shown = true;
   }
+}
+
+// ---------- handle, razor and recording previews ----------
+
+// A fade's wedge: the part of the item it takes away, above its curve, and
+// the curve itself from the silent corner to full level (fadeGain in
+// cursor_overlay.h). `full` is the whole wedge, `clip` the part of it that is
+// drawn (both in pixels of the view).
+void drawWedge(Node n, const Box& full, const Box& clip, bool fadeIn, int shape, double curve, Rgb c) {
+  if (!n) return;
+  char key[224];
+  snprintf(key, sizeof key, "wedge%.0f,%.0f,%.0f,%.0f|%.0f,%.0f,%.0f,%.0f|%d|%d,%.4f|%.3f,%.3f,%.3f", full.x, full.y,
+           full.w, full.h, clip.x, clip.y, clip.w, clip.h, fadeIn ? 1 : 0, shape, curve, c.r, c.g, c.b);
+  const std::string look = key + scaleKey();
+  if (n->look == look) return;
+  cairo_t* cr = beginDraw(n, clip.w / g_scale, clip.h / g_scale, 2);
+  if (!cr) return;
+  const auto X = [&](double x) { return (x - clip.x) / g_scale; };
+  const auto Y = [&](double y) { return (y - clip.y) / g_scale; };
+  const int steps = std::clamp(static_cast<int>(full.w / (3 * g_scale)), 8, 96);
+  const auto at = [&](int i, double* x, double* y) {
+    const double u = static_cast<double>(i) / steps;
+    const double level = cursor_overlay::fadeGain(shape, curve, fadeIn ? u : 1 - u);
+    *x = X(full.x + u * full.w);
+    *y = Y(full.y + full.h * (1 - level));
+  };
+  double x = 0, y = 0;
+  A.cairo_move_to(cr, X(full.x), Y(full.y));
+  A.cairo_line_to(cr, X(full.x + full.w), Y(full.y));
+  for (int i = steps; i >= 0; --i) {
+    at(i, &x, &y);
+    A.cairo_line_to(cr, x, y);
+  }
+  A.cairo_close_path(cr);
+  setSource(cr, rgba(c, kStyle.fadeFill));
+  A.cairo_fill(cr);
+  at(0, &x, &y);
+  A.cairo_move_to(cr, x, y);
+  for (int i = 1; i <= steps; ++i) {
+    at(i, &x, &y);
+    A.cairo_line_to(cr, x, y);
+  }
+  A.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  A.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  A.cairo_set_line_width(cr, kStyle.fadeLine);
+  setSource(cr, rgba(c));
+  A.cairo_stroke(cr);
+  endDraw(n, cr);
+  n->look = look;
+}
+
+// An item's volume line, `full` wide, cut to `clip`.
+void drawLevel(Node n, const Box& full, const Box& clip, Rgb c) {
+  if (!n) return;
+  char key[160];
+  snprintf(key, sizeof key, "level%.0f|%.0f,%.0f|%.3f,%.3f,%.3f", clip.w, full.x - clip.x, full.w, c.r, c.g, c.b);
+  const std::string look = key + scaleKey();
+  if (n->look == look) return;
+  cairo_t* cr = beginDraw(n, clip.w / g_scale, 2, 2);
+  if (!cr) return;
+  const double x0 = std::max(full.x - clip.x, 0.0) / g_scale;
+  const double x1 = std::min(full.x + full.w - clip.x, clip.w) / g_scale;
+  A.cairo_move_to(cr, x0, 1);
+  A.cairo_line_to(cr, x1, 1);
+  A.cairo_set_line_width(cr, kStyle.fadeLine);
+  setSource(cr, rgba(c));
+  A.cairo_stroke(cr);
+  endDraw(n, cr);
+  n->look = look;
+}
+
+// A stretched item: a double arrow through the middle of `b`.
+void drawStretch(Node n, const Box& b, Rgb c) {
+  if (!n) return;
+  char key[128];
+  snprintf(key, sizeof key, "stretch%.0fx%.0f|%.3f,%.3f,%.3f", b.w, b.h, c.r, c.g, c.b);
+  const std::string look = key + scaleKey();
+  if (n->look == look) return;
+  const double w = b.w / g_scale, h = b.h / g_scale;
+  cairo_t* cr = beginDraw(n, w, h, 2);
+  if (!cr) return;
+  const double y = h / 2, inset = std::min(4.0, w / 4), head = std::min(5.0, w / 4);
+  A.cairo_move_to(cr, inset, y);
+  A.cairo_line_to(cr, w - inset, y);
+  if (w > 16) {
+    A.cairo_move_to(cr, inset + head, y - head);
+    A.cairo_line_to(cr, inset, y);
+    A.cairo_line_to(cr, inset + head, y + head);
+    A.cairo_move_to(cr, w - inset - head, y - head);
+    A.cairo_line_to(cr, w - inset, y);
+    A.cairo_line_to(cr, w - inset - head, y + head);
+  }
+  A.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  A.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+  A.cairo_set_line_width(cr, kStyle.fadeLine);
+  setSource(cr, rgba(c));
+  A.cairo_stroke(cr);
+  endDraw(n, cr);
+  n->look = look;
+}
+
+// A take being recorded: a box in their colour with a red dot at its start
+// (when the start is in view).
+void drawTake(Node n, const Box& b, bool dot, Rgb c) {
+  if (!n) return;
+  char key[128];
+  snprintf(key, sizeof key, "take%.0fx%.0f|%d|%.3f,%.3f,%.3f", b.w, b.h, dot ? 1 : 0, c.r, c.g, c.b);
+  const std::string look = key + scaleKey();
+  if (n->look == look) return;
+  const double w = b.w / g_scale, h = b.h / g_scale;
+  cairo_t* cr = beginDraw(n, w, h, 2);
+  if (!cr) return;
+  const double r = std::min({kStyle.markRadius, w / 2, h / 2}), i = kStyle.markLine / 2;
+  roundedRect(cr, i, i, w - i, h - i, r);
+  setSource(cr, rgba(c, kStyle.takeFill));
+  A.cairo_fill_preserve(cr);
+  A.cairo_set_line_width(cr, kStyle.markLine);
+  setSource(cr, rgba(c));
+  A.cairo_stroke(cr);
+  if (dot && w > 2 * kStyle.takeDotInset + kStyle.takeDot && h > 2 * kStyle.takeDotInset + kStyle.takeDot) {
+    const double d = kStyle.takeDot / 2, at = kStyle.takeDotInset + kStyle.takeDot / 2;
+    A.cairo_new_sub_path(cr);
+    A.cairo_arc(cr, at, at, d, 0, 2 * kPi);
+    setSource(cr, {0.93, 0.26, 0.24, 1});
+    A.cairo_fill(cr);
+  }
+  endDraw(n, cr);
+  n->look = look;
+}
+
+// cursor_preview works in REAPER's units (SWELL units here); the layer in
+// X pixels.
+cursor_preview::View viewOf(const Geo& g) { return {g.t0, g.spp * g_d, g.W / g_d, g.H / g_d}; }
+
+void drawPrim(Node n, const cursor_preview::Prim& p, const Geo& g, Rgb c) {
+  using cursor_preview::Shape;
+  const Box full{std::round(p.r.x * g_d), std::round(p.r.y * g_d), std::max(std::round(p.r.w * g_d), 1.0),
+                 std::max(std::round(p.r.h * g_d), 1.0)};
+  Box b = clipToView(full, g);
+  switch (p.shape) {
+    case Shape::Ghost: drawBox(n, b.w, b.h, rgba(c, kStyle.dragFill), rgba(c), kStyle.dragLine, true); break;
+    case Shape::Cut: drawFill(n, b.w, b.h, {0, 0, 0, kStyle.markDim * 1.6}); break;
+    case Shape::Wedge: drawWedge(n, full, b, p.fadeIn, p.fadeShape, p.curve, c); break;
+    case Shape::Level:
+      b = {b.x, full.y - 1, b.w, 2};
+      drawLevel(n, full, b, c);
+      break;
+    case Shape::Stretch: drawStretch(n, b, c); break;
+    case Shape::Take: drawTake(n, b, full.x >= b.x, c); break;
+  }
+  setPos(n, {b.x, b.y});
+}
+
+// One visual per shape key: new keys get one, gone keys lose theirs.
+// `colorOf` gives a shape's colour (by its key).
+template <typename ColorOf>
+void syncPrims(std::map<std::string, Node>& nodes, const std::vector<cursor_preview::Prim>& prims, const Geo& g,
+               ColorOf colorOf) {
+  std::set<std::string> want;
+  for (const auto& p : prims) {
+    want.insert(p.key);
+    Node& n = nodes[p.key];
+    if (!n) n = makeNode(g_markN);
+    if (n) drawPrim(n, p, g, parseColor(colorOf(p.key)));
+  }
+  for (auto it = nodes.begin(); it != nodes.end();) {
+    if (want.count(it->first)) {
+      ++it;
+      continue;
+    }
+    dropNode(it->second);
+    it = nodes.erase(it);
+  }
+}
+
+void dropPrims(std::map<std::string, Node>& nodes) {
+  for (auto& [key, n] : nodes) dropNode(n);
+  nodes.clear();
+}
+
+// A peer's handle and razor gestures.
+void layoutGestures(Peer& p, const Geo& g, double t) {
+  std::vector<cursor_preview::Prim> prims;
+  if (g.ok) cursor_preview::layout(p.gest, g_host, viewOf(g), t, t - p.lastMsg <= kStyle.staleAfter, &prims);
+  syncPrims(p.prims, prims, g, [&](const std::string&) { return p.color; });
+}
+
+// Everyone's recordings.
+std::map<std::string, cursor_preview::Take> g_takes;
+std::map<std::string, Node> g_takeNodes;
+
+void layoutTakes(const Geo& g, double t) {
+  if (g_takes.empty() && g_takeNodes.empty()) return;
+  std::vector<cursor_preview::Prim> prims;
+  if (g.ok) cursor_preview::layoutTakes(g_takes, g_host, viewOf(g), t, &prims);
+  syncPrims(g_takeNodes, prims, g, [&](const std::string& key) {
+    auto it = g_takes.find(cursor_preview::takeOwner(key));
+    return it == g_takes.end() ? std::string() : it->second.rec.color;
+  });
 }
 
 // Moves a peer's visuals to where its spot is now. With a network update
@@ -1706,6 +1922,7 @@ void layoutPeer(Peer& p, const Geo& g, double t) {
   p.pendingSpring = false;
   if (!p.drag.items.empty() && t - p.lastMsg > kStyle.staleAfter) p.drag = {};
   layoutDrag(p, g, net);
+  layoutGestures(p, g, t);
 
   if (pl.kind == Place::Pointer) {
     const Pt tagAt{pl.p.x + std::round(S(p.tagOffX)), pl.p.y + std::round(S(p.tagOffY))};
@@ -1826,12 +2043,14 @@ void glue(bool onlyPending = false) {
     layoutFollow();
   }
   checkScale();
-  if (g_peers.empty() && g_marks.empty()) return;
+  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeNodes.empty()) return;
   const double t = now();
   const Geo g = readGeo();
   // The project can't be read right now (a remote apply, a project opening):
   // leave everything where it is and the updates pending.
   if (!g.ok) return;
+  // A take being recorded grows on every pass.
+  layoutTakes(g, t);
   if (!onlyPending && quiet(g, t)) return;
   if (!onlyPending) layoutMarks(g);
   for (auto& [id, p] : g_peers)
@@ -2642,7 +2861,7 @@ void frame() {
   ++g_framesCounted;
   sweepDoomed(g_scene.get(), t);
   stepMorphs(t);
-  if (!g_peers.empty() || !g_marks.empty()) {
+  if (!g_peers.empty() || !g_marks.empty() || !g_takes.empty() || !g_takeNodes.empty()) {
     // Updates stopped: the pointer came to rest, so take the prediction back.
     for (auto& [id, p] : g_peers)
       if (p.predict && t - p.lastMsg > kStyle.predictStopAfter) {
@@ -2684,6 +2903,8 @@ void teardown() {
   stopFrames();
   g_peers.clear();
   g_marks.clear();
+  g_takes.clear();
+  g_takeNodes.clear();
   g_marksDirty = false;
   g_hoverShown = false;
   g_localIn = false;
@@ -2805,6 +3026,11 @@ void setFollow(const std::string& id, const std::string& name, const std::string
   scheduleFrames();
 }
 
+void setRecordings(const std::vector<Recording>& recs) {
+  if (!g_attached) return;
+  cursor_preview::noteRecordings(g_takes, recs, now());
+}
+
 void setMarks(const std::vector<Mark>& marks) {
   if (!g_attached) return;
   std::map<std::string, const Mark*> want;
@@ -2880,6 +3106,7 @@ void update(const Remote& r) {
   const bool dragChanged = r.drag.items != p.drag.items || r.drag.dt != p.drag.dt || r.drag.dtr != p.drag.dtr;
   p.drag = r.drag;
   if (dragChanged) p.pendingSpring = true;
+  if (cursor_preview::note(p.gest, r, t)) p.pendingSpring = true;
   p.t = r.t;
   p.fy = r.fy;
   p.guid = r.guid;
@@ -2938,6 +3165,8 @@ void tick() {
       p.fresh = fresh;
       p.pendingSpring = true;
     }
+    // A finished edge/fade drag waits for its edit on every pass.
+    if (cursor_preview::lingering(p.gest)) p.pendingSpring = true;
     updateTag(p, t);
     // A cursor resting a while dims to half; the person we follow never
     // dims.
@@ -3188,6 +3417,7 @@ bool sampleLocal(Local* out) {
   out->px = at.x / g_d;
   out->py = at.y / g_d;
   if (out->in) out->tool = currentCursorKey();
+  out->mods = ((ptr.mask & ShiftMask) ? 1 : 0) | ((ptr.mask & ControlMask) ? 2 : 0) | ((ptr.mask & Mod1Mask) ? 4 : 0);
   return true;
 }
 
