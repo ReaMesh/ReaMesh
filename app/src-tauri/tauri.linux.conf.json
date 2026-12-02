@@ -39,7 +39,15 @@
     },
     "linux": {
       "deb": {
-        "section": "sound"
+        "section": "sound",
+        "files": {
+          "/usr/share/metainfo/com.reamesh.ReaMesh.metainfo.xml": "linux/com.reamesh.ReaMesh.metainfo.xml"
+        }
+      },
+      "appimage": {
+        "files": {
+          "/usr/share/metainfo/com.reamesh.ReaMesh.metainfo.xml": "linux/com.reamesh.ReaMesh.metainfo.xml"
+        }
       }
     }
   }

@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: what GNOME Software, KDE Discover and Ubuntu's App
+     Center show for the installed app (name, summary, description, screenshots,
+     links). Installed to /usr/share/metainfo by the .deb and the AppImage
+     (tauri.linux.conf.json). The launchable must name the .desktop file the
+     bundler writes. -->
+<component type="desktop-application">
+  <id>com.reamesh.ReaMesh</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+
+  <name>ReaMesh</name>
+  <summary>Work on REAPER projects together</summary>
+  <developer id="io.github.reamesh">
+    <name>ReaMesh</name>
+  </developer>
+
+  <description>
+    <p>
+      ReaMesh shares a REAPER project and keeps edits in sync between computers,
+      on a local network or VPN, or over the internet through a relay you run
+      yourself. There is no account and no cloud service: the project goes
+      straight from the host to everyone who joins.
+    </p>
+    <p>Each person works in their own copy of REAPER:</p>
+    <ul>
+      <li>Tracks, items, effects, automation, routing, tempo and markers stay in sync within about a second</li>
+      <li>While someone edits a track or item, nobody else can change it, so no one overwrites anyone</li>
+      <li>Sessions on your network appear in the app; people elsewhere join with an invite link</li>
+      <li>Joining downloads the project and the media it uses, and media added during the session arrives in the background</li>
+      <li>Undo only takes back your own edits</li>
+    </ul>
+    <p>The app installs the REAPER extension itself on first launch. It needs REAPER 7.12 or newer.</p>
+  </description>
+
+  <launchable type="desktop-id">ReaMesh.desktop</launchable>
+  <provides>
+    <binary>reamesh</binary>
+  </provides>
+
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <keywords>
+    <keyword>REAPER</keyword>
+    <keyword>DAW</keyword>
+    <keyword>collaboration</keyword>
+    <keyword>music</keyword>
+  </keywords>
+
+  <url type="homepage">https://github.com/ReaMesh/ReaMesh</url>
+  <url type="bugtracker">https://github.com/ReaMesh/ReaMesh/issues</url>
+  <url type="vcs-browser">https://github.com/ReaMesh/ReaMesh</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>A shared session: others' pointers in the arrange and an item someone else is editing</caption>
+      <image>https://raw.githubusercontent.com/ReaMesh/ReaMesh/main/proprietary/screenshots/hero-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Sessions on the network, the check before joining, the download and the session</caption>
+      <image>https://raw.githubusercontent.com/ReaMesh/ReaMesh/main/proprietary/screenshots/screens-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Inviting someone with a link</caption>
+      <image>https://raw.githubusercontent.com/ReaMesh/ReaMesh/main/proprietary/screenshots/invite-dark.png</image>
+    </screenshot>
+  </screenshots>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#e4e4e7</color>
+    <color type="primary" scheme_preference="dark">#1a1a1b</color>
+  </branding>
+
+  <content_rating type="oars-1.1"/>
+</component>
