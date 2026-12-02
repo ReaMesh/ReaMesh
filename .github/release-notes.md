@@ -4,7 +4,7 @@
 
 **Windows (64-bit)**: run `ReaMesh_{{VERSION}}_x64-setup.exe`. The installer is not code-signed, so SmartScreen may show "Windows protected your PC": click "More info", then "Run anyway".
 
-**Linux (64-bit, Beta)**: `ReaMesh_{{VERSION}}_amd64.AppImage` (make it executable and run it; it updates itself) or `ReaMesh_{{VERSION}}_amd64.deb` (`sudo apt install ./ReaMesh_{{VERSION}}_amd64.deb`; updates ask for the administrator password). Needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and REAPER for Linux. Linux builds get updates on the Beta channel only.
+**Linux (64-bit)**: `ReaMesh_{{VERSION}}_amd64.AppImage` (make it executable and run it; it updates itself) or `ReaMesh_{{VERSION}}_amd64.deb` (`sudo apt install ./ReaMesh_{{VERSION}}_amd64.deb`; updates ask for the administrator password). Needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and REAPER for Linux.
 
 On first launch, click Install in the app to add the REAPER extension (REAPER 7.12 or later), then restart REAPER.
 

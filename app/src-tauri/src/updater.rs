@@ -162,10 +162,9 @@ pub enum Channel {
     Stable,
 }
 
-/// On since 1.0.0, the first stable release. Off, the switch shows Stable
-/// greyed out and a stored "stable" reads as Beta. Linux builds are Beta only
-/// for now: stable.json carries no Linux entries (channel.yml strips them).
-pub const STABLE_AVAILABLE: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+/// On since 1.0.0 on macOS and Windows, and since 1.4.0 on Linux. Off, the
+/// switch shows Stable greyed out and a stored "stable" reads as Beta.
+pub const STABLE_AVAILABLE: bool = true;
 
 const CHANNEL_BASE: &str = "https://github.com/ReaMesh/ReaMesh/releases/download/updater/";
 

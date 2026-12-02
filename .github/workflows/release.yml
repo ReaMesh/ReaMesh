@@ -297,10 +297,10 @@ jobs:
           name: macos
           path: release-macos/*
 
-  # Linux (Beta): AppImage and .deb, built on Ubuntu 22.04 so they run on
+  # Linux: AppImage and .deb, built on Ubuntu 22.04 so they run on
   # glibc 2.35 and newer. The AppImage updates itself; a .deb install updates
   # through dpkg (the updater picks the artifact by the bundle type stamped into
-  # the binary). channel.yml keeps both out of stable.json.
+  # the binary).
   linux:
     runs-on: ubuntu-22.04
     steps:

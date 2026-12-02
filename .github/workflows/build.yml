@@ -195,7 +195,7 @@ jobs:
         working-directory: app
       - uses: ./.github/actions/cargo-cache-save
 
-  # Linux (Beta): the extension .so, its C++ tests, and an unbundled app build.
+  # Linux: the extension .so, its C++ tests, and an unbundled app build.
   # Ubuntu 22.04 on purpose: what is built here runs on glibc 2.35 and newer,
   # and check-extension.ts fails the app build when the .so needs more.
   linux:

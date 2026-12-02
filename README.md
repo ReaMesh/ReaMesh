@@ -24,8 +24,8 @@ handles sessions, invitations and setup alongside REAPER.
 You'll need REAPER 7.12 or newer and the ReaMesh app on each computer. See
 [Releases](https://github.com/ReaMesh/ReaMesh/releases) for packaged builds, or
 [build from source](#building-from-source). ReaMesh runs on macOS 11 or later,
-64-bit Windows and, as a beta, 64-bit Linux (glibc 2.35 or later, as an
-AppImage or a .deb). All three share sessions with each other. On macOS you can
+64-bit Windows and 64-bit Linux (glibc 2.35 or later, as an AppImage or a
+.deb). All three share sessions with each other. On macOS you can
 also install it with [Homebrew](https://github.com/ReaMesh/homebrew-tap):
 
 ```sh
