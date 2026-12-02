@@ -2,8 +2,9 @@
 # installer, and unbundled macOS and Linux apps; check the Intel half of the
 # macOS build natively on an Intel runner. Type-check and test the frontend on
 # every platform. The Rust
-# tests run in their own job per platform, next to the builds. A first job works
-# out which of these a push needs (.github/scripts/ci-scope.sh).
+# tests run in their own job per platform, next to the builds; on the Intel Mac
+# only weekly and by hand. A first job works out which of these a push needs
+# (.github/scripts/ci-scope.sh).
 name: build
 on:
   # Pushes that only touch docs, artwork no build embeds, or other workflows
@@ -28,6 +29,10 @@ on:
       - skills-lock.json
       - .gitignore
   workflow_dispatch:
+  # Everything once a week on main, including the Rust tests on the Intel Mac,
+  # which pushes leave out.
+  schedule:
+    - cron: "23 3 * * 1"
 
 permissions:
   contents: read
@@ -49,12 +54,40 @@ jobs:
       tests: ${{ steps.scope.outputs.tests }}
       relay: ${{ steps.scope.outputs.relay }}
       setup: ${{ steps.scope.outputs.setup }}
+      test-platforms: ${{ steps.platforms.outputs.list }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: scope
         run: .github/scripts/ci-scope.sh
         env:
           GH_TOKEN: ${{ github.token }}
+      # The tests job's platforms; a push leaves out the Intel Mac (see there).
+      # Here rather than an exclude in that matrix, since its include would add
+      # the excluded entry right back.
+      - id: platforms
+        env:
+          ALL: >-
+            [
+              {"name": "windows", "os": "windows-latest",
+               "nextest": "x86_64-pc-windows-msvc",
+               "nextest-sha256": "e51bdb4b5883df48f335381b287378edb244318fac65ae0adaf6b9e69298246b"},
+              {"name": "macos", "os": "macos-latest",
+               "nextest": "universal-apple-darwin",
+               "nextest-sha256": "d1d7d025d4bfc9fb154cd76aea3949bd78534829a0589abefa6e5dd4edb135dd"},
+              {"name": "macos-intel", "os": "macos-15-intel",
+               "nextest": "universal-apple-darwin",
+               "nextest-sha256": "d1d7d025d4bfc9fb154cd76aea3949bd78534829a0589abefa6e5dd4edb135dd"},
+              {"name": "linux", "os": "ubuntu-22.04",
+               "nextest": "x86_64-unknown-linux-gnu",
+               "nextest-sha256": "1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4"}
+            ]
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            list="$(jq -c 'map(select(.name != "macos-intel"))' <<< "$ALL")"
+          else
+            list="$(jq -c . <<< "$ALL")"
+          fi
+          echo "list=$list" | tee -a "$GITHUB_OUTPUT"
 
   windows:
     needs: changes
@@ -238,33 +271,22 @@ jobs:
       - name: Intel check
         run: tools/check-intel.sh --quick
 
-  # The Rust tests of each platform, natively (the Intel runner covers x86_64).
-  # With the core itself barely optimized (profile ci-test), since it is what
-  # recompiles every run, and side by side (rust/.config/nextest.toml). nextest
-  # comes straight from its release, pinned by hash.
+  # The Rust tests of each platform, natively. With the core itself barely
+  # optimized (profile ci-test), since it is what recompiles every run, and side
+  # by side (rust/.config/nextest.toml). nextest comes straight from its
+  # release, pinned by hash. The Intel Mac runs them only when the workflow was
+  # started on a schedule or by hand: the core has no platform-specific code,
+  # Linux covers x86_64 and the macos job macOS, the macos-intel job still loads
+  # and smoke-tests the x86_64 binaries on every push, and that runner is the
+  # slowest of all.
   tests:
     needs: changes
     if: needs.changes.outputs.tests == 'true'
     strategy:
       fail-fast: false
+      # Platform, runner and nextest build (with its hash), from the changes job.
       matrix:
-        include:
-          - name: windows
-            os: windows-latest
-            nextest: x86_64-pc-windows-msvc
-            nextest-sha256: e51bdb4b5883df48f335381b287378edb244318fac65ae0adaf6b9e69298246b
-          - name: macos
-            os: macos-latest
-            nextest: universal-apple-darwin
-            nextest-sha256: d1d7d025d4bfc9fb154cd76aea3949bd78534829a0589abefa6e5dd4edb135dd
-          - name: macos-intel
-            os: macos-15-intel
-            nextest: universal-apple-darwin
-            nextest-sha256: d1d7d025d4bfc9fb154cd76aea3949bd78534829a0589abefa6e5dd4edb135dd
-          - name: linux
-            os: ubuntu-22.04
-            nextest: x86_64-unknown-linux-gnu
-            nextest-sha256: 1d4ce302b820c41f4b89c5fb9bce45f0f0c94882c1cf08fc360caf08be6e7df4
+        include: ${{ fromJSON(needs.changes.outputs.test-platforms) }}
     name: tests (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     env:
@@ -296,7 +318,10 @@ jobs:
       - name: Rust tests
         run: cargo nextest run --cargo-profile ci-test --profile ci
         working-directory: rust
-      - uses: ./.github/actions/cargo-cache-save
+      # Also after failing tests: by then everything is compiled, and the next
+      # run would only build it again.
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/cargo-cache-save
 
   # The self-hosted relay (relay/): its own crate and lockfile, Linux only.
   # Also tests relay-proto/, the contract it shares with the core.
@@ -320,9 +345,7 @@ jobs:
             relay/target/
           key: cargo-relay-${{ steps.rust.outputs.commit }}-${{ hashFiles('relay/Cargo.lock', 'relay-proto/Cargo.toml') }}
           restore-keys: cargo-relay-${{ steps.rust.outputs.commit }}-
-      - name: Build
-        run: cargo build --release --locked
-        working-directory: relay
+      # Builds the server binary too: its tests start it.
       - name: Test
         run: cargo test --release --locked -p reamesh-relay -p reamesh-relay-proto
         working-directory: relay
@@ -331,8 +354,9 @@ jobs:
       - name: Update path test
         run: cargo test --locked -p reamesh-relay --test update
         working-directory: relay
-      # On main only, see cargo-cache-save.
-      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+      # On main only, see cargo-cache-save; also after failing tests, like the
+      # tests job.
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

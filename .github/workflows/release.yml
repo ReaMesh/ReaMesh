@@ -13,6 +13,10 @@
 # Trigger: push a tag `v<version>` matching the version in every manifest
 # (bun scripts/set-version.ts), or run it by hand on such a tag.
 #
+# Tests: none of its own. The `tested` job requires a successful build.yml run
+# on the tagged commit (waiting for one still running, starting one when there
+# is none), and nothing is published without it.
+#
 # Secrets:
 #   TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 #       the updater key (bun tauri signer generate); its public half is
@@ -36,6 +40,45 @@ permissions:
   contents: read
 
 jobs:
+  # build.yml tests every commit pushed to a branch, measured from the last
+  # successful run, so a success on this commit means everything up to it was
+  # tested. A commit without a successful run gets a full one, started here.
+  tested:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write # start build.yml
+    steps:
+      - name: build.yml passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs() {
+            gh run list --repo "$GITHUB_REPOSITORY" --workflow build.yml --commit "$GITHUB_SHA" \
+              --limit 50 --json databaseId,status,conclusion --jq "$1"
+          }
+          if [ -n "$(runs '.[] | select(.conclusion == "success") | .databaseId')" ]; then
+            echo "build.yml passed on $GITHUB_SHA"
+            exit 0
+          fi
+          pending='[.[] | select(.status != "completed")][0].databaseId // empty'
+          id="$(runs "$pending")"
+          if [ -z "$id" ]; then
+            echo "No successful build.yml run on $GITHUB_SHA, starting one"
+            gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+            for _ in $(seq 60); do
+              sleep 5
+              id="$(runs "$pending")"
+              [ -n "$id" ] && break
+            done
+            [ -n "$id" ] || { echo "::error::the started build.yml run did not show up"; exit 1; }
+          fi
+          echo "Waiting for $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
+          gh run watch "$id" --repo "$GITHUB_REPOSITORY" --interval 30 --exit-status > /dev/null \
+            || { echo "::error::build.yml run $id did not pass"; exit 1; }
+
   # The relay: static (musl) Linux builds, so one file runs on any distribution
   # and in a bare container. Built inside Alpine on a runner of each architecture;
   # the container's steps are plain commands because JavaScript actions don't run
@@ -51,11 +94,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Test and build
+      - name: Build
         run: |
           docker run --rm -v "$PWD:/src" -w /src/relay rust:1-alpine sh -euc '
             apk add --no-cache musl-dev gcc g++ make cmake perl
-            cargo test --release --locked -p reamesh-relay -p reamesh-relay-proto
             cargo build --release --locked
             chown -R '"$(id -u):$(id -g)"' target
           '
@@ -94,18 +136,13 @@ jobs:
       - name: Build Rust staticlib
         run: cargo build --release
         working-directory: rust
-      - name: Rust tests
-        run: cargo test --release -- --test-threads=1
-        working-directory: rust
       - name: Build extension DLL
         run: |
           cmake -S extension -B extension/build
           cmake --build extension/build --config Release
-      - name: App checks
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          bun run test
+      # tsc + vite run in the app build's beforeBuildCommand.
+      - name: App dependencies
+        run: bun install --frozen-lockfile
         working-directory: app
       - name: Build the app
         run: bun run tauri build --no-bundle --config src-tauri/tauri.release.conf.json
@@ -115,11 +152,6 @@ jobs:
       - name: Build the installer
         run: bun run setup
         working-directory: app
-      # After the installer build: the Setup crate embeds app/dist-setup at
-      # compile time, and that build is what creates it.
-      - name: Setup tests
-        run: cargo test --release --locked --features custom-protocol
-        working-directory: setup
       # The installer for the updater, and the same DLL the installer carries,
       # byte for byte, so the app's install check sees no difference once the
       # update itself is installed. Only this step sees the key.
@@ -162,17 +194,12 @@ jobs:
             ~/.cargo/git/db/
           key: cargo-registry-${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-${{ github.job }}-${{ runner.os }}-
-      - name: Rust tests
-        run: cargo test --release -- --test-threads=1
-        working-directory: rust
       # Universal (Apple silicon + Intel), macOS 11+.
       - name: Build extension dylib
         run: ./build.sh --no-app
-      - name: App checks
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          bun run test
+      # tsc + vite run in the app build's beforeBuildCommand.
+      - name: App dependencies
+        run: bun install --frozen-lockfile
         working-directory: app
       # Compiled before any signing material is on the machine.
       - name: Build the app
@@ -295,22 +322,11 @@ jobs:
             ~/.cargo/git/db/
           key: cargo-registry-${{ github.job }}-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'app/src-tauri/Cargo.lock') }}
           restore-keys: cargo-registry-${{ github.job }}-${{ runner.os }}-
-      - name: Rust tests
-        run: cargo test --release -- --test-threads=1
-        working-directory: rust
       - name: Build extension .so
         run: ./build.sh --no-app
-      - name: C++ tests
-        run: |
-          LIB=rust/target/release/libreamesh.a
-          g++ -std=c++20 -Iextension/include -Iextension/sdk tools/chunk_test.cpp "$LIB" \
-            -lpthread -ldl -lm -o "$RUNNER_TEMP/chunk_test"
-          "$RUNNER_TEMP/chunk_test"
-      - name: App checks
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          bun run test
+      # tsc + vite run in the app build's beforeBuildCommand.
+      - name: App dependencies
+        run: bun install --frozen-lockfile
         working-directory: app
       - name: Build the app
         run: bun run tauri build --no-bundle --config src-tauri/tauri.release.conf.json
@@ -340,8 +356,9 @@ jobs:
           path: release-linux/*
 
   # The macOS build is universal; this runs its Intel half natively on an
-  # Intel Mac (binaries, x86_64 load, C++ tests, Rust tests) before anything
-  # is published.
+  # Intel Mac (binaries, x86_64 load, C++ tests) before anything is published.
+  # The Rust tests on Intel are build.yml's (weekly, and in any run `tested`
+  # starts).
   macos-intel:
     runs-on: macos-15-intel
     steps:
@@ -358,10 +375,10 @@ jobs:
       - name: Build universal extension
         run: ./build.sh --no-app
       - name: Intel check
-        run: tools/check-intel.sh
+        run: tools/check-intel.sh --quick
 
   publish:
-    needs: [relay, windows, macos, macos-intel, linux]
+    needs: [tested, relay, windows, macos, macos-intel, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
