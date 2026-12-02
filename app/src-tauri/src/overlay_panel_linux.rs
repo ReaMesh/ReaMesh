@@ -88,6 +88,26 @@ impl X {
             .unwrap_or(0)
     }
 
+    /// A window without `_NET_WM_PID` whose WM_CLASS names REAPER: how a
+    /// REAPER in a Flatpak sandbox shows up (its windows carry no pid at all).
+    fn pidless_reaper(&self, window: Window) -> bool {
+        if self.pid_of(window) != 0 {
+            return false;
+        }
+        self.conn
+            .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| r.value.split(|&b| b == 0).any(|part| part.eq_ignore_ascii_case(b"reaper")))
+    }
+
+    /// `window` belongs to the REAPER `want` (0 = any REAPER). `sandboxed`
+    /// (from `sandboxed_pid`, or true for "any") lets pid-less REAPER windows
+    /// count too.
+    fn is_reaper_window(&self, window: Window, want: u32, sandboxed: bool) -> bool {
+        is_reaper(self.pid_of(window), want) || (sandboxed && self.pidless_reaper(window))
+    }
+
     /// Mapped and not minimised.
     fn on_screen(&self, window: Window) -> bool {
         let viewable = self
@@ -132,11 +152,12 @@ impl X {
                 .unwrap_or_default()
         };
         let mut out = Vec::new();
+        let counts = |w: Window| self.pid_of(w) != 0 || self.pidless_reaper(w);
         for top in children(self.root) {
-            if self.pid_of(top) != 0 {
+            if counts(top) {
                 out.push(top);
             } else {
-                out.extend(children(top).into_iter().filter(|&w| self.pid_of(w) != 0));
+                out.extend(children(top).into_iter().filter(|&w| counts(w)));
             }
         }
         out
@@ -145,10 +166,16 @@ impl X {
     /// The main window of the REAPER with this pid (0 = any REAPER): its
     /// largest top-level window. `minimised` also counts windows that are not
     /// on screen, which is what bringing REAPER back needs.
+    ///
+    /// A sandboxed REAPER reports its pid inside the sandbox, which no window
+    /// carries: its windows have no pid at all and are told apart by WM_CLASS
+    /// alone. They stand in only for such a pid (or for "any REAPER"), so a
+    /// native REAPER next to a Flatpak one is never taken for the other.
     fn reaper_window(&self, pid: u32, minimised: bool) -> Option<Window> {
+        let sandboxed = pid == 0 || sandboxed_pid(pid);
         let mut best: Option<(i64, Window)> = None;
         for window in self.client_windows() {
-            if !is_reaper(self.pid_of(window), pid) {
+            if !self.is_reaper_window(window, pid, sandboxed) {
                 continue;
             }
             let shown = self.on_screen(window);
@@ -201,6 +228,12 @@ fn is_reaper(pid: u32, want: u32) -> bool {
     process_name(pid).is_some_and(|n| n == "reaper")
 }
 
+/// A pid a REAPER reported that is no REAPER on this side: one running in a
+/// sandbox with a pid namespace of its own (a Flatpak REAPER says 2).
+fn sandboxed_pid(pid: u32) -> bool {
+    process_name(pid).as_deref() != Some("reaper")
+}
+
 /// Whether any REAPER is running. Read from the process table, so it also
 /// answers without an X server.
 pub fn reaper_running() -> bool {
@@ -219,7 +252,7 @@ pub fn reaper_running() -> bool {
 /// told.
 pub fn any_reaper_is_foreground() -> bool {
     let Some(x) = X::connect() else { return false };
-    is_reaper(x.pid_of(x.active_window()), 0)
+    x.is_reaper_window(x.active_window(), 0, true)
 }
 
 /// Bring a REAPER instance to the front (pid 0 = any REAPER). A minimised
@@ -319,6 +352,9 @@ fn follow_loop(mut x: X, overlay: WebviewWindow, generation: u32) {
     let mut shown = false;
     // The REAPER window found last, checked again before it is trusted.
     let mut cached: Window = 0;
+    // Whether the followed REAPER is a sandboxed one, worked out once per pid.
+    let mut checked_want = u32::MAX;
+    let mut sandboxed = false;
     // The position asked for last, and where the window then turned out to
     // be: a window manager may place it elsewhere (keeping it on screen), and
     // only a position that differs from what was *seen* is the user's drag.
@@ -336,9 +372,13 @@ fn follow_loop(mut x: X, overlay: WebviewWindow, generation: u32) {
 
         // Active-window check first: while the user is elsewhere the HUD is
         // hidden anyway and there is nothing to place.
+        if want != checked_want {
+            checked_want = want;
+            sandboxed = want == 0 || sandboxed_pid(want);
+        }
         let active = x.active_window();
-        let reaper = if is_reaper(x.pid_of(active), want) {
-            if cached == 0 || !is_reaper(x.pid_of(cached), want) || !x.on_screen(cached) {
+        let reaper = if x.is_reaper_window(active, want, sandboxed) {
+            if cached == 0 || !x.is_reaper_window(cached, want, sandboxed) || !x.on_screen(cached) {
                 cached = x.reaper_window(want, false).unwrap_or(0);
             }
             (cached != 0).then_some(cached)
