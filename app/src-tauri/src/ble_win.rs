@@ -24,7 +24,8 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristicProperties, GattCommunicationStatus, GattDeviceService,
     GattLocalCharacteristic, GattLocalCharacteristicParameters, GattProtectionLevel,
     GattProtocolError, GattReadRequest, GattReadRequestedEventArgs, GattServiceProvider,
-    GattServiceProviderAdvertisementStatus, GattServiceProviderAdvertisingParameters,
+    GattServiceProviderAdvertisementStatus, GattServiceProviderAdvertisingParameters, GattSession,
+    GattSessionStatus, GattSessionStatusChangedEventArgs,
 };
 use windows::Devices::Bluetooth::{
     BluetoothAdapter, BluetoothAddressType, BluetoothCacheMode, BluetoothError, BluetoothLEDevice,
@@ -51,6 +52,14 @@ const TICK: Duration = Duration::from_secs(2);
 const PROBE_INTERVAL: Duration = Duration::from_secs(30);
 /// Bound for the setup calls (adapter lookup, access, publishing the service).
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
+/// A guest that read the payload and is still connected this much later is
+/// not a ReaMesh scanner (those leave right after the read). Windows offers
+/// no way to drop it, but it drops a link once none of its services are in
+/// use, so the service is published anew, which also brings the
+/// advertisement back on adapters that pause it while a guest is connected.
+const LINGER: Duration = Duration::from_secs(20);
+/// Guests followed at once; past that the oldest is let go.
+const MAX_SESSIONS: usize = 8;
 
 /// An adapter with the LE central and peripheral roles is present.
 static SUPPORTED: AtomicBool = AtomicBool::new(false);
@@ -64,6 +73,10 @@ enum Msg {
     Advertise(Option<Vec<u8>>),
     Seen(u64, BluetoothAddressType),
     Read(u64, Option<String>),
+    /// A guest read the payload over this session.
+    Served(GattSession),
+    /// A guest's session ended.
+    Closed,
 }
 
 pub fn init() {
@@ -78,6 +91,8 @@ pub fn init() {
             watcher: None,
             payload: Arc::new(Mutex::new(None)),
             provider: None,
+            readers: HashMap::new(),
+            rearm: false,
             last_read: HashMap::new(),
             connecting: HashSet::new(),
             probed: None,
@@ -132,6 +147,12 @@ struct Worker {
     // are served without publishing the service again.
     payload: Arc<Mutex<Option<Vec<u8>>>>,
     provider: Option<GattServiceProvider>,
+    /// Guests connected to the service, by device id, since their first read.
+    readers: HashMap<String, Reader>,
+    /// A guest left: advertise again. Some adapters stop advertising once a
+    /// guest connects and Windows doesn't start again on its own, while the
+    /// provider's status keeps reading `Started`.
+    rearm: bool,
     probed: Option<Instant>,
     access_checked: Option<Instant>,
 }
@@ -148,7 +169,44 @@ impl Worker {
                     super::on_found(&v);
                 }
             }
+            Msg::Served(session) => self.served(session),
+            Msg::Closed => {
+                self.readers.retain(|_, r| r.open());
+                self.rearm = true;
+            }
         }
+    }
+
+    /// Follow the session a guest read the payload over, to advertise again
+    /// once it ends (or to end it, see LINGER).
+    fn served(&mut self, session: GattSession) {
+        if self.provider.is_none() {
+            return;
+        }
+        let Some(id) = session.DeviceId().and_then(|d| d.Id()).ok().map(|id| id.to_string()) else { return };
+        if self.readers.contains_key(&id) {
+            return;
+        }
+        if self.readers.len() >= MAX_SESSIONS {
+            if let Some(oldest) = self.readers.iter().min_by_key(|(_, r)| r.since).map(|(k, _)| k.clone()) {
+                self.readers.remove(&oldest);
+            }
+        }
+        let tx = self.tx.clone();
+        let handler = TypedEventHandler::<GattSession, GattSessionStatusChangedEventArgs>::new(move |_, args| {
+            if args.as_ref().and_then(|a| a.Status().ok()) == Some(GattSessionStatus::Closed) {
+                let _ = tx.send(Msg::Closed);
+            }
+            Ok(())
+        });
+        let Ok(token) = session.SessionStatusChanged(&handler) else { return };
+        let reader = Reader { session, since: Instant::now(), token };
+        // Closed before the handler was in place: nothing will tell.
+        if !reader.open() {
+            self.rearm = true;
+            return;
+        }
+        self.readers.insert(id, reader);
     }
 
     fn advertising(&self) -> bool {
@@ -195,7 +253,11 @@ impl Worker {
                 s != GattServiceProviderAdvertisementStatus::Stopped
                     && s != GattServiceProviderAdvertisementStatus::Aborted
             });
-            if !running {
+            let lingering = self.readers.values().any(|r| r.since.elapsed() >= LINGER);
+            if !running || lingering {
+                self.stop_provider();
+                self.provider = self.start_provider();
+            } else if std::mem::take(&mut self.rearm) && !self.readvertise() {
                 self.stop_provider();
                 self.provider = self.start_provider();
             }
@@ -244,9 +306,12 @@ impl Worker {
         if made.Error().ok()? != BluetoothError::Success {
             return None;
         }
-        let payload = self.payload.clone();
+        let (payload, tx) = (self.payload.clone(), self.tx.clone());
         let handler = TypedEventHandler::<GattLocalCharacteristic, GattReadRequestedEventArgs>::new(move |_, args| {
             let Some(args) = args.as_ref() else { return Ok(()) };
+            if let Ok(session) = args.Session() {
+                let _ = tx.send(Msg::Served(session));
+            }
             let deferral = args.GetDeferral()?;
             let payload = payload.clone();
             args.GetRequestAsync()?.when(move |req| {
@@ -258,15 +323,23 @@ impl Worker {
             })
         });
         made.Characteristic().ok()?.ReadRequested(&handler).ok()?;
-        // Only the service UUID: Windows adds no local name to it.
-        let adv = GattServiceProviderAdvertisingParameters::new().ok()?;
-        adv.SetIsConnectable(true).ok()?;
-        adv.SetIsDiscoverable(true).ok()?;
-        provider.StartAdvertisingWithParameters(&adv).ok()?;
+        provider.StartAdvertisingWithParameters(&advertising()?).ok()?;
         Some(provider)
     }
 
+    /// Advertise again with the service as it is; `false` when Windows
+    /// refused, and the service is then made anew.
+    fn readvertise(&mut self) -> bool {
+        let Some(p) = &self.provider else { return false };
+        let _ = p.StopAdvertising();
+        advertising().is_some_and(|adv| p.StartAdvertisingWithParameters(&adv).is_ok())
+    }
+
     fn stop_provider(&mut self) {
+        // Let go of the guests first: a link whose services are all gone is
+        // dropped by Windows.
+        self.readers.clear();
+        self.rearm = false;
         if let Some(p) = self.provider.take() {
             let _ = p.StopAdvertising();
         }
@@ -297,6 +370,41 @@ impl Worker {
             self.connecting.remove(&addr);
         }
     }
+}
+
+/// A guest's session to the service.
+struct Reader {
+    session: GattSession,
+    since: Instant,
+    token: i64,
+}
+
+impl Reader {
+    fn open(&self) -> bool {
+        self.session.SessionStatus().is_ok_and(|s| s == GattSessionStatus::Active)
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = self.session.RemoveSessionStatusChanged(self.token);
+        let _ = self.session.Close();
+    }
+}
+
+/// Connectable, with the service UUID and nothing else that names this
+/// machine (Windows adds no local name). The UUID also goes out as the key of
+/// a one-byte service data section: Windows doesn't promise to put the UUID
+/// list itself in the advertisement, and a scanner matching on what it sees
+/// on the air (BlueZ) then still finds the host.
+fn advertising() -> Option<GattServiceProviderAdvertisingParameters> {
+    let adv = GattServiceProviderAdvertisingParameters::new().ok()?;
+    adv.SetIsConnectable(true).ok()?;
+    adv.SetIsDiscoverable(true).ok()?;
+    let w = DataWriter::new().ok()?;
+    w.WriteByte(1).ok()?;
+    adv.SetServiceData(&w.DetachBuffer().ok()?).ok()?;
+    Some(adv)
 }
 
 /// Answer a read of the payload characteristic (long reads come with an

@@ -367,11 +367,13 @@ impl Worker {
         let Some(conn) = self.conn.clone() else { return };
         self.scan_asserted = Some(Instant::now());
         let done = within(Instant::now() + SETUP_TIMEOUT, async {
-            // Only LE, and only devices advertising the service. Filters of
-            // other programs are merged into the scan, so every device is
-            // still checked against the UUID (`hosts`).
-            let filter: HashMap<&str, Value> =
-                HashMap::from([("UUIDs", Value::from(vec![SERVICE])), ("Transport", Value::from("le"))]);
+            // Only LE. No UUIDs here: with them the kernel passes on only
+            // advertisements naming the service in a UUID list, and Windows
+            // may carry it only as the key of a service data section, which
+            // that filter drops. Every device is checked against the service
+            // instead (`hosts`), which a merged filter of another program
+            // needs anyway.
+            let filter: HashMap<&str, Value> = HashMap::from([("Transport", Value::from("le"))]);
             call(&conn, adapter, ADAPTER, "SetDiscoveryFilter", &filter).await?;
             match call(&conn, adapter, ADAPTER, "StartDiscovery", &()).await {
                 // Ours is still running.
@@ -740,12 +742,21 @@ fn hosts(objects: &Objects, adapter: &str) -> Vec<String> {
             let ours = text(dev, "Adapter") == Some(adapter)
                 && dev.contains_key("RSSI")
                 && !flag(dev, "Blocked")
-                && list(dev, "UUIDs").iter().any(|u| u.eq_ignore_ascii_case(SERVICE));
+                && advertises_service(dev);
             ours.then(|| path.to_string())
         })
         .collect();
     out.sort();
     out
+}
+
+/// The device names the service in its UUIDs or as a service data key.
+fn advertises_service(dev: &Props) -> bool {
+    let data = match dev.get("ServiceData").map(|v| &**v) {
+        Some(Value::Dict(d)) => d.iter().any(|(k, _)| matches!(k, Value::Str(u) if u.eq_ignore_ascii_case(SERVICE))),
+        _ => false,
+    };
+    data || list(dev, "UUIDs").iter().any(|u| u.eq_ignore_ascii_case(SERVICE))
 }
 
 /// The payload characteristic of the ReaMesh service among `dev`'s resolved
@@ -911,6 +922,10 @@ mod tests {
             vec![(DEVICE, props(p))]
         };
         let rssi = || ("RSSI", Value::from(-60i16));
+        let service_data = |uuid: &'static str| {
+            let data = HashMap::from([(uuid, Value::from(vec![1u8]))]);
+            ("ServiceData", Value::from(data))
+        };
         let upper = "FC403C43-CEB1-43BD-9890-FD4198392FDD";
         let o = objects(vec![
             ("/org/bluez/hci0/dev_01", dev("/org/bluez/hci0", SERVICE, vec![rssi()])),
@@ -920,8 +935,14 @@ mod tests {
             ("/org/bluez/hci0/dev_04", dev("/org/bluez/hci0", SERVICE, vec![rssi(), ("Blocked", true.into())])),
             ("/org/bluez/hci0/dev_05", dev("/org/bluez/hci0", PAYLOAD, vec![rssi()])),
             ("/org/bluez/hci1/dev_06", dev("/org/bluez/hci1", SERVICE, vec![rssi()])),
+            // The service only as a service data key, as Windows may send it.
+            ("/org/bluez/hci0/dev_07", dev("/org/bluez/hci0", PAYLOAD, vec![rssi(), service_data(upper)])),
+            ("/org/bluez/hci0/dev_08", dev("/org/bluez/hci0", PAYLOAD, vec![rssi(), service_data(PAYLOAD)])),
         ]);
-        assert_eq!(hosts(&o, "/org/bluez/hci0"), ["/org/bluez/hci0/dev_01", "/org/bluez/hci0/dev_02"]);
+        assert_eq!(
+            hosts(&o, "/org/bluez/hci0"),
+            ["/org/bluez/hci0/dev_01", "/org/bluez/hci0/dev_02", "/org/bluez/hci0/dev_07"]
+        );
     }
 
     #[test]
@@ -1398,7 +1419,7 @@ mod tests {
         {
             let m = mock.lock().unwrap();
             assert!(m.discovering);
-            assert_eq!(m.filter_uuids, [SERVICE]);
+            assert!(m.filter_uuids.is_empty());
             assert_eq!(m.filter_transport, "le");
         }
         let dev = |name: &str| format!("{HCI}/dev_{name}");
