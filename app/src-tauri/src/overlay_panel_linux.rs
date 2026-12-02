@@ -234,6 +234,9 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 /// The REAPER process this HUD's roster comes from (0 = any REAPER).
 static REAPER_PID: AtomicU32 = AtomicU32::new(0);
+/// The HUD holds the keyboard (a text field is open), so REAPER not being
+/// the active window doesn't hide it.
+static INTERACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Offset of the overlay's top-right corner from REAPER's, in physical pixels.
 fn offset() -> &'static Mutex<(i32, i32)> {
@@ -275,6 +278,7 @@ fn save_offset(off: (i32, i32)) {
 /// Start following REAPER with the HUD window. Without an X server the window
 /// is left where the desktop put it, visible.
 pub fn attach(overlay: WebviewWindow, reaper_pid: u32) {
+    INTERACTIVE.store(false, Ordering::SeqCst);
     REAPER_PID.store(reaper_pid, Ordering::SeqCst);
     let Some(x) = X::connect() else { return };
     let scale = overlay.scale_factor().unwrap_or(1.0);
@@ -290,8 +294,22 @@ pub fn attach(overlay: WebviewWindow, reaper_pid: u32) {
     std::thread::spawn(move || follow_loop(x, overlay, generation));
 }
 
+/// Let the HUD take the keyboard while it shows a text field, and give it back
+/// to REAPER when the field closes. The window is built unfocusable so roster
+/// clicks leave REAPER active; this lifts that for the field's lifetime.
+pub fn set_interactive(overlay: &WebviewWindow, on: bool) {
+    INTERACTIVE.store(on, Ordering::SeqCst);
+    let _ = overlay.set_focusable(on);
+    if on {
+        let _ = overlay.set_focus();
+    } else {
+        activate_reaper(REAPER_PID.load(Ordering::SeqCst));
+    }
+}
+
 /// Stop following. The window itself is closed by the caller.
 pub fn detach() {
+    INTERACTIVE.store(false, Ordering::SeqCst);
     RUNNING.store(false, Ordering::SeqCst);
     GENERATION.fetch_add(1, Ordering::SeqCst);
     REAPER_PID.store(0, Ordering::SeqCst);
@@ -311,6 +329,10 @@ fn follow_loop(mut x: X, overlay: WebviewWindow, generation: u32) {
     while RUNNING.load(Ordering::SeqCst) && GENERATION.load(Ordering::SeqCst) == generation {
         std::thread::sleep(TICK);
         let want = REAPER_PID.load(Ordering::Relaxed);
+        // Typing into the HUD: it has the focus, and stays where it is.
+        if shown && INTERACTIVE.load(Ordering::Relaxed) {
+            continue;
+        }
 
         // Active-window check first: while the user is elsewhere the HUD is
         // hidden anyway and there is nothing to place.

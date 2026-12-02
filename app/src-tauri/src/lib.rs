@@ -1793,12 +1793,8 @@ fn overlay_interactive(app: AppHandle, on: bool) {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        // A plain window here: focusing it is enough, and closing the field
-        // leaves the focus to the window manager.
-        if on {
-            if let Some(w) = app.get_webview_window("overlay") {
-                let _ = w.set_focus();
-            }
+        if let Some(w) = app.get_webview_window("overlay") {
+            overlay_panel_linux::set_interactive(&w, on);
         }
     }
 }
