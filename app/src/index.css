@@ -85,6 +85,27 @@
     user-select: text;
     cursor: text;
   }
+  /* Linux main window: transparent and rounded like a GNOME window. clip-path,
+     not overflow, so fixed layers (dialog backdrops, toasts) get the same
+     corners; the ::after ring is the window's 1px edge. The background moves
+     from body to #root because a body background would propagate to the
+     canvas, which no clip-path reaches. */
+  html.rounded-window body {
+    background: transparent;
+    clip-path: inset(0 round 12px);
+  }
+  html.rounded-window #root {
+    @apply bg-background;
+  }
+  html.rounded-window body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.09);
+    pointer-events: none;
+    z-index: 2147483647;
+  }
   /* Let only the HUD card paint inside the transparent overlay window. */
   html.overlay-window,
   html.overlay-window body,

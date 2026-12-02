@@ -13,7 +13,8 @@
         "resizable": true,
         "maximizable": false,
         "decorations": false,
-        "backgroundColor": "#101013",
+        "transparent": true,
+        "backgroundColor": "#00000000",
         "visible": false
       }
     ]

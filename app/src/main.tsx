@@ -5,6 +5,7 @@ import "./index.css";
 import { initLanguage } from "./lib/i18n";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HintProvider } from "./components/Hint";
+import { isLinux } from "./lib/platform";
 
 // Three entry points share this bundle. The floating presence HUD is opened as
 // a separate Tauri window pointed at `index.html?overlay=1&port=<n>`, the macOS
@@ -159,6 +160,9 @@ if (params.get("overlay") === "1") {
     );
   });
 } else {
+  // Linux window managers don't round an undecorated window (Windows 11's DWM
+  // does), so the transparent main window draws its own rounded frame.
+  if (isLinux) document.documentElement.classList.add("rounded-window");
   import("./App").then(({ default: App }) => {
     root.render(
       <React.StrictMode>
