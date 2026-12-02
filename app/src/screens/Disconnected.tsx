@@ -89,8 +89,8 @@ export function Disconnected({
 // Spin while searching for REAPER. On connection the ring runs on to the R's
 // foot (FOOT_ANGLE) and its arc draws itself into that point while the ring
 // shrinks towards it and fades; the R inks in from that same foot, so the
-// spinner pours into the mark. A small swell when the ink is full closes it.
-// App holds this screen (`foundBeat`) until all of it has played.
+// spinner pours into the mark. App holds this screen (`foundBeat`) until the
+// ink is full (INK_DELAY + INK_DURATION) plus a short rest.
 const MARK_H = 26;
 // Where the foot of the R's left stroke sits in the 44px box with the mark
 // centred at MARK_H: (18.5, 34), i.e. on the ring at 196° from 12 o'clock.
@@ -136,10 +136,7 @@ function ScanSpinner({ found }: { found: boolean }) {
         {found && (
           <motion.div
             key="mark"
-            initial={{ scale: 1 }}
-            animate={{ scale: [1, 1.04, 1] }}
             exit={{ opacity: 0, transition: { duration: 0.2 } }}
-            transition={{ delay: INK_DELAY + INK_DURATION - 0.05, duration: 0.4, ease: "easeInOut" }}
           >
             <RMarkFill height={MARK_H} delay={INK_DELAY} duration={INK_DURATION} />
           </motion.div>

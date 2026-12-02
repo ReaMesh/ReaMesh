@@ -521,7 +521,7 @@ export default function App() {
       setFoundBeat(false);
       return;
     }
-    const id = setTimeout(() => setFoundBeat(false), 1750);
+    const id = setTimeout(() => setFoundBeat(false), 1400);
     return () => clearTimeout(id);
   }, [foundBeat, hasState]);
 
