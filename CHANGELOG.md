@@ -3,6 +3,104 @@
 Downloads and install notes are on the
 [Releases](https://github.com/ReaMesh/ReaMesh/releases) page.
 
+## 1.4.0
+
+<sub>December 2, 2026</sub>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.4.0-banner-dark.png">
+  <img alt="ReaMesh 1.4: three ReaMesh windows in the same session, Nightfall. Ben on macOS and Lena on Windows, who hosts, see everyone in the session, while Sam on Linux is downloading the project from Lena and Ben" src="proprietary/changelog/1.4.0-banner-light.png">
+</picture>
+
+ReaMesh 1.4 works with 1.3. Sessions can mix both versions, so there is no need for
+everyone to update at the same time.
+
+### ReaMesh on Linux
+
+ReaMesh now runs on 64-bit Linux, next to macOS and Windows, and all three share
+sessions with each other. It comes as an AppImage, which updates itself, and as a
+.deb, whose updates ask for the administrator password. Linux gets the same
+releases as the other two, on the Stable and the Beta channel.
+
+Everything works as on the other systems:
+
+- The extension draws the others' cursors and edit marks over REAPER's arrange
+  view.
+- The floating people list follows REAPER's window, and a ping note can be typed
+  into it.
+- Invite links open the app straight into the join.
+- The Bluetooth search for nearby sessions works through BlueZ.
+- REAPER installed from Flathub is found, started and followed like any other.
+
+The app has its own icon, rounded window corners and the Inter font, and the
+packages carry AppStream metadata, so software centers show a proper entry. You need
+glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and newer) and REAPER for
+Linux 7.12 or later.
+
+### See edits before they land
+
+When someone drags an item edge, a fade or its curve, a crossfade or the volume
+line, you see the result on their items while they hold the mouse button. Razor
+edits show while they are drawn and moved. When someone records, a box grows on each
+track they record on, until the take arrives.
+
+### Pings with a note
+
+The ping button in the floating people list has a second option: type a few words,
+press Enter, and they show with the ping for everyone.
+
+### REAPER actions
+
+ReaMesh adds actions to REAPER's Actions list, so you can put them on a key or a
+toolbar: ping the edit cursor, follow the host, follow whoever pinged last, follow
+the next person, stop following, jump to the latest ping, add a marker there, show or
+hide the floating people list and the others' cursors, and open the ReaMesh app. On a
+toolbar, the follow and show/hide buttons light up while they are on.
+
+### Other changes
+
+- On macOS, the invite code can be shared through the share menu, AirDrop included.
+  Cmd+C (Ctrl+C on Windows and Linux) copies it while you host.
+- Sessions of hosts you joined before come first in the Lobby.
+- When the last session couldn't be rejoined, the Lobby says whether it is open
+  again, whether the host can't be reached right now, or whether it is gone.
+- The join dialog says when the download would run through a relay and count toward
+  its traffic.
+- If you joined without plugins, the Session screen lets you join again with them.
+- Leaving while files are still arriving asks first.
+- The download screen dims the people who aren't sending you anything right now.
+- People who share a name are numbered in the people lists.
+- An edit that snaps back shows one notice at a time, and the first one explains the
+  editing lock.
+- When a session ends and your copy is only temporary, the floating people list
+  offers Save as.
+- Settings → Joined projects opens a copy in REAPER and shows when a saved copy was
+  saved.
+- Enter answers a dialog with its main button.
+- On macOS, the Dock icon no longer bounces and gets no badge when someone joins.
+- On Windows, the new ReaMesh Setup replaces the old installer. It installs, updates
+  and removes ReaMesh, and can take the extension out of REAPER on the way. A
+  right-click on the title bar opens the window menu.
+- On macOS, ReaMesh can be installed with Homebrew:
+  `brew install --cask reamesh/tap/reamesh`.
+
+### Fixes
+
+- When a host quits or crashes, guests notice within seconds, and a stopped session
+  leaves every Lobby at once instead of lingering.
+- Guests keep trying to reach a host that dropped out, and waking from sleep or
+  changing networks no longer counts as the host being gone.
+- A REAPER that is just starting is found within seconds.
+- Media whose file name differs only in upper and lower case from the file on disk
+  is found.
+- On Windows, finding nearby sessions over Bluetooth keeps working after a guest
+  connects. A nearby host and a scanner no longer keep reading each other when the
+  host's address changes.
+- The others' cursors show the right shape on fade handles.
+- Dependencies were updated past known security advisories.
+
+**Full changelog**: [v1.3.0...v1.4.0](https://github.com/ReaMesh/ReaMesh/compare/v1.3.0...v1.4.0)
+
 ## 1.3.0
 
 <sub>November 17, 2026</sub>
