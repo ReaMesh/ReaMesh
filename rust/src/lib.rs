@@ -1309,6 +1309,12 @@ static IDENTITY_LOCK: Mutex<Option<fs::File>> = Mutex::new(None);
 /// identities before the last one falls back to the base path unlocked.
 const IDENTITY_SLOTS: usize = 8;
 
+/// REAPER's resource folder, as the registered identity path tells it (None
+/// before registration and in the in-process tests).
+pub(crate) fn identity_dir() -> Option<PathBuf> {
+    IDENTITY_PATH.lock().unwrap().as_ref()?.parent().map(Path::to_path_buf)
+}
+
 pub fn set_identity_path(path: &str) {
     if path.is_empty() {
         return;

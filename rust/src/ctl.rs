@@ -26,7 +26,8 @@
 //!
 //! Every connection must present this run's secret: once a port is bound the
 //! server writes a fresh random token to `<temp dir>/reamesh-ctl-<port>.token`
-//! (owner-only permissions; the temp dir is per-user on macOS and Windows),
+//! (owner-only permissions; the temp dir is per-user on macOS and Windows;
+//! a REAPER in a Flatpak sandbox also writes it into its resource folder),
 //! and a client offers it as the WebSocket subprotocol `reamesh.<token>`,
 //! which the server echoes back. The ReaMesh app reads the file through its
 //! backend (`ctl_token`). Nothing is accepted from a connection without the
@@ -117,8 +118,24 @@ fn new_token() -> Option<String> {
 /// renamed over the final name, so a reader never sees a partial token and a
 /// previous run's file is replaced atomically.
 fn write_token_file(port: u16, token: &str) -> std::io::Result<()> {
+    write_token_at(&token_path(port), token)?;
+    // A sandboxed REAPER (Flatpak) has a private temp dir the app can't be
+    // relied on to find, so the token also goes into its REAPER folder, which
+    // the app knows. Best-effort: the temp dir copy is the one that counts.
+    if std::path::Path::new("/.flatpak-info").exists()
+        && let Some(dir) = crate::identity_dir()
+    {
+        let path = dir.join(format!("reamesh-ctl-{port}.token"));
+        if let Err(e) = write_token_at(&path, token) {
+            eprintln!("[reamesh] ctl: could not write the control token beside REAPER: {e}");
+        }
+    }
+    Ok(())
+}
+
+fn write_token_at(path: &std::path::Path, token: &str) -> std::io::Result<()> {
     use std::io::Write;
-    let path = token_path(port);
+    let path = path.to_path_buf();
     let tmp = path.with_extension(format!("token.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let mut opts = std::fs::OpenOptions::new();

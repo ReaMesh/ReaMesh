@@ -49,8 +49,33 @@ fn default_resource_dir() -> Option<PathBuf> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/REAPER"))
+        let native = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/REAPER"))?;
+        let flatpak = flatpak_resource_dir();
+        // The folder REAPER actually uses wins: one with REAPER's own files
+        // first, then one that merely exists, the native one before the
+        // Flatpak's each time. Both in use at once is the case for the
+        // custom folder setting.
+        let used = |d: &Path| d.join("reaper.ini").is_file() || d.join("REAPER.ini").is_file();
+        let candidates = [Some(native.clone()), flatpak];
+        candidates
+            .iter()
+            .flatten()
+            .find(|d| used(d))
+            .or_else(|| candidates.iter().flatten().find(|d| d.is_dir()))
+            .cloned()
+            .or(Some(native))
     }
+}
+
+/// The Flathub REAPER's app id. Its sandbox remaps XDG_CONFIG_HOME, so its
+/// resource folder lives under ~/.var/app, and its /tmp is a private one.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const FLATPAK_REAPER_ID: &str = "fm.reaper.Reaper";
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn flatpak_resource_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".var/app").join(FLATPAK_REAPER_ID).join("config/REAPER"))
 }
 
 #[derive(serde::Serialize)]
@@ -813,6 +838,52 @@ fn process_started_from(stat: &str, boot: &str, ticks_per_sec: u64) -> Option<Sy
     Some(UNIX_EPOCH + Duration::from_secs(btime) + since_boot)
 }
 
+/// The pid of the REAPER whose extension reported `pid`, as this app sees it.
+/// A sandboxed REAPER (Flatpak) runs in its own pid namespace and reports its
+/// pid there (often 2, which on the host is a kernel thread): find the host
+/// process whose innermost namespace pid is that one and which is a REAPER.
+/// None when that is ambiguous (several sandboxed REAPERs with the same inner
+/// pid) or nothing matches.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn host_pid(pid: u32) -> Option<u32> {
+    let is_reaper = |p: u32| {
+        fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "reaper")
+    };
+    if pid != 0 && is_reaper(pid) {
+        return Some(pid);
+    }
+    let mut found = None;
+    for entry in fs::read_dir("/proc").ok()?.flatten() {
+        let Some(p) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Ok(status) = fs::read_to_string(format!("/proc/{p}/status")) else {
+            continue;
+        };
+        if inner_pid(&status) == Some(pid) && p != pid && is_reaper(p) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(p);
+        }
+    }
+    found
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn host_pid(pid: u32) -> Option<u32> {
+    Some(pid)
+}
+
+/// The innermost namespace pid from a `/proc/<pid>/status` (the last number
+/// of its `NSpid:` line), when the process lives in a nested pid namespace.
+#[cfg(any(test, not(any(target_os = "macos", target_os = "windows"))))]
+fn inner_pid(status: &str) -> Option<u32> {
+    let line = status.lines().find_map(|l| l.strip_prefix("NSpid:"))?;
+    let pids: Vec<u32> = line.split_ascii_whitespace().filter_map(|n| n.parse().ok()).collect();
+    (pids.len() >= 2).then(|| *pids.last().unwrap())
+}
+
 /// The REAPER running as `pid` loaded its extension before the installed file
 /// was last replaced, so it still runs the previous copy and needs a restart.
 /// REAPER loads plugins only at startup, so "installed after REAPER started"
@@ -825,7 +896,8 @@ fn extension_stale(app: AppHandle, pid: u32) -> bool {
     let installed = fs::metadata(dir.join("UserPlugins").join(PLUGIN_NAME))
         .and_then(|m| m.modified())
         .ok();
-    match (installed, process_started(pid)) {
+    let started = host_pid(pid).and_then(process_started);
+    match (installed, started) {
         (Some(installed), Some(started)) => installed > started,
         _ => false,
     }
@@ -881,6 +953,23 @@ fn reaper_executable(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+/// The Flathub REAPER is installed, per user or system-wide.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn flatpak_reaper_installed() -> bool {
+    let mut cmd = std::process::Command::new("flatpak");
+    cmd.args(["info", FLATPAK_REAPER_ID])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    for (key, value) in outside_env() {
+        match value {
+            Some(v) => cmd.env(key, v),
+            None => cmd.env_remove(key),
+        };
+    }
+    cmd.status().is_ok_and(|s| s.success())
+}
+
 /// The environment a program started from here should see. An AppImage runs
 /// with variables that point the loader and GTK at the libraries it carries;
 /// handed on, they would make REAPER load those instead of the system's. Every
@@ -927,8 +1016,19 @@ fn launch_reaper(app: AppHandle) -> Result<(), String> {
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let exe = reaper_executable(&app).ok_or("could not find the reaper program")?;
-        let mut cmd = std::process::Command::new(exe);
+        // The Flathub REAPER when its folder is the one in use, or when there
+        // is no other REAPER to start.
+        let flatpak_dir = flatpak_resource_dir();
+        let uses_flatpak = flatpak_dir.is_some()
+            && resource_dir(&load_custom_path(&app)).ok() == flatpak_dir;
+        let exe = reaper_executable(&app);
+        let mut cmd = if (uses_flatpak || exe.is_none()) && flatpak_reaper_installed() {
+            let mut c = std::process::Command::new("flatpak");
+            c.args(["run", FLATPAK_REAPER_ID]);
+            c
+        } else {
+            std::process::Command::new(exe.ok_or("could not find the reaper program")?)
+        };
         for (key, value) in outside_env() {
             match value {
                 Some(v) => cmd.env(key, v),
@@ -1423,18 +1523,95 @@ fn port_trouble() -> bool {
 
 /// The run token of the extension's control server on `port`, which every
 /// connection must present (as the WebSocket subprotocol `reamesh.<token>`).
-/// The server writes it to the per-user temp dir with owner-only permissions
-/// when it binds (`token_path` in rust/src/ctl.rs); None when there is no
-/// server on that port, or a malformed file.
+/// The server writes it to its temp dir with owner-only permissions when it
+/// binds (`token_path` in rust/src/ctl.rs), and a sandboxed one also into its
+/// REAPER folder; None when there is no token for that port.
 #[tauri::command]
-fn ctl_token(port: u16) -> Option<String> {
+async fn ctl_token(app: AppHandle, port: u16) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || find_ctl_token(&app, port))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Several token files can name one port: a sandboxed REAPER's lands in its
+/// own /tmp and REAPER folder, and a REAPER that was killed leaves its file in
+/// the host's temp dir for whichever instance binds the port next. With more
+/// than one candidate, the one the server accepts is the token.
+fn find_ctl_token(app: &AppHandle, port: u16) -> Option<String> {
     if !(47415..=47418).contains(&port) {
         return None;
     }
-    let path = std::env::temp_dir().join(format!("reamesh-ctl-{port}.token"));
-    let token = fs::read_to_string(path).ok()?;
-    let token = token.trim();
-    (token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit())).then(|| token.to_string())
+    let candidates = ctl_token_candidates(app, port);
+    if candidates.len() <= 1 {
+        return candidates.into_iter().next();
+    }
+    candidates
+        .iter()
+        .find(|t| ctl_token_accepted(port, t))
+        .or(candidates.first())
+        .cloned()
+}
+
+/// Every distinct well-formed token file for `port`, the host's temp dir first.
+fn ctl_token_candidates(app: &AppHandle, port: u16) -> Vec<String> {
+    let name = format!("reamesh-ctl-{port}.token");
+    let mut paths = vec![std::env::temp_dir().join(&name)];
+    if let Ok(dir) = resource_dir(&load_custom_path(app)) {
+        paths.push(dir.join(&name));
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        paths.extend(default_resource_dir().map(|d| d.join(&name)));
+        paths.extend(flatpak_resource_dir().map(|d| d.join(&name)));
+        // A Flatpak app's private /tmp, as the host sees it.
+        if let Some(run) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let apps = PathBuf::from(run).join(".flatpak");
+            for entry in fs::read_dir(apps).into_iter().flatten().flatten() {
+                paths.push(entry.path().join("tmp").join(&name));
+            }
+        }
+    }
+    let mut tokens: Vec<String> = Vec::new();
+    for path in paths {
+        let Ok(text) = fs::read_to_string(path) else { continue };
+        let token = text.trim();
+        if token.len() == 64
+            && token.bytes().all(|b| b.is_ascii_hexdigit())
+            && !tokens.iter().any(|t| t == token)
+        {
+            tokens.push(token.to_string());
+        }
+    }
+    tokens
+}
+
+/// The control server on `port` completes a WebSocket handshake with `token`.
+fn ctl_token_accepted(port: u16, token: &str) -> bool {
+    use tungstenite::client::IntoClientRequest;
+    let Ok(mut request) = format!("ws://127.0.0.1:{port}").into_client_request() else {
+        return false;
+    };
+    let Ok(protocol) = format!("reamesh.{token}").parse() else {
+        return false;
+    };
+    request.headers_mut().insert("sec-websocket-protocol", protocol);
+    let timeout = Duration::from_millis(800);
+    let Ok(stream) = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        timeout,
+    ) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+    match tungstenite::client(request, stream) {
+        Ok((mut socket, _)) => {
+            let _ = socket.close(None);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 // ---------- network identity reset ----------
@@ -1908,10 +2085,10 @@ fn focus_main_window(app: AppHandle) {
 /// Tell the extension to leave/stop the session over its control server,
 /// presenting the run token like the webview does. Best-effort,
 /// fire-and-forget.
-fn send_leave(port: u16) {
+fn send_leave(app: &AppHandle, port: u16) {
     use tungstenite::Message;
     use tungstenite::client::IntoClientRequest;
-    let Some(token) = ctl_token(port) else {
+    let Some(token) = find_ctl_token(app, port) else {
         return;
     };
     let Ok(mut request) = format!("ws://127.0.0.1:{port}").into_client_request() else {
@@ -2132,7 +2309,7 @@ fn confirm_leave_then_exit(app: AppHandle, hosting: bool, port: u16) {
             QUIT_PENDING.store(false, Ordering::SeqCst);
             return; // Exit was already prevented, so keep the app running.
         }
-        send_leave(port);
+        send_leave(&app, port);
         std::thread::sleep(std::time::Duration::from_millis(500));
         QUIT_CONFIRMED.store(true, Ordering::SeqCst);
         app.exit(0);
@@ -2599,6 +2776,14 @@ mod tests {
         assert!(process_started_from("no parenthesis", boot, 100).is_none());
         assert!(process_started_from(stat, "cpu 1\n", 100).is_none());
         assert!(process_started_from(stat, boot, 0).is_none());
+    }
+
+    #[test]
+    fn inner_pid_reads_the_innermost_namespace() {
+        assert_eq!(inner_pid("Name:\treaper\nNSpid:\t38333\t2\n"), Some(2));
+        assert_eq!(inner_pid("NSpid:\t38333\t17\t2\n"), Some(2));
+        assert_eq!(inner_pid("Name:\treaper\nNSpid:\t38333\n"), None, "not namespaced");
+        assert_eq!(inner_pid("Name:\treaper\n"), None);
     }
 
     #[test]
