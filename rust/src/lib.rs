@@ -310,6 +310,11 @@ const MAX_INFLATED_GOSSIP: usize = 2 * MAX_GOSSIP_MESSAGE;
 /// Client fallback: if the owner has been gone from the session topic this
 /// long (crash, network drop: no farewell seen), treat the session as ended.
 const OWNER_GONE_TIMEOUT: Duration = Duration::from_secs(12);
+/// The same fallback when no connection to the owner is left at all (its
+/// REAPER crashed or quit, so the OS closed the sockets): one redial gets this
+/// long to bring it back before the session counts as lost, instead of the
+/// full OWNER_GONE_TIMEOUT kept for a connection that only looks alive.
+const OWNER_UNREACHABLE_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a joining client waits for the owner to answer the manifest
 /// request before the join fails (covers an owner that died between the
 /// announcement and the join: the lobby entry stays cached for a while).
@@ -6368,10 +6373,29 @@ fn ingest_announce(
     // Any LAN peer can publish here: an announce is a few
     // hundred bytes, so anything far larger isn't parsed
     // at all, and every kept string is bounded.
-    if data.len() <= limits::ANNOUNCE_MAX_BYTES
-        && let Ok(v) = serde_json::from_slice::<JsonValue>(data)
-        && v.get("kind").and_then(|k| k.as_str()) == Some("announce")
-    {
+    let Some(v) = (data.len() <= limits::ANNOUNCE_MAX_BYTES)
+        .then(|| serde_json::from_slice::<JsonValue>(data).ok())
+        .flatten()
+    else {
+        return;
+    };
+    let kind = v.get("kind").and_then(|k| k.as_str());
+    if kind == Some("withdraw") {
+        // A host that stopped: drop its card, but only when the signer is the
+        // owner the table already has for that session.
+        let id = v.get("session_id").and_then(|x| x.as_str()).unwrap_or("");
+        let mut sessions = shared.sessions.lock().unwrap();
+        if let Some(src) = signer
+            && sessions.get(id).is_some_and(|s| s.owner == src.to_string())
+        {
+            sessions.remove(id);
+            if superseded.len() < limits::MAX_SESSIONS {
+                superseded.insert(id.to_string(), Instant::now());
+            }
+        }
+        return;
+    }
+    if kind == Some("announce") {
         let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let clipped = |k: &str, max: usize| limits::clip(&get(k), max);
         // Bind the announcement to its authenticated signer:
@@ -6598,6 +6622,8 @@ async fn run_network(
     // Client: last time the session owner was seen on the session topic (for
     // the owner-vanished fallback below).
     let mut last_owner_seen = Instant::now();
+    // Client: whether the owner was redialed since it was last seen.
+    let mut owner_redialed = false;
 
     loop {
         tokio::select! {
@@ -6836,6 +6862,20 @@ async fn run_network(
                     if let Some(t) = sess_topic.clone() {
                         if hosting.is_some() {
                             let _ = publish_session(&mut swarm, &shared, &t, &[TAG_SESSION_END]);
+                            // Take the card out of every Lobby now instead of
+                            // leaving it there until SESSION_STALE.
+                            if let Some(base) = &announce_base {
+                                let v = json!({
+                                    "kind": "withdraw",
+                                    "session_id": base.get("session_id").cloned().unwrap_or(JsonValue::Null),
+                                    "owner": swarm.local_peer_id().to_string(),
+                                });
+                                let _ = swarm
+                                    .behaviour_mut()
+                                    .lobby
+                                    .inner_mut()
+                                    .publish(lobby.clone(), v.to_string().into_bytes());
+                            }
                         } else {
                             swarm.behaviour_mut().gossipsub.unsubscribe(&t);
                         }
@@ -7069,9 +7109,22 @@ async fn run_network(
                             .unwrap()
                             .iter()
                             .any(|p| p.to_string() == owner);
+                    let owner_pid = owner.parse::<PeerId>().ok();
+                    let owner_connected = owner_pid.is_some_and(|p| swarm.is_connected(&p));
                     if owner_present {
                         last_owner_seen = Instant::now();
-                    } else if last_owner_seen.elapsed() > OWNER_GONE_TIMEOUT {
+                        owner_redialed = false;
+                    } else if !owner_connected
+                        && !owner_redialed
+                        && let Some(pid) = owner_pid
+                    {
+                        // Nothing left to the owner: try its known addresses
+                        // once (gossip never redials by itself).
+                        owner_redialed = true;
+                        let _ = swarm.dial(DialOpts::peer_id(pid).allocate_new_port().build());
+                    } else if last_owner_seen.elapsed() > OWNER_GONE_TIMEOUT
+                        || (!owner_connected && last_owner_seen.elapsed() > OWNER_UNREACHABLE_TIMEOUT)
+                    {
                         let st = shared.status.lock().unwrap().state.clone();
                         if st == "ready" || st == "downloading" {
                             eprintln!("[reamesh] the owner disappeared; ending the session");

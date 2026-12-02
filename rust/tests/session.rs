@@ -1252,6 +1252,31 @@ fn owner_shutdown_ends_session_for_clients() {
 }
 
 #[test]
+fn stopped_host_leaves_the_lobby_at_once() {
+    let project = temp_dir("proj-withdraw");
+    let staging = temp_dir("staging-withdraw");
+    make_project(&project);
+    let owner = host("withdraw-test", project.to_str().unwrap(), "Song.rpp", "").expect("host failed");
+    let browser = join(staging.to_str().unwrap()).expect("join failed");
+    let sid = session_id_of(&owner);
+    let seen = wait_until(Duration::from_secs(20), || {
+        interconnect(&owner, &browser);
+        browser.sessions_json().contains(&sid)
+    });
+    assert!(seen, "browser never saw the session announcement");
+
+    // The stopping host withdraws its card; waiting out the staleness window
+    // (10s) would fail this.
+    drop(owner);
+    let gone = wait_until(Duration::from_secs(4), || !browser.sessions_json().contains(&sid));
+    assert!(gone, "the stopped session stayed in the lobby: {}", browser.sessions_json());
+
+    drop(browser);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+#[test]
 fn moderation_kick_ends_client_and_allows_rejoin() {
     let project = temp_dir("proj-kick");
     let staging = temp_dir("staging-kick");
@@ -1437,11 +1462,12 @@ fn join_against_dead_owner_fails_instead_of_hanging() {
         client.sessions_json().contains(&sid)
     }));
 
-    // The owner dies right before the join: the cached announcement still
-    // names it, so the manifest request goes nowhere. The join must fail
-    // (MANIFEST_TIMEOUT) rather than re-request forever on a dead screen.
-    drop(owner);
+    // The owner dies as the join starts (a stopping host withdraws its lobby
+    // card, so the join is issued first): the manifest request goes nowhere
+    // or the download loses its source. The join must fail or end rather
+    // than re-request forever on a dead screen.
     assert!(client.join_session(&sid, ""));
+    drop(owner);
     let resolved = wait_until(Duration::from_secs(30), || {
         let s: Value = serde_json::from_str(&client.status_json()).unwrap();
         s["state"] == "failed" || s["state"] == "ended"
