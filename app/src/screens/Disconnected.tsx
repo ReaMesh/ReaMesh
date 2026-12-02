@@ -10,6 +10,7 @@ import { FirewallNotice } from "@/components/FirewallNotice";
 import { isMac } from "@/lib/platform";
 import { FG_COLOR } from "@/lib/colors";
 import { t } from "@/lib/i18n";
+import { scanSoon } from "@/lib/connection";
 
 async function launchReaper() {
   try {
@@ -17,6 +18,7 @@ async function launchReaper() {
     // location varies by install, so the backend resolves it (the webview can't).
     if (isMac) await openPath("/Applications/REAPER.app");
     else await invoke("launch_reaper");
+    scanSoon();
   } catch {
     toast.error(t("couldntOpenReaper"));
   }

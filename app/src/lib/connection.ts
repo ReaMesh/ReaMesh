@@ -23,6 +23,10 @@ const RETRY_MS = 2000;
  *  REAPER instances are running. */
 const BACKOFF_AFTER = 3;
 const BACKOFF_MS = 10000;
+/** After "Open REAPER", scan this often for this long, so the extension is
+ *  picked up as soon as it binds its port. */
+const FAST_SCAN_MS = 500;
+const FAST_SCAN_FOR_MS = 15000;
 
 // VITE_CTL_PORT pins this window to one REAPER instance. Without it,
 // scan all control ports and offer an instance switcher.
@@ -68,7 +72,9 @@ function ensureActive() {
 function connect(port: number) {
   if (sockets.has(port) || opening.has(port)) return;
   const fail = failures.get(port);
-  if (fail && fail.count >= BACKOFF_AFTER && Date.now() < fail.nextAt) return;
+  // The backoff only spares unused ports while some REAPER is connected; with
+  // none, the app is waiting for one and every port is worth the fast cadence.
+  if (live.size > 0 && fail && fail.count >= BACKOFF_AFTER && Date.now() < fail.nextAt) return;
   // Fetching the port's token is async; `opening` keeps the next scan from
   // starting a second attempt meanwhile.
   opening.add(port);
@@ -163,10 +169,29 @@ function noteFailure(port: number) {
   failures.set(port, { count, nextAt: Date.now() + BACKOFF_MS });
 }
 
+const scan = () => PORTS.forEach(connect);
+let fastTimer: ReturnType<typeof setInterval> | null = null;
+
+/** Scan every FAST_SCAN_MS for a while, ignoring the backoff: REAPER was just
+ *  launched from the app and will open its control port any moment. */
+export function scanSoon() {
+  failures.clear();
+  if (fastTimer) clearInterval(fastTimer);
+  const until = Date.now() + FAST_SCAN_FOR_MS;
+  fastTimer = setInterval(() => {
+    if (Date.now() >= until) {
+      clearInterval(fastTimer!);
+      fastTimer = null;
+      return;
+    }
+    scan();
+  }, FAST_SCAN_MS);
+  scan();
+}
+
 export function startScanning() {
   if (started) return;
   started = true;
-  const scan = () => PORTS.forEach(connect);
   scan();
   setInterval(scan, RETRY_MS);
   // Lock marks and cursors are drawn by the extension, so push those toggles to
