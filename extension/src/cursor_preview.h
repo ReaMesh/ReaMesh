@@ -219,7 +219,7 @@ inline void layout(Gestures& g, const cursor_overlay::Host& host, const View& v,
 struct Take {
   cursor_overlay::Recording rec;
   double at = 0;     // when `rec.pos` was true
-  double far = 0;    // the furthest position reached
+  double reach = 0;  // the furthest position reached
   double ended = 0;  // when it stopped (0: still recording)
 };
 
@@ -231,11 +231,11 @@ inline void noteRecordings(std::map<std::string, Take>& takes, const std::vector
     live.insert(r.id);
     Take& k = takes[r.id];
     // A new recording (or one that restarted elsewhere) starts its box over.
-    if (k.ended > 0 || std::fabs(k.rec.t0 - r.t0) > 1e-6 || k.rec.tracks != r.tracks) k.far = r.t0;
+    if (k.ended > 0 || std::fabs(k.rec.t0 - r.t0) > 1e-6 || k.rec.tracks != r.tracks) k.reach = r.t0;
     k.rec = r;
     k.at = t;
     k.ended = 0;
-    k.far = std::max(k.far, r.pos);
+    k.reach = std::max(k.reach, r.pos);
   }
   for (auto& [id, k] : takes)
     if (!live.count(id) && k.ended == 0) k.ended = t;
@@ -247,8 +247,8 @@ inline void layoutTakes(std::map<std::string, Take>& takes, const cursor_overlay
                         double t, std::vector<Prim>* out) {
   for (auto it = takes.begin(); it != takes.end();) {
     Take& k = it->second;
-    if (k.ended == 0 && k.rec.playing) k.far = std::max(k.far, k.rec.pos + (t - k.at));
-    const double t1 = std::max(k.far, k.rec.t0);
+    if (k.ended == 0 && k.rec.playing) k.reach = std::max(k.reach, k.rec.pos + (t - k.at));
+    const double t1 = std::max(k.reach, k.rec.t0);
     bool gone = k.ended > 0 && t - k.ended > kTakeLinger;
     if (k.ended > 0 && !gone && host.recordingLanded) {
       bool all = true;
