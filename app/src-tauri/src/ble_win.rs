@@ -58,6 +58,11 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// use, so the service is published anew, which also brings the
 /// advertisement back on adapters that pause it while a guest is connected.
 const LINGER: Duration = Duration::from_secs(20);
+/// The advertisement is started again at most this often after a guest
+/// left. Windows advertises from a new random address each time, which a
+/// scanner takes for a new host and reads again, so restarting after every
+/// read would keep scanner and host reading each other in a loop.
+const REARM_INTERVAL: Duration = Duration::from_secs(60);
 /// Guests followed at once; past that the oldest is let go.
 const MAX_SESSIONS: usize = 8;
 
@@ -93,6 +98,7 @@ pub fn init() {
             provider: None,
             readers: HashMap::new(),
             rearm: false,
+            advertised_at: None,
             last_read: HashMap::new(),
             connecting: HashSet::new(),
             probed: None,
@@ -153,6 +159,8 @@ struct Worker {
     /// guest connects and Windows doesn't start again on its own, while the
     /// provider's status keeps reading `Started`.
     rearm: bool,
+    /// When the advertisement was last started.
+    advertised_at: Option<Instant>,
     probed: Option<Instant>,
     access_checked: Option<Instant>,
 }
@@ -254,12 +262,19 @@ impl Worker {
                     && s != GattServiceProviderAdvertisementStatus::Aborted
             });
             let lingering = self.readers.values().any(|r| r.since.elapsed() >= LINGER);
+            // A pending rearm waits out REARM_INTERVAL; a lingering guest
+            // or a stopped advertisement is dealt with right away.
+            let rearm = self.rearm && self.advertised_at.is_none_or(|t| t.elapsed() >= REARM_INTERVAL);
             if !running || lingering {
                 self.stop_provider();
                 self.provider = self.start_provider();
-            } else if std::mem::take(&mut self.rearm) && !self.readvertise() {
-                self.stop_provider();
-                self.provider = self.start_provider();
+            } else if rearm {
+                self.rearm = false;
+                if !self.readvertise() {
+                    self.stop_provider();
+                    self.provider = self.start_provider();
+                }
+                self.advertised_at = Some(Instant::now());
             }
         } else {
             self.stop_provider();
@@ -290,7 +305,7 @@ impl Worker {
         }
     }
 
-    fn start_provider(&self) -> Option<GattServiceProvider> {
+    fn start_provider(&mut self) -> Option<GattServiceProvider> {
         let res = wait(GattServiceProvider::CreateAsync(SERVICE).ok()?, Instant::now() + SETUP_TIMEOUT)?;
         if res.Error().ok()? != BluetoothError::Success {
             return None;
@@ -324,6 +339,7 @@ impl Worker {
         });
         made.Characteristic().ok()?.ReadRequested(&handler).ok()?;
         provider.StartAdvertisingWithParameters(&advertising()?).ok()?;
+        self.advertised_at = Some(Instant::now());
         Some(provider)
     }
 

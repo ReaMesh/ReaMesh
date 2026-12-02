@@ -167,6 +167,12 @@ struct Worker {
     scan_asserted: Option<Instant>,
     last_read: HashMap<String, Instant>,
     connecting: HashSet<String>,
+    /// Payloads read lately. A host may advertise from a new random address
+    /// each time it restarts its advertisement (Windows does), which reads as
+    /// a new device every time: a payload read again within REREAD_INTERVAL
+    /// pauses reading new devices for that long (`paused`).
+    payloads: HashMap<String, Instant>,
+    paused: Option<Instant>,
     /// The device objects BlueZ had at the last look, and those among them
     /// that appeared while a discovery of ours ran: only those may be
     /// removed again after a read, never one that was there before.
@@ -196,6 +202,8 @@ impl Worker {
             scan_asserted: None,
             last_read: HashMap::new(),
             connecting: HashSet::new(),
+            payloads: HashMap::new(),
+            paused: None,
             devices: HashSet::new(),
             created: HashSet::new(),
             payload: Arc::new(Mutex::new(None)),
@@ -210,6 +218,14 @@ impl Worker {
             Msg::Advertise(data) => *self.payload.lock().unwrap_or_else(|e| e.into_inner()) = data,
             Msg::Read(dev, value) => {
                 self.connecting.remove(&dev);
+                if let Some(v) = &value {
+                    self.payloads.retain(|_, t| t.elapsed() < REREAD_INTERVAL);
+                    if self.payloads.contains_key(v) {
+                        self.paused = Some(Instant::now());
+                    } else if self.payloads.len() < MAX_REMEMBERED {
+                        self.payloads.insert(v.clone(), Instant::now());
+                    }
+                }
                 if let (true, Some(v)) = (self.want_scan, value) {
                     super::on_found(&v);
                 }
@@ -443,6 +459,9 @@ impl Worker {
     /// A host is in range: read it, unless it was read a moment ago or enough
     /// reads are under way.
     fn seen(&mut self, adapter: &str, dev: String) {
+        if self.paused.is_some_and(|t| t.elapsed() < REREAD_INTERVAL) {
+            return;
+        }
         if self.connecting.contains(&dev) || self.connecting.len() >= MAX_CONNECTING {
             return;
         }
@@ -911,6 +930,20 @@ mod tests {
             ("/org/bluez/hci1", with(on(), managers())),
         ]));
         assert_eq!(chosen(&both_on, Some("/org/bluez/hci1")).as_deref(), Some("/org/bluez/hci1"));
+    }
+
+    #[test]
+    fn a_payload_read_again_under_another_address_pauses_reading() {
+        let (tx, _rx) = channel();
+        let mut w = Worker::new(tx, None);
+        w.handle(Msg::Read("/org/bluez/hci0/dev_01".into(), Some("p".into())));
+        assert!(w.paused.is_none());
+        w.handle(Msg::Read("/org/bluez/hci0/dev_02".into(), Some("q".into())));
+        assert!(w.paused.is_none(), "another host's payload");
+        w.handle(Msg::Read("/org/bluez/hci0/dev_03".into(), Some("p".into())));
+        assert!(w.paused.is_some());
+        w.seen("/org/bluez/hci0", "/org/bluez/hci0/dev_04".into());
+        assert!(w.connecting.is_empty() && w.last_read.is_empty());
     }
 
     #[test]
