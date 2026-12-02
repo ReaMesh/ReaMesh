@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::path::BaseDirectory;
 use tauri::{AppHandle, Manager};
@@ -1143,6 +1143,46 @@ fn share_text(
     {
         let _ = (window, text, title, x, y, w, h);
     }
+}
+
+/// Double-click on the undecorated title bar (Windows, Linux): bring the window
+/// back to its default size, keeping its position. Windows only animates the
+/// maximize/restore transition, which this window doesn't have, so the resize
+/// is eased here over a few frames (ease-out, about as long as the system's).
+/// A newer call takes over from one still running.
+#[tauri::command]
+fn reset_window_size(window: tauri::WebviewWindow, width: f64, height: f64) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    const DURATION: Duration = Duration::from_millis(220);
+    const FRAME: Duration = Duration::from_millis(12);
+
+    let Ok(scale) = window.scale_factor() else { return };
+    let Ok(start) = window.inner_size() else { return };
+    let from = start.to_logical::<f64>(scale);
+    if (from.width - width).abs() < 1.0 && (from.height - height).abs() < 1.0 {
+        return;
+    }
+    let gen = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        let begin = Instant::now();
+        loop {
+            if GENERATION.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let t = (begin.elapsed().as_secs_f64() / DURATION.as_secs_f64()).min(1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            let size = tauri::LogicalSize::new(
+                from.width + (width - from.width) * e,
+                from.height + (height - from.height) * e,
+            );
+            let _ = window.set_size(size);
+            if t >= 1.0 {
+                return;
+            }
+            std::thread::sleep(FRAME);
+        }
+    });
 }
 
 /// Windows: the window's system menu at the pointer, for a right-click on our
@@ -2399,6 +2439,7 @@ pub fn run() {
             reaper_running,
             focus_reaper,
             show_system_menu,
+            reset_window_size,
             open_overlay,
             close_overlay,
             overlay_interactive,

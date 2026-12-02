@@ -1,6 +1,7 @@
 import { Minus, Settings, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { MouseEvent as ReactMouseEvent } from "react";
 import { Lockup } from "@/components/RMark";
 import { UpdateIndicator } from "@/components/UpdateIndicator";
 import { Hint } from "@/components/Hint";
@@ -59,7 +60,7 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
   if (ownTitleBar) {
     return (
       <header
-        data-tauri-drag-region
+        onMouseDown={dragOrResetWindow}
         onContextMenu={(e) => {
           // Right-clicking the bar itself opens the window's system menu, as on
           // a native title bar; its buttons keep no menu.
@@ -117,6 +118,30 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
       )}
     </header>
   );
+}
+
+// The window's size as configured in tauri.windows.conf.json / tauri.linux.conf.json.
+const DEFAULT_WIDTH = 420;
+const DEFAULT_HEIGHT = 660;
+
+// Drag handling of the undecorated title bar, by hand instead of
+// `data-tauri-drag-region`: that script maximizes on a double-click, and this
+// window can't be maximized. A double-click here puts the window back to its
+// default size instead (position kept). Like the attribute, only a press on
+// the bar itself counts, so the buttons inside keep working.
+function dragOrResetWindow(e: ReactMouseEvent<HTMLElement>) {
+  if (e.button !== 0 || e.target !== e.currentTarget) return;
+  e.preventDefault();
+  try {
+    if (e.detail === 2) {
+      // Eased by the backend, the way Windows animates its own size changes.
+      invoke("reset_window_size", { width: DEFAULT_WIDTH, height: DEFAULT_HEIGHT }).catch(() => {});
+    } else {
+      getCurrentWindow().startDragging().catch(() => {});
+    }
+  } catch {
+    // Not running inside Tauri.
+  }
 }
 
 function Wordmark() {
