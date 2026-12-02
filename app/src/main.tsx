@@ -1,9 +1,6 @@
 import { MotionConfig } from "motion/react";
 import React from "react";
 import ReactDOM from "react-dom/client";
-// Inter's @font-face rules (variable weight, one file per script). Only the
-// Linux rule in index.css uses the family, so other platforms never load it.
-import "@fontsource-variable/inter";
 import "./index.css";
 import { initLanguage } from "./lib/i18n";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -129,6 +126,21 @@ window.addEventListener("contextmenu", (e) => {
 // Every window, the HUD included: Linux gets the bundled Inter (index.css).
 if (isLinux) document.documentElement.classList.add("linux");
 
+// Inter's @font-face rules (variable weight, one file per script) are loaded on
+// Linux only. The first render waits for the Latin face, so the window never
+// paints in the fallback font; the timeout keeps a missing font from holding
+// the window back.
+const fontReady: Promise<unknown> = isLinux
+  ? import("@fontsource-variable/inter")
+      .then(() =>
+        Promise.race([
+          document.fonts.load('1em "Inter Variable"'),
+          new Promise((done) => setTimeout(done, 1500)),
+        ]),
+      )
+      .catch(() => {})
+  : Promise.resolve();
+
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 
 // Both windows render localized strings; sync the language preference with the
@@ -138,7 +150,7 @@ initLanguage();
 if (params.get("overlay") === "1") {
   document.documentElement.classList.add("overlay-window");
   const port = Number(params.get("port")) || null;
-  import("./overlay/Overlay").then(({ Overlay }) => {
+  Promise.all([import("./overlay/Overlay"), fontReady]).then(([{ Overlay }]) => {
     root.render(
       <React.StrictMode>
         {/* Honor the OS "reduce motion" setting for every Motion animation. */}
@@ -169,7 +181,7 @@ if (params.get("overlay") === "1") {
   // Linux window managers don't round an undecorated window (Windows 11's DWM
   // does), so the transparent main window draws its own rounded frame.
   if (isLinux) document.documentElement.classList.add("rounded-window");
-  import("./App").then(({ default: App }) => {
+  Promise.all([import("./App"), fontReady]).then(([{ default: App }]) => {
     root.render(
       <React.StrictMode>
         <MotionConfig reducedMotion="user">
