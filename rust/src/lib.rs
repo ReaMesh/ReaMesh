@@ -311,10 +311,16 @@ const MAX_INFLATED_GOSSIP: usize = 2 * MAX_GOSSIP_MESSAGE;
 /// long (crash, network drop: no farewell seen), treat the session as ended.
 const OWNER_GONE_TIMEOUT: Duration = Duration::from_secs(12);
 /// The same fallback when no connection to the owner is left at all (its
-/// REAPER crashed or quit, so the OS closed the sockets): one redial gets this
+/// REAPER crashed or quit, so the OS closed the sockets): redials get this
 /// long to bring it back before the session counts as lost, instead of the
-/// full OWNER_GONE_TIMEOUT kept for a connection that only looks alive.
-const OWNER_UNREACHABLE_TIMEOUT: Duration = Duration::from_secs(3);
+/// full OWNER_GONE_TIMEOUT kept for a connection that only looks alive. Not
+/// used for OWNER_GONE_TIMEOUT after our own network changed or the machine
+/// slept: then the sockets died on our side and the host is likely still up.
+const OWNER_UNREACHABLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a client redials an owner it has no connection to.
+const OWNER_REDIAL: Duration = Duration::from_secs(1);
+/// A tick this late (they come every 500ms) means the machine slept.
+const TICK_GAP_SLEPT: Duration = Duration::from_secs(3);
 /// How long a joining client waits for the owner to answer the manifest
 /// request before the join fails (covers an owner that died between the
 /// announcement and the join: the lobby entry stays cached for a while).
@@ -6622,8 +6628,13 @@ async fn run_network(
     // Client: last time the session owner was seen on the session topic (for
     // the owner-vanished fallback below).
     let mut last_owner_seen = Instant::now();
-    // Client: whether the owner was redialed since it was last seen.
-    let mut owner_redialed = false;
+    // Client: the last redial of an owner we lost every connection to, our
+    // interface IPs and when they last changed (or the machine woke up), so a
+    // socket that died on our side doesn't count as the host being gone.
+    let mut owner_last_dial: Option<Instant> = None;
+    let mut client_ifaces: Option<Vec<IpAddr>> = None;
+    let mut net_changed_at: Option<Instant> = None;
+    let mut last_tick_at = Instant::now();
 
     loop {
         tokio::select! {
@@ -7100,7 +7111,19 @@ async fn run_network(
                 // Covers an in-progress download too (the topic is subscribed
                 // from the manifest on), so a host that dies mid-transfer
                 // doesn't leave the client requeueing pieces forever.
+                let tick_gap = last_tick_at.elapsed();
+                last_tick_at = Instant::now();
                 if cfg.role == Role::Client && sess_topic.is_some() {
+                    if tick_gap > TICK_GAP_SLEPT {
+                        net_changed_at = Some(Instant::now());
+                    }
+                    if tick_count % 4 == 0 {
+                        let ifaces = interface_ips();
+                        if client_ifaces.as_ref().is_some_and(|old| *old != ifaces) {
+                            net_changed_at = Some(Instant::now());
+                        }
+                        client_ifaces = Some(ifaces);
+                    }
                     let owner = shared.owner_peer.lock().unwrap().clone();
                     let owner_present = !owner.is_empty()
                         && shared
@@ -7111,19 +7134,24 @@ async fn run_network(
                             .any(|p| p.to_string() == owner);
                     let owner_pid = owner.parse::<PeerId>().ok();
                     let owner_connected = owner_pid.is_some_and(|p| swarm.is_connected(&p));
+                    if !owner_present
+                        && !owner_connected
+                        && let Some(pid) = owner_pid
+                        && owner_last_dial.is_none_or(|at| at.elapsed() >= OWNER_REDIAL)
+                    {
+                        // Nothing left to the owner: keep trying its known
+                        // addresses (gossip never redials by itself).
+                        owner_last_dial = Some(Instant::now());
+                        let _ = swarm.dial(DialOpts::peer_id(pid).allocate_new_port().build());
+                    }
+                    let net_settled = net_changed_at.is_none_or(|at| at.elapsed() > OWNER_GONE_TIMEOUT);
                     if owner_present {
                         last_owner_seen = Instant::now();
-                        owner_redialed = false;
-                    } else if !owner_connected
-                        && !owner_redialed
-                        && let Some(pid) = owner_pid
-                    {
-                        // Nothing left to the owner: try its known addresses
-                        // once (gossip never redials by itself).
-                        owner_redialed = true;
-                        let _ = swarm.dial(DialOpts::peer_id(pid).allocate_new_port().build());
+                        owner_last_dial = None;
                     } else if last_owner_seen.elapsed() > OWNER_GONE_TIMEOUT
-                        || (!owner_connected && last_owner_seen.elapsed() > OWNER_UNREACHABLE_TIMEOUT)
+                        || (!owner_connected
+                            && net_settled
+                            && last_owner_seen.elapsed() > OWNER_UNREACHABLE_TIMEOUT)
                     {
                         let st = shared.status.lock().unwrap().state.clone();
                         if st == "ready" || st == "downloading" {
