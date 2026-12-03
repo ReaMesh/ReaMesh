@@ -3,7 +3,8 @@
 # manifests on every update check, the extension next to a found update), so
 # that number mostly counts update checks. This counts what a person installs
 # or an app updates to: the DMG, the Windows setup (also what the Windows
-# updater fetches) and the macOS update archive, and publishes it as
+# updater fetches), the macOS update archive and the Linux AppImage and .deb
+# (each also what the Linux updater fetches), and publishes it as
 # downloads.json in the `updater` release, which the badge reads.
 name: downloads
 on:
@@ -36,7 +37,7 @@ jobs:
           }
           COUNT="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
             --jq '.[] | select(.draft | not) | select(.tag_name != "updater")
-                  | .assets[] | select(.name | test("(\\.dmg|-setup\\.exe|\\.app\\.tar\\.gz)$"))
+                  | .assets[] | select(.name | test("(\\.dmg|-setup\\.exe|\\.app\\.tar\\.gz|\\.AppImage|\\.deb)$"))
                   | .download_count' | awk '{ s += $1 } END { print s + 0 }')"
           jq -n --argjson n "$COUNT" '{downloads: $n}' > downloads.json
           cat downloads.json
