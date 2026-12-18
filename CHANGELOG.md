@@ -3,6 +3,39 @@
 Downloads and install notes are on the
 [Releases](https://github.com/ReaMesh/ReaMesh/releases) page.
 
+## 1.4.1
+
+<sub>December 18, 2026</sub>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.4.1-banner-dark.png">
+  <img alt="ReaMesh 1.4.1: three ReaMesh windows around the session Nightfall. Ben on macOS 12 is in the session, Sam on macOS 11 sees it in the Lobby and can join, and Lena on Windows hosts it" src="proprietary/changelog/1.4.1-banner-light.png">
+</picture>
+
+ReaMesh 1.4.1 is a small update to 1.4. It works with 1.4, 1.3 and 1.2, so nobody in
+a session has to update for it.
+
+### The window on macOS 11 and 12
+
+On macOS 11 (Big Sur) and macOS 12 (Monterey), the ReaMesh window opened black and
+could not be moved or resized, while Settings still worked. The window now loads on
+both. It affected Apple silicon and Intel Macs alike. Reported in
+[#31](https://github.com/ReaMesh/ReaMesh/issues/31).
+
+### Other changes
+
+- On macOS, zooming the window keeps its narrow layout instead of stretching it
+  across the screen.
+- On Windows and Linux, a double-click on the title bar brings the window back to its
+  default size.
+
+### Fixes
+
+- In ReaMesh Setup on Windows, the content no longer jumps as the window appears.
+- Dependencies were updated past known security advisories.
+
+**Full changelog**: [v1.4.0...v1.4.1](https://github.com/ReaMesh/ReaMesh/compare/v1.4.0...v1.4.1)
+
 ## 1.4.0
 
 <sub>December 2, 2026</sub>
