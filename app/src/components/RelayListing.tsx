@@ -3,6 +3,7 @@ import { ChevronDown } from "lucide-react";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { Popover } from "radix-ui";
 import { Hint } from "@/components/Hint";
+import { PopSurface, popPanel } from "@/components/ui/pop";
 import { Switch } from "@/components/ui/switch";
 import type { RelayCode } from "@/lib/relay";
 import { relayName, setRelayListed, useHiddenRelays } from "@/lib/relayLists";
@@ -93,8 +94,9 @@ export function RelayListingLine({
           // Focus stays on the line: the switches are a Tab away, and a mouse
           // click shouldn't light one up.
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="z-50 min-w-44 max-w-64 origin-(--radix-popover-content-transform-origin) rounded-xl border bg-popover p-1 shadow-xl outline-none duration-180 ease-[cubic-bezier(0.16,1,0.3,1)] data-[state=closed]:animate-out data-[state=closed]:duration-120 data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+          className={cn(popPanel, "min-w-44 max-w-64 p-1")}
         >
+          <PopSurface className="origin-(--radix-popover-content-transform-origin)" />
           <LayoutGroup id={group}>
             {relays.map((r) => (
               <ListingRow key={r.peer} relay={r} hidden={hidden} />

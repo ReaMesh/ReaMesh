@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { ArcRing } from "@/components/ArcRing";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
+import { PopSurface, popPanel } from "@/components/ui/pop";
 import { t } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
 import { restartToUpdate, useUpdate } from "@/lib/updater";
@@ -62,6 +63,9 @@ export function UpdateIndicator({ className }: { className?: string }) {
 // with the motion of the app's other small popups (components/ui/menu.tsx): it
 // grows out of the chip and never covers the title bar. It leaves the way it
 // came, but starts at once, on the curve the tooltips close with.
+const CLOSE = "data-[state=closed]:duration-160 data-[state=closed]:ease-[cubic-bezier(0.4,0,1,1)]";
+const SURFACE_CLOSE =
+  "group-data-[state=closed]/pop:duration-160 group-data-[state=closed]/pop:ease-[cubic-bezier(0.4,0,1,1)]";
 function ReadyChip({ version, canRestart }: { version: string; canRestart: boolean }) {
   const [open, setOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -105,16 +109,9 @@ function ReadyChip({ version, canRestart }: { version: string; canRestart: boole
             e.preventDefault();
             (e.currentTarget as HTMLElement).focus({ preventScroll: true });
           }}
-          // The panel itself only fades. What grows out of the chip is the
-          // surface behind the text: text under a scale that ends at 1 snaps to
-          // the pixel grid when the scale goes away, and on a display scaled
-          // 125 or 150 % its lines then jump by a pixel.
-          className="group relative isolate z-50 w-60 p-[13px] outline-none duration-180 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none data-[state=closed]:animate-out data-[state=closed]:duration-160 data-[state=closed]:ease-[cubic-bezier(0.4,0,1,1)] data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0"
+          className={cn(popPanel, CLOSE, "w-60 p-3")}
         >
-          <span
-            aria-hidden="true"
-            className="absolute inset-0 -z-10 origin-(--radix-popover-content-transform-origin) rounded-xl border bg-popover shadow-xl duration-180 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none group-data-[state=closed]:animate-out group-data-[state=closed]:duration-160 group-data-[state=closed]:ease-[cubic-bezier(0.4,0,1,1)] group-data-[state=closed]:zoom-out-95 group-data-[state=open]:animate-in group-data-[state=open]:zoom-in-95"
-          />
+          <PopSurface className={cn("origin-(--radix-popover-content-transform-origin)", SURFACE_CLOSE)} />
           <p className="text-[13px] font-semibold">{t("updateReadyTitle", { version })}</p>
           <p className="mt-0.5 text-[12px] text-muted-foreground">
             {canRestart ? t("updateReloadHint") : t("updateAfterSession")}

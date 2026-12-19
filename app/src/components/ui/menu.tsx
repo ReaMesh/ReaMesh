@@ -2,6 +2,7 @@ import * as React from "react"
 import { DropdownMenu as MenuPrimitive } from "radix-ui"
 import { LayoutGroup, motion, useReducedMotion } from "motion/react"
 
+import { PopSurface, popPanel } from "@/components/ui/pop"
 import { cn } from "@/lib/utils"
 
 // Small action menu (the roster's "⋯"). Same surface as dialogs and popovers.
@@ -25,13 +26,11 @@ function MenuContent({
         align="end"
         sideOffset={4}
         collisionPadding={10}
-        className={cn(
-          // Grows out of the corner next to its trigger.
-          "z-50 min-w-44 origin-(--radix-dropdown-menu-content-transform-origin) rounded-xl border bg-popover p-1 shadow-xl outline-none duration-180 ease-[cubic-bezier(0.16,1,0.3,1)] data-[state=closed]:animate-out data-[state=closed]:duration-120 data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95",
-          className
-        )}
+        className={cn(popPanel, "min-w-44 p-1", className)}
         {...props}
       >
+        {/* Grows out of the corner next to its trigger. */}
+        <PopSurface className="origin-(--radix-dropdown-menu-content-transform-origin)" />
         <LayoutGroup id={group}>{children}</LayoutGroup>
       </MenuPrimitive.Content>
     </MenuPrimitive.Portal>
