@@ -6,6 +6,7 @@ import { ArcRing } from "@/components/ArcRing";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
 import { PopSurface, popPanel } from "@/components/ui/pop";
+import { useConnections } from "@/lib/connection";
 import { t } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
 import { restartToUpdate, useUpdate } from "@/lib/updater";
@@ -69,6 +70,12 @@ const SURFACE_CLOSE =
 function ReadyChip({ version, canRestart }: { version: string; canRestart: boolean }) {
   const [open, setOpen] = useState(false);
   const [restarting, setRestarting] = useState(false);
+  // The app closes and comes back, which looks like leaving. A session lives in
+  // REAPER and stays up, in whichever REAPER it runs, so that is what the
+  // popover says while there is one.
+  const inSession = useConnections().instances.some(
+    (i) => i.state?.mode === "hosting" || i.state?.mode === "client",
+  );
 
   const restart = async () => {
     setRestarting(true);
@@ -114,7 +121,7 @@ function ReadyChip({ version, canRestart }: { version: string; canRestart: boole
           <PopSurface className={cn("origin-(--radix-popover-content-transform-origin)", SURFACE_CLOSE)} />
           <p className="text-[13px] font-semibold">{t("updateReadyTitle", { version })}</p>
           <p className="mt-0.5 text-[12px] text-muted-foreground">
-            {canRestart ? t("updateReloadHint") : t("updateAfterSession")}
+            {!canRestart ? t("updateAfterSession") : inSession ? t("updateSessionStays") : t("updateRestartHint")}
           </p>
           {canRestart && (
             <div className="mt-3 flex justify-end gap-1.5">
