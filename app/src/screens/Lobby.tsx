@@ -1259,18 +1259,25 @@ function looseText(loose: string): string {
   }
 }
 
+/** The last answer, kept across screens and asked for once at startup, so the
+ *  hint is there from the Lobby's first frame instead of popping in (and
+ *  pushing the card open) while the screen fades in. */
+let vpnOn = false;
+const checkVpn = () =>
+  invoke<boolean>("vpn_active")
+    .then((v) => (vpnOn = v))
+    .catch(() => vpnOn); // plain-browser development: no backend
+void checkVpn();
+
 /** A VPN can hide the sessions on this network (LAN discovery doesn't cross
  *  it, and a full tunnel may cut the local network off). Said once, quietly,
  *  where it explains something: under an empty session list. Re-checked while
  *  that list stays empty, so switching the VPN off makes it go away. */
 function VpnHint() {
-  const [on, setOn] = useState(false);
+  const [on, setOn] = useState(vpnOn);
   useEffect(() => {
     let alive = true;
-    const check = () =>
-      invoke<boolean>("vpn_active")
-        .then((v) => alive && setOn(v))
-        .catch(() => {}); // plain-browser development: no backend
+    const check = () => checkVpn().then((v) => alive && setOn(v));
     check();
     const id = setInterval(check, 10_000);
     return () => {
