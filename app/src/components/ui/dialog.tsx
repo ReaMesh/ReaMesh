@@ -62,15 +62,11 @@ function DialogContent({
         data-slot="dialog-content"
         className={cn(
           // Sized for the 420px app window: the stock `sm:` breakpoints
-          // never fire here, so the layout is stated outright instead. No
-          // shadow: the dimmed backdrop already sets the dialog apart.
-          // grid-cols-1 (= minmax(0, 1fr)) keeps one long nowrap row, like a
-          // plugin name, from widening the column past the dialog's edge.
-          // The rise in and out lives in index.css (`dialog-panel`). Never
+          // never fire here, so the layout is stated outright instead. Never
           // taller than the window: a long dialog scrolls instead of losing
-          // its title and buttons past the edges.
-          "dialog-panel scroll-slim fixed top-[50%] left-[50%] z-50 grid max-h-[calc(100%-3.75rem)] grid-cols-1 w-[calc(100%-2rem)] max-w-[372px] translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto rounded-2xl border bg-popover p-5 outline-none",
-          className
+          // its title and buttons past the edges. The rise in and out lives
+          // in index.css (`dialog-panel`).
+          "dialog-panel fixed top-[50%] left-[50%] isolate z-50 flex max-h-[calc(100%-3.75rem)] w-[calc(100%-2rem)] max-w-[372px] translate-x-[-50%] translate-y-[-50%] flex-col outline-none"
         )}
         // Open with focus on the dialog itself, not on its first button: a
         // ring around "Cancel" the moment a dialog appears reads as a choice
@@ -96,16 +92,34 @@ function DialogContent({
           btn.click()
         }}
       >
-        {children}
-        {showCloseButton && (
-          <DialogPrimitive.Close
-            data-slot="dialog-close"
-            className="absolute top-3.5 right-3.5 grid size-6 place-items-center rounded-md opacity-60 ring-offset-background transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
-          >
-            <XIcon aria-hidden="true" />
-            <span className="sr-only">{t("close")}</span>
-          </DialogPrimitive.Close>
-        )}
+        {/* What the dialog is drawn on, apart from its content so that it can
+            grow on the way in without the text growing with it (index.css).
+            No shadow: the dimmed backdrop already sets the dialog apart. */}
+        <span
+          aria-hidden="true"
+          className="dialog-surface pointer-events-none absolute inset-0 -z-10 rounded-2xl border bg-popover"
+        />
+        <div
+          className={cn(
+            // The transparent border stands in for the surface's, so the
+            // content sits where it did inside a bordered box. grid-cols-1
+            // (= minmax(0, 1fr)) keeps one long nowrap row, like a plugin
+            // name, from widening the column past the dialog's edge.
+            "scroll-slim relative grid min-h-0 grid-cols-1 gap-4 overflow-y-auto rounded-2xl border border-transparent p-5",
+            className
+          )}
+        >
+          {children}
+          {showCloseButton && (
+            <DialogPrimitive.Close
+              data-slot="dialog-close"
+              className="absolute top-3.5 right-3.5 grid size-6 place-items-center rounded-md opacity-60 ring-offset-background transition-opacity hover:opacity-100 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-hidden disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+            >
+              <XIcon aria-hidden="true" />
+              <span className="sr-only">{t("close")}</span>
+            </DialogPrimitive.Close>
+          )}
+        </div>
       </DialogPrimitive.Content>
     </DialogPortal>
   )

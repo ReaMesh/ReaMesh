@@ -194,9 +194,12 @@
 
 /* Dialogs rise 8px into place on a spring that never overshoots; the fade is
    done well before the movement. Closing is shorter and travels half as far.
-   `transform` is free here: the centring uses the separate `translate`. Radix
-   unmounts on the first animationend, so both closing animations share a
-   duration. */
+   The panel only moves. What grows by a few percent on the way is the surface
+   behind its content (`dialog-surface`): text under a scale is drawn on other
+   metrics, and when the scale ends its lines shift by up to a pixel and get a
+   little wider or narrower. `transform` is free here: the centring uses the
+   separate `translate`. Radix unmounts on the first animationend, so the
+   closing animations share a duration. */
 .dialog-scrim[data-state="open"] { animation: rm-fade-in 240ms var(--ease-out) both; }
 .dialog-scrim[data-state="closed"] { animation: rm-fade-out 180ms var(--ease-out) both; }
 .dialog-panel[data-state="open"] {
@@ -205,10 +208,14 @@
 .dialog-panel[data-state="closed"] {
   animation: rm-fade-out 160ms var(--ease-out) both, rm-rise-out 160ms var(--ease-out) both;
 }
+.dialog-panel[data-state="open"] > .dialog-surface { animation: rm-grow-in 530ms var(--spring-panel) both; }
+.dialog-panel[data-state="closed"] > .dialog-surface { animation: rm-shrink-out 160ms var(--ease-out) both; }
 @keyframes rm-fade-in { from { opacity: 0; } }
 @keyframes rm-fade-out { to { opacity: 0; } }
-@keyframes rm-rise-in { from { transform: translateY(8px) scale(0.96); } }
-@keyframes rm-rise-out { to { transform: translateY(4px) scale(0.98); } }
+@keyframes rm-rise-in { from { transform: translateY(8px); } }
+@keyframes rm-rise-out { to { transform: translateY(4px); } }
+@keyframes rm-grow-in { from { transform: scale(0.96); } }
+@keyframes rm-shrink-out { to { transform: scale(0.98); } }
 
 /* Toasts come into focus 12px above their place out of a slight blur and
    settle on a spring; they leave quickly the same way. Sonner unmounts 200ms
@@ -233,6 +240,7 @@
 @media (prefers-reduced-motion: reduce) {
   .dialog-panel[data-state="open"] { animation: rm-fade-in 160ms var(--ease-out) both; }
   .dialog-panel[data-state="closed"] { animation: rm-fade-out 160ms var(--ease-out) both; }
+  .dialog-panel > .dialog-surface { animation: none !important; }
   [data-sonner-toaster] [data-sonner-toast] { filter: none !important; }
 }
 
