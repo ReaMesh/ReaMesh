@@ -1,9 +1,12 @@
+# No pull requests for plain version updates (limit 0): those are done by
+# hand. The limit does not apply to security updates.
 version: 2
 updates:
   - package-ecosystem: cargo
     directories: ["/rust", "/app/src-tauri"]
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
     ignore:
       # yrs stays on 0.26 until the full test suite and a two-instance session
       # pass on a newer release.
@@ -23,6 +26,7 @@ updates:
     directory: /app
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
     groups:
       bun:
         update-types: [minor, patch]
@@ -31,3 +35,4 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 0
