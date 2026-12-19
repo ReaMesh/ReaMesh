@@ -227,6 +227,8 @@ first so we can discuss the approach. See [CONTRIBUTING.md](CONTRIBUTING.md)
 for development guidelines.
 Report security issues privately using the process in [SECURITY.md](SECURITY.md).
 
+ReaMesh is built with AI coding assistance.
+
 ## License and trademark
 
 ReaMesh is licensed under [GPL-3.0-only](LICENSE). Third-party licenses are
