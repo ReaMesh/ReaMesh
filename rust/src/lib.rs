@@ -2455,6 +2455,11 @@ impl Reamesh {
 
         match self.role {
             Role::Owner => {
+                // The host's own item can still name a path outside the
+                // project (a source the extension couldn't copy in). Every
+                // guest refuses such a chunk, so it never enters the doc.
+                let mut parsed = parsed;
+                reject_unsafe_media_paths(&mut parsed, "local");
                 let owner_id = self.local_peer_id.to_string();
                 let mut ds = self.shared.doc.lock().unwrap();
                 let now = Instant::now();
@@ -3417,11 +3422,13 @@ fn doc_field(doc: &Doc, section: &str, id: &str, field: &str) -> Option<JsonValu
 /// EMPTY>` standing in for media still downloading) looks like if it ever
 /// escaped onto the wire, and there is no editing gesture in REAPER that
 /// produces it: a take keeps its source until the item goes. MIDI/section/
-/// empty items never had a FILE line and are unaffected.
+/// empty items never had a FILE line and are unaffected. Counted per source,
+/// so an item with several takes is caught when only one of them goes empty.
 fn blanks_media_source(old_chunk: &str, new_chunk: &str) -> bool {
-    let has_file = |c: &str| c.lines().any(|l| l.trim_start().starts_with("FILE "));
+    let files = |c: &str| c.lines().filter(|l| l.trim_start().starts_with("FILE ")).count();
     let has_empty = |c: &str| c.lines().any(|l| l.trim_start().starts_with("<SOURCE EMPTY"));
-    has_file(old_chunk) && has_empty(new_chunk) && !has_file(new_chunk)
+    let had = files(old_chunk);
+    had > 0 && has_empty(new_chunk) && files(new_chunk) < had
 }
 
 /// Strip every item `chunk` field from `changeset` that would blank a media
@@ -10375,6 +10382,15 @@ mod tests {
         assert!(!blanks_media_source(empty, wave)); // media arriving: the good direction
         assert!(!blanks_media_source(midi, empty)); // never had a file
         assert!(!blanks_media_source(empty, empty));
+        // Several takes: one of them going empty is refused, the rest of the
+        // item notwithstanding; losing a take without an empty one is an edit.
+        let two = "<ITEM\n  <SOURCE WAVE\n    FILE \"Audio/a.wav\"\n  >\n  TAKE\n  <SOURCE WAVE\n    FILE \"Audio/b.wav\"\n  >\n>\n";
+        let half = "<ITEM\n  <SOURCE WAVE\n    FILE \"Audio/a.wav\"\n  >\n  TAKE\n  <SOURCE EMPTY\n  >\n>\n";
+        let one = "<ITEM\n  <SOURCE WAVE\n    FILE \"Audio/a.wav\"\n  >\n>\n";
+        assert!(blanks_media_source(two, half));
+        assert!(!blanks_media_source(two, one));
+        assert!(!blanks_media_source(half, two)); // the second take's media arriving
+        assert!(!blanks_media_source(half, half));
 
         let mut cs = json!({
             "items": {

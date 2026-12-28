@@ -687,6 +687,26 @@ int main() {
     assert(!chunkHasFileSource("<ITEM\n  <SOURCE EMPTY\n  >\n>\n"));
     assert(chunkHasEmptySource("<ITEM\n  <SOURCE EMPTY\n  >\n>\n"));
     assert(!chunkHasEmptySource("<ITEM\n  <SOURCE MIDI\n  >\n>\n"));
+    // Counted per source: the blanking guard compares before and after.
+    assert(countFileSources("<ITEM\n  <SOURCE WAVE\n    FILE \"a.wav\"\n  >\n  TAKE\n"
+                            "  <SOURCE SECTION\n    <SOURCE WAVE\n      FILE \"b.wav\"\n    >\n  >\n>\n") == 2);
+    assert(countFileSources("<ITEM\n  <SOURCE EMPTY\n  >\n>\n") == 0);
+    // Repointing a wrapped take swaps the path and keeps everything around it.
+    {
+      const std::string wrapped =
+          "<ITEM\n  <SOURCE SECTION\n    LENGTH 2\n    MODE 2\n    <SOURCE WAVE\n"
+          "      FILE \"/Volumes/Other/take.wav\" 1\n    >\n  >\n  TAKE\n  <SOURCE WAVE\n"
+          "    FILE \"/Volumes/Other/keep.wav\"\n  >\n>\n";
+      const std::string moved =
+          repointChunkFile(wrapped, "/Volumes/Other/take.wav", "/Users/ben/Song/Media/take.wav");
+      assert(moved.find("FILE \"/Users/ben/Song/Media/take.wav\" 1\n") != std::string::npos);
+      assert(moved.find("/Volumes/Other/take.wav") == std::string::npos);
+      assert(moved.find("FILE \"/Volumes/Other/keep.wav\"\n") != std::string::npos);
+      assert(moved.find("MODE 2\n") != std::string::npos);
+      assert(repointChunkFile(moved, "/Volumes/Other/take.wav", "x.wav") == moved);
+      // A destination REAPER would quote differently is left alone.
+      assert(repointChunkFile(wrapped, "/Volumes/Other/take.wav", "/a\"b/take.wav") == wrapped);
+    }
     // Only the item's own COLOR line counts: an item in the default colour has
     // none, and that is what tells applyItem to clear a leftover lock tint.
     assert(itemChunkHasColor("<ITEM\n  POSITION 1\n  COLOR 21036910 R\n  <SOURCE WAVE\n  >\n>\n"));

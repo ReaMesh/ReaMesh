@@ -1250,6 +1250,39 @@ static std::string relativizeChunkFiles(const std::string& chunk,
   return out;
 }
 
+// An item chunk with every double-quoted `FILE "<from>"` path replaced by `to`.
+// How a take behind a section/reverse wrapper is repointed to its in-project
+// copy: swapping the take's source object would drop the wrapper. Paths with a
+// double quote in them are left alone (REAPER quotes those differently).
+static std::string repointChunkFile(const std::string& chunk, const std::string& from,
+                                    const std::string& to) {
+  if (from.empty() || to.find('"') != std::string::npos) return chunk;
+  std::string out;
+  out.reserve(chunk.size() + to.size());
+  size_t pos = 0;
+  while (pos < chunk.size()) {
+    size_t eol = chunk.find('\n', pos);
+    const bool hasEol = eol != std::string::npos;
+    if (!hasEol) eol = chunk.size();
+    const std::string_view line(chunk.data() + pos, eol - pos);
+    size_t q1 = std::string_view::npos, q2 = std::string_view::npos;
+    if (ltrim(line).rfind("FILE \"", 0) == 0) {
+      q1 = line.find('"');
+      q2 = line.find('"', q1 + 1);
+    }
+    if (q2 != std::string_view::npos && line.substr(q1 + 1, q2 - q1 - 1) == from) {
+      out.append(line.substr(0, q1 + 1));
+      out.append(to);
+      out.append(line.substr(q2));
+    } else {
+      out.append(line);
+    }
+    if (hasEol) out.push_back('\n');
+    pos = eol + 1;
+  }
+  return out;
+}
+
 // The inverse, applied to every incoming item chunk before REAPER sees it:
 // each project-relative double-quoted FILE path becomes `dir`/path, in the
 // separator `dir` is spelled with. Leaving the resolution to REAPER failed on
@@ -2097,16 +2130,19 @@ static BlankResult blankMissingSources(const std::string& text,
 
 // Does an item chunk carry a file-backed source? (MIDI, empty and section-less
 // items don't.) Used by the placeholder bookkeeping and the media-blanking guard.
-static bool chunkHasFileSource(const std::string& chunk) {
+static int countFileSources(const std::string& chunk) {
+  int n = 0;
   size_t pos = 0;
   while (pos < chunk.size()) {
     size_t eol = chunk.find('\n', pos);
     if (eol == std::string::npos) eol = chunk.size();
-    if (ltrim(std::string_view(chunk.data() + pos, eol - pos)).rfind("FILE ", 0) == 0) return true;
+    if (ltrim(std::string_view(chunk.data() + pos, eol - pos)).rfind("FILE ", 0) == 0) ++n;
     pos = eol + 1;
   }
-  return false;
+  return n;
 }
+
+static bool chunkHasFileSource(const std::string& chunk) { return countFileSources(chunk) > 0; }
 
 // Whether an item chunk sets the item's own colour: a `COLOR` line directly
 // inside `<ITEM` (nested blocks are skipped). REAPER writes none for an item in
@@ -3735,27 +3771,65 @@ static std::map<std::string, std::string> g_itemsAwaitingCopy;
 // Defined below, with processPeakJobs.
 static void queuePeakBuild(const std::string& guid);
 
-// Repoint every take still reading `srcPath` to the in-project copy at `dest`.
-// Peaks are keyed by source path, so a repointed take starts without them:
-// each one goes to the same sliced peak builder fetched media uses. REAPER's
-// own "build any missing peaks" ran on the main thread right as the sound was
-// added, and the arrange didn't repaint when it finished.
+static PCM_source* rootSource(PCM_source* src) {
+  // Section/reverse wrappers build through the file source they wrap.
+  for (int guard = 0; src && guard < 8; ++guard) {
+    PCM_source* parent = GetMediaSourceParent(src);
+    if (!parent) break;
+    src = parent;
+  }
+  return src;
+}
+
+// The file a take reads, looked up through section/reverse wrappers (a wrapper
+// itself reports no file name). "" for in-project MIDI and empty takes.
+static std::string takeSourceFile(MediaItem_Take* take) {
+  PCM_source* src = take ? rootSource(GetMediaItemTake_Source(take)) : nullptr;
+  if (!src) return "";
+  char fn[4096] = "";
+  GetMediaSourceFileName(src, fn, sizeof(fn));
+  return fn;
+}
+
+// Repoint every take still reading `srcPath` to the in-project copy at `dest`:
+// every take of every item, not only the active one. Peaks are keyed by source
+// path, so a repointed take starts without them: each one goes to the same
+// sliced peak builder fetched media uses. REAPER's own "build any missing
+// peaks" ran on the main thread right as the sound was added, and the arrange
+// didn't repaint when it finished.
 static bool repointTakes(const std::string& srcPath, const std::string& dest) {
   bool repointed = false;
   const int n = CountMediaItems(nullptr);
   for (int i = 0; i < n; ++i) {
     MediaItem* item = GetMediaItem(nullptr, i);
-    MediaItem_Take* take = GetActiveTake(item);
-    if (!take) continue;
-    PCM_source* src = GetMediaItemTake_Source(take);
-    if (!src) continue;
-    char fn[4096] = "";
-    GetMediaSourceFileName(src, fn, sizeof(fn));
-    if (srcPath != fn) continue;
-    PCM_source* ns = PCM_Source_CreateFromFile(dest.c_str());
-    if (!ns) continue;
-    SetMediaItemTake_Source(take, ns);
-    PCM_Source_Destroy(src);
+    bool changed = false, wrapped = false;
+    for (int t = 0, nt = CountTakes(item); t < nt; ++t) {
+      MediaItem_Take* take = GetMediaItemTake(item, t);
+      PCM_source* src = take ? GetMediaItemTake_Source(take) : nullptr;
+      if (!src || srcPath != takeSourceFile(take)) continue;
+      if (rootSource(src) != src) {  // behind a section/reverse wrapper
+        wrapped = true;
+        continue;
+      }
+      PCM_source* ns = PCM_Source_CreateFromFile(dest.c_str());
+      if (!ns) continue;
+      SetMediaItemTake_Source(take, ns);
+      PCM_Source_Destroy(src);
+      changed = true;
+    }
+    if (wrapped) {
+      // A new source object would replace the wrapper and lose the section or
+      // the reverse, so the path is swapped in the item's chunk instead.
+      const std::string cur = objectStateChunk(item);
+      const std::string next = repointChunkFile(cur, srcPath, dest);
+      if (next != cur) {
+        setObjectStateChunk(item, next);
+        changed = true;
+      } else {
+        g_copyFailed.insert(srcPath);  // not repointable: don't copy it again every capture
+      }
+    }
+    if (!changed) continue;
     UpdateItemInProject(item);
     queuePeakBuild(itemGuid(item));
     repointed = true;
@@ -3774,12 +3848,8 @@ static std::set<std::string> g_foreignSources;
 
 static void noteForeignSources(MediaItem* item) {
   for (int t = 0, n = CountTakes(item); t < n; ++t) {
-    MediaItem_Take* take = GetMediaItemTake(item, t);
-    PCM_source* src = take ? GetMediaItemTake_Source(take) : nullptr;
-    if (!src) continue;
-    char fn[4096] = "";
-    GetMediaSourceFileName(src, fn, sizeof(fn));
-    if (fn[0]) g_foreignSources.insert(fn);
+    const std::string fn = takeSourceFile(GetMediaItemTake(item, t));
+    if (!fn.empty()) g_foreignSources.insert(fn);
   }
 }
 
@@ -3909,47 +3979,46 @@ static void internalizeExternalMedia() {
     for (int j = 0, ni = CountTrackMediaItems(tr); j < ni; ++j)
       if (MediaItem* item = GetTrackMediaItem(tr, j)) allItems.push_back(item);
   }
+  // Every take, and through section/reverse wrappers: a take that isn't the
+  // active one is in the item's chunk all the same.
   for (MediaItem* item : allItems) {
-    MediaItem_Take* take = GetActiveTake(item);
-    if (!take) continue;
-    PCM_source* src = GetMediaItemTake_Source(take);
-    if (!src) continue;
-    char fn[4096] = "";
-    GetMediaSourceFileName(src, fn, sizeof(fn));
-    if (!fn[0]) continue;  // in-project MIDI etc.
-    if (insideProject.count(fn)) continue;
-    std::error_code ec;
-    fs::path source = fsPath(fn);
-    fs::path rel = fs::relative(source, projDir, ec);
-    // A leading ".." component means the source lives outside the project
-    // folder. Compare the first *component* rather than a string prefix:
-    // path::native() is wide on Windows, and a directory literally named
-    // "..something" must not read as "outside".
-    const bool outside = !rel.empty() && *rel.begin() == fs::path("..");
-    if (!ec && !rel.empty() && !outside) {  // already inside
-      insideProject.insert(fn);
-      continue;
-    }
-    if (g_copyFailed.count(fn)) continue;
-    // Only what the local user brought in, and only a regular file (never a
-    // device, pipe or folder REAPER happens to report as a source).
-    if (g_foreignSources.count(fn)) continue;
-    if (!g_copyInFlight.count(fn) && !fs::is_regular_file(fs::status(source, ec))) continue;
-    if (g_copyInFlight.count(fn)) {
-      g_itemsAwaitingCopy[itemGuid(item)] = fn;  // still copying: keep it off the wire
-      continue;
-    }
+    for (int k = 0, nk = CountTakes(item); k < nk; ++k) {
+      const std::string fn = takeSourceFile(GetMediaItemTake(item, k));
+      if (fn.empty()) continue;  // in-project MIDI etc.
+      if (insideProject.count(fn)) continue;
+      std::error_code ec;
+      fs::path source = fsPath(fn);
+      fs::path rel = fs::relative(source, projDir, ec);
+      // A leading ".." component means the source lives outside the project
+      // folder. Compare the first *component* rather than a string prefix:
+      // path::native() is wide on Windows, and a directory literally named
+      // "..something" must not read as "outside".
+      const bool outside = !rel.empty() && *rel.begin() == fs::path("..");
+      if (!ec && !rel.empty() && !outside) {  // already inside
+        insideProject.insert(fn);
+        continue;
+      }
+      if (g_copyFailed.count(fn)) continue;
+      // Only what the local user brought in, and only a regular file (never a
+      // device, pipe or folder REAPER happens to report as a source).
+      if (g_foreignSources.count(fn)) continue;
+      if (!g_copyInFlight.count(fn) && !fs::is_regular_file(fs::status(source, ec))) continue;
+      if (g_copyInFlight.count(fn)) {
+        g_itemsAwaitingCopy[itemGuid(item)] = fn;  // still copying: keep it off the wire
+        continue;
+      }
 
-    if (destDir.empty()) destDir = mediaCopyDir(projDir);
-    g_copyInFlight.insert(fn);
-    g_itemsAwaitingCopy[itemGuid(item)] = fn;
-    // Paths stay UTF-8: they are compared against REAPER's own take filenames
-    // and reported back to the app. Only the fs calls get converted.
-    std::thread([srcPath = fsUtf8(source), dirPath = fsUtf8(destDir)] {
-      CopyResult r = copyIntoProject(srcPath, dirPath);
-      std::lock_guard<std::mutex> lk(g_copyMx);
-      g_copyDone.push_back(std::move(r));
-    }).detach();
+      if (destDir.empty()) destDir = mediaCopyDir(projDir);
+      g_copyInFlight.insert(fn);
+      g_itemsAwaitingCopy[itemGuid(item)] = fn;
+      // Paths stay UTF-8: they are compared against REAPER's own take filenames
+      // and reported back to the app. Only the fs calls get converted.
+      std::thread([srcPath = fsUtf8(source), dirPath = fsUtf8(destDir)] {
+        CopyResult r = copyIntoProject(srcPath, dirPath);
+        std::lock_guard<std::mutex> lk(g_copyMx);
+        g_copyDone.push_back(std::move(r));
+      }).detach();
+    }
   }
 
   if (repointed) UpdateArrange();
@@ -3981,7 +4050,8 @@ static void pinPlaceholderItems(Snapshot& snap) {
 // Last local line of defence before a changeset leaves this REAPER: no item
 // chunk may replace a file-backed source with an empty one (that is exactly
 // what a leaked placeholder looks like, and no REAPER editing gesture produces
-// it), and nothing about a standing placeholder is proposed at all. Judged
+// it; counted per source, so one blanked take of several is caught too), and
+// nothing about a standing placeholder is proposed at all. Judged
 // against `base`, the pre-capture baseline. Returns the filtered changeset
 // ("" when nothing is left). The Rust side repeats the check on both ends.
 static std::string guardMediaBlanking(const std::string& changeset, const Snapshot& base) {
@@ -3996,8 +4066,8 @@ static std::string guardMediaBlanking(const std::string& changeset, const Snapsh
     if (!drop && fields.is_object() && fields.contains("chunk") && fields["chunk"].is_string()) {
       const std::string& chunk = fields["chunk"].get_ref<const std::string&>();
       auto b = base.items.find(guid);
-      const bool hadFile = b != base.items.end() && chunkHasFileSource(b->second.chunk);
-      if (hadFile && chunkHasEmptySource(chunk) && !chunkHasFileSource(chunk)) {
+      const int hadFiles = b != base.items.end() ? countFileSources(b->second.chunk) : 0;
+      if (hadFiles > 0 && chunkHasEmptySource(chunk) && countFileSources(chunk) < hadFiles) {
         fields.erase("chunk");
         blocked = true;
         drop = fields.empty();
@@ -4641,16 +4711,6 @@ static constexpr std::chrono::milliseconds PEAK_TICK_BUDGET{8};
 static void queuePeakBuild(const std::string& guid) {
   // A new chunk may have brought new sources: (re)start the job.
   g_peakJobs[guid] = PeakJob{{}, {}, std::chrono::steady_clock::now()};
-}
-
-static PCM_source* rootSource(PCM_source* src) {
-  // Section/reverse wrappers build through the file source they wrap.
-  for (int guard = 0; src && guard < 8; ++guard) {
-    PCM_source* parent = GetMediaSourceParent(src);
-    if (!parent) break;
-    src = parent;
-  }
-  return src;
 }
 
 static void processPeakJobs() {
@@ -7113,23 +7173,21 @@ static json hostPrecheck() {
   int count = 0;
   const int n = CountMediaItems(nullptr);
   for (int i = 0; i < n; ++i) {
-    MediaItem_Take* take = GetActiveTake(GetMediaItem(nullptr, i));
-    if (!take) continue;
-    PCM_source* src = GetMediaItemTake_Source(take);
-    if (!src) continue;
-    char fn[4096] = "";
-    GetMediaSourceFileName(src, fn, sizeof(fn));
-    if (!fn[0]) continue;
-    std::error_code ec;
-    const fs::path source = fsPath(fn);
-    const fs::path rel = fs::relative(source, projDir, ec);
-    const bool outside = !rel.empty() && *rel.begin() == fs::path("..");
-    if (!ec && !rel.empty() && !outside) continue;  // already inside
-    if (!seen.insert(fn).second) continue;
-    ++count;
-    std::error_code sec;
-    const auto sz = fs::file_size(source, sec);
-    if (!sec) bytes += (uint64_t)sz;
+    MediaItem* item = GetMediaItem(nullptr, i);
+    for (int t = 0, nt = CountTakes(item); t < nt; ++t) {
+      const std::string fn = takeSourceFile(GetMediaItemTake(item, t));
+      if (fn.empty()) continue;
+      std::error_code ec;
+      const fs::path source = fsPath(fn);
+      const fs::path rel = fs::relative(source, projDir, ec);
+      const bool outside = !rel.empty() && *rel.begin() == fs::path("..");
+      if (!ec && !rel.empty() && !outside) continue;  // already inside
+      if (!seen.insert(fn).second) continue;
+      ++count;
+      std::error_code sec;
+      const auto sz = fs::file_size(source, sec);
+      if (!sec) bytes += (uint64_t)sz;
+    }
   }
 
   // Cloud-synced folders by their well-known path fragments.
