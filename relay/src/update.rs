@@ -17,7 +17,9 @@
 //! - A build that doesn't get as far as listening is dropped on the next start
 //!   and that version is never taken again (`TRYING_FILE`, `BAD_FILE`).
 //! - Only `run` ever starts the copy. The other commands, which an admin may
-//!   run as root, never execute a file the service user can write.
+//!   run as root, never execute a file the service user can write: `update`
+//!   run by anyone but the data dir's owner checks the build in a folder of
+//!   its own instead (`reports_version_apart`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -210,12 +212,64 @@ fn keep_dir_owner(_path: &Path, _dir: &Path) {
     }
 }
 
-fn make_private_executable(_path: &Path) {
+/// Writes a new file only its owner may read and run. Fails when something is
+/// already at `path`, a link included, so the file is the caller's own.
+fn write_new_executable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(_path, fs::Permissions::from_mode(0o700));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o700);
     }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Whether the folder belongs to whoever created `file` just now, i.e. to the
+/// caller. `sudo reamesh-relay update` is the case where it doesn't: the folder
+/// is the service user's, who could swap the file before it runs.
+fn caller_owns(_file: &Path, _dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::symlink_metadata(_file), fs::metadata(_dir)) {
+            (Ok(f), Ok(d)) => f.uid() == d.uid(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    true
+}
+
+/// `reports_version` on a copy in a new folder only the caller can reach.
+fn reports_version_apart(binary: &[u8], version: &str) -> anyhow::Result<()> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "reamesh-relay-update-{}-{nanos}",
+        std::process::id()
+    ));
+    // Not `create_dir_all`: a folder (or link) someone put there first fails.
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(&dir)
+        .with_context(|| format!("cannot create {}", dir.display()))?;
+    let copy = dir.join(BINARY_FILE);
+    let result = write_new_executable(&copy, binary)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| reports_version(&copy, version))
+        .with_context(|| format!("checked in {}", dir.display()));
+    let _ = fs::remove_dir_all(&dir);
+    result
 }
 
 /// Runs `binary --version` and looks for exactly `version`.
@@ -261,13 +315,20 @@ pub fn stage(
     keep_dir_owner(&dir, data);
     let tmp = dir.join(format!("{BINARY_FILE}.download"));
     let _ = fs::remove_file(&tmp);
-    fs::write(&tmp, binary)?;
-    make_private_executable(&tmp);
-    keep_dir_owner(&tmp, &dir);
-    if let Err(e) = reports_version(&tmp, version) {
+    write_new_executable(&tmp, binary)?;
+    // Run it where nobody else can replace it: here when this folder is the
+    // caller's own, in a private folder otherwise. Only then is it handed to
+    // the folder's owner.
+    let checked = if caller_owns(&tmp, &dir) {
+        reports_version(&tmp, version)
+    } else {
+        reports_version_apart(binary, version)
+    };
+    if let Err(e) = checked {
         let _ = fs::remove_file(&tmp);
         return Err(e);
     }
+    keep_dir_owner(&tmp, &dir);
     // In this order: a crash in between leaves a version file that names a
     // binary it doesn't match, and the signature check refuses that pair.
     discard_staged(data);
@@ -480,6 +541,41 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(stage(dir.path(), TEST_PUBKEY, "9.0.0", b"tampered", SIGNATURE).is_err());
         assert_eq!(staged_version(dir.path()), None);
+    }
+
+    #[test]
+    fn the_checked_file_is_always_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download");
+        write_new_executable(&path, b"one").unwrap();
+        assert!(caller_owns(&path, dir.path()));
+        // Something put there in the meantime is never written through.
+        assert!(write_new_executable(&path, b"two").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
+            let target = dir.path().join("elsewhere");
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(write_new_executable(&link, b"three").is_err());
+            assert!(!target.exists());
+        }
+    }
+
+    #[test]
+    fn the_private_check_runs_a_copy_and_leaves_nothing() {
+        // Not a program: it fails to start, and the folder is gone again.
+        let err = reports_version_apart(b"not a program", "9.0.0").unwrap_err();
+        let text = format!("{err:#}");
+        let dir = text
+            .split("checked in ")
+            .nth(1)
+            .and_then(|t| t.split(": ").next())
+            .unwrap();
+        assert!(dir.contains("reamesh-relay-update-"), "{text}");
+        assert!(!Path::new(dir).exists());
     }
 
     /// Puts files where `stage` would, without running anything.
