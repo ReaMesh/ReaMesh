@@ -92,7 +92,8 @@ pub fn app_running(dir: &Path) -> bool {
 }
 
 /// -1 / 0 / 1 for a < b / a == b / a > b; a pre-release sorts before its
-/// release.
+/// release, and its tag compares part by part with numbers as numbers
+/// (`beta.2` before `beta.10`), like the app's `compareVersions`.
 pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     fn split(v: &str) -> (Vec<u64>, Option<&str>) {
         let v = v.trim().trim_start_matches('v');
@@ -112,11 +113,32 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
             return x.cmp(&y);
         }
     }
+    use std::cmp::Ordering;
     match (pa, pb) {
-        (None, None) => std::cmp::Ordering::Equal,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (Some(x), Some(y)) => x.cmp(y),
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(x), Some(y)) => {
+            let (mut p, mut q) = (x.split('.'), y.split('.'));
+            loop {
+                match (p.next(), q.next()) {
+                    (None, None) => return Ordering::Equal,
+                    (None, Some(_)) => return Ordering::Less,
+                    (Some(_), None) => return Ordering::Greater,
+                    (Some(a), Some(b)) => {
+                        let order = match (a.parse::<u64>(), b.parse::<u64>()) {
+                            (Ok(a), Ok(b)) => a.cmp(&b),
+                            (Ok(_), Err(_)) => Ordering::Less,
+                            (Err(_), Ok(_)) => Ordering::Greater,
+                            (Err(_), Err(_)) => a.cmp(b),
+                        };
+                        if order != Ordering::Equal {
+                            return order;
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -507,6 +529,10 @@ mod tests {
         assert_eq!(compare_versions("1.3.0", "1.3.0"), Equal);
         assert_eq!(compare_versions("1.3", "1.3.0"), Equal);
         assert_eq!(compare_versions("1.4.0-beta.1", "1.4.0"), Less);
+        assert_eq!(compare_versions("1.5.0-beta.2", "1.5.0-beta.10"), Less);
+        assert_eq!(compare_versions("1.5.0-beta.10", "1.5.0-beta.9"), Greater);
+        assert_eq!(compare_versions("1.5.0-beta", "1.5.0-beta.1"), Less);
+        assert_eq!(compare_versions("1.5.0-beta.3", "1.5.0-beta.3"), Equal);
         assert_eq!(compare_versions("1.10.0", "1.9.0"), Greater);
         assert_eq!(compare_versions("v2.0.0", "1.99.0"), Greater);
     }

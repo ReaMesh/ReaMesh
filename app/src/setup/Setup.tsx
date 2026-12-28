@@ -313,9 +313,9 @@ function InstallAsk({
       <Heading title={t(title)} sub={sub} />
       <Group className="mt-5">
         <Row label={t("setupFolder")}>
-          <span className="truncate text-[12px] text-muted-foreground" title={info.dir}>
-            {info.dir}
-          </span>
+          <Hint label={info.dir} overflowOnly>
+            <span className="truncate text-[12px] text-muted-foreground">{info.dir}</span>
+          </Hint>
           {fresh && (
             <Button variant="ghost" size="sm" className="h-7 shrink-0 px-2.5 text-[12px]" onClick={onPick}>
               {t("change")}
