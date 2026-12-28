@@ -113,6 +113,53 @@ fn ctl_server_refuses_clients_without_the_token() {
 }
 
 #[test]
+fn clients_without_the_token_cannot_take_every_slot() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let port = reamesh::reamesh_ctl_start();
+    assert_ne!(port, 0, "ctl server failed to bind");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async move {
+        // As many silent connections as the server has sockets, all kept open
+        // on this side. Each is greeted; only a few are allowed to stay.
+        let mut idle = Vec::new();
+        for _ in 0..16 {
+            let (mut ws, _) = tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio_tungstenite::connect_async(request(port, None)),
+            )
+            .await
+            .expect("connect timed out")
+            .expect("connect without a token failed");
+            let hello = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("no greeting");
+            assert!(matches!(hello, Some(Ok(Message::Text(_)))), "{hello:?}");
+            idle.push(ws);
+        }
+        // The app still gets in.
+        let (mut ws, _) = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio_tungstenite::connect_async(authed(port)),
+        )
+        .await
+        .expect("connect timed out")
+        .expect("the app was shut out by idle connections");
+        let hello = tokio::time::timeout(Duration::from_secs(5), ws.next())
+            .await
+            .expect("no greeting");
+        let Some(Ok(Message::Text(text))) = hello else {
+            panic!("unexpected greeting {hello:?}")
+        };
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["auth"], true);
+        drop(idle);
+    });
+}
+
+#[test]
 fn ctl_server_round_trip() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let port = reamesh::reamesh_ctl_start();

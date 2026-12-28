@@ -9919,7 +9919,8 @@ pub extern "C" fn reamesh_peer_count(handle: *mut Reamesh) -> u32 {
         return 0;
     }
     let r = unsafe { &*handle };
-    r.connected_peers() as u32
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.connected_peers() as u32))
+        .unwrap_or(0)
 }
 
 /// Everyone visibly in the session, self first, as a JSON array of
@@ -9962,10 +9963,12 @@ pub extern "C" fn reamesh_locked_entities(handle: *mut Reamesh) -> *mut c_char {
 /// app through the control server rather than called directly.
 #[unsafe(no_mangle)]
 pub extern "C" fn reamesh_set_profile(name: *const c_char, color: *const c_char) {
-    set_profile(
-        &cstr_arg(name).unwrap_or_default(),
-        &cstr_arg(color).unwrap_or_default(),
-    );
+    let _ = std::panic::catch_unwind(|| {
+        set_profile(
+            &cstr_arg(name).unwrap_or_default(),
+            &cstr_arg(color).unwrap_or_default(),
+        )
+    });
 }
 
 /// Set the local user's currently-focused track GUID, gossiped on the presence
@@ -9973,7 +9976,7 @@ pub extern "C" fn reamesh_set_profile(name: *const c_char, color: *const c_char)
 /// string to clear it. Called by the extension each tick.
 #[unsafe(no_mangle)]
 pub extern "C" fn reamesh_set_focus(guid: *const c_char) {
-    set_focus(&cstr_arg(guid).unwrap_or_default());
+    let _ = std::panic::catch_unwind(|| set_focus(&cstr_arg(guid).unwrap_or_default()));
 }
 
 /// Set the local user's live presence from a JSON blob `{"focus","play"}`,
@@ -9983,7 +9986,7 @@ pub extern "C" fn reamesh_set_focus(guid: *const c_char) {
 /// fields reset to empty/zero.
 #[unsafe(no_mangle)]
 pub extern "C" fn reamesh_set_presence(json: *const c_char) {
-    set_presence(&cstr_arg(json).unwrap_or_default());
+    let _ = std::panic::catch_unwind(|| set_presence(&cstr_arg(json).unwrap_or_default()));
 }
 
 /// Register the file this install's network identity is persisted in (usually
@@ -9995,7 +9998,7 @@ pub extern "C" fn reamesh_set_presence(json: *const c_char) {
 #[unsafe(no_mangle)]
 pub extern "C" fn reamesh_identity_init(path: *const c_char) {
     let Some(p) = cstr_arg(path) else { return };
-    set_identity_path(&p);
+    let _ = std::panic::catch_unwind(|| set_identity_path(&p));
 }
 
 /// Set the session-meta blob (JSON: track count + plugin list) the hosted
@@ -10187,7 +10190,9 @@ pub extern "C" fn reamesh_free_string(s: *mut c_char) {
 #[unsafe(no_mangle)]
 pub extern "C" fn reamesh_shutdown(handle: *mut Reamesh) {
     if !handle.is_null() {
-        unsafe { drop(Box::from_raw(handle)) };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            drop(Box::from_raw(handle))
+        }));
     }
 }
 

@@ -71,6 +71,11 @@ const OUTBOUND_CAP: usize = 256;
 /// Concurrent connections (open sockets, handshaking or upgraded). The app
 /// keeps one per window; the rest is headroom for a restart's overlap.
 const MAX_CLIENTS: usize = 16;
+/// How many of those may be connections without the token. Such a connection
+/// stays as long as it likes (an app of another build showing its update
+/// screen), so it gets a small share and can never take the slots the app
+/// itself needs.
+const MAX_GREETING_ONLY: usize = 4;
 /// A handshake that hasn't completed by then is dropped, so a socket that
 /// never speaks can't hold a connection slot.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -215,6 +220,8 @@ struct CtlShared {
     token: Mutex<Option<String>>,
     /// Open sockets, for `MAX_CLIENTS`.
     open: AtomicUsize,
+    /// Those of them that came without the token, for `MAX_GREETING_ONLY`.
+    greeting_only: AtomicUsize,
 }
 
 type ClientTx = tokio::sync::mpsc::Sender<String>;
@@ -246,6 +253,7 @@ pub fn start() -> u16 {
         port: AtomicU16::new(0),
         token: Mutex::new(None),
         open: AtomicUsize::new(0),
+        greeting_only: AtomicUsize::new(0),
     });
     let (port_tx, port_rx) = std_mpsc::channel();
     {
@@ -407,6 +415,14 @@ impl Drop for Slot {
     }
 }
 
+/// The same for a `MAX_GREETING_ONLY` slot.
+struct GreetingSlot(Arc<CtlShared>);
+impl Drop for GreetingSlot {
+    fn drop(&mut self) {
+        self.0.greeting_only.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<CtlShared>) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -493,6 +509,11 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<CtlShared>) 
                 // Greeting only: everything it sends is ignored until it
                 // goes away.
                 if ws_tx.send(Message::Text(hello.into())).await.is_err() {
+                    return;
+                }
+                // Past its share it is greeted and closed.
+                let _greeting = GreetingSlot(shared.clone());
+                if shared.greeting_only.fetch_add(1, Ordering::Relaxed) >= MAX_GREETING_ONLY {
                     return;
                 }
                 while let Some(Ok(msg)) = ws_rx.next().await {
