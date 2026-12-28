@@ -1657,9 +1657,10 @@ fn ctl_token_accepted(port: u16, token: &str) -> bool {
 // ---------- network identity reset ----------
 
 /// Delete the persisted per-install network identity
-/// (`<resource>/reamesh-identity.key`). A live session keeps its identity
-/// until it ends; the next session start mints a fresh one. Returns whether a
-/// stored identity existed.
+/// (`<resource>/reamesh-identity.key`, and the `reamesh-identity.<n>.key` a
+/// second or later REAPER running at the same time keeps). A live session
+/// keeps its identity until it ends; the next session start mints a fresh one.
+/// Returns whether a stored identity existed.
 #[tauri::command]
 fn reset_network_identity(app: AppHandle) -> Result<bool, String> {
     do_reset_identity(&app)
@@ -1667,12 +1668,40 @@ fn reset_network_identity(app: AppHandle) -> Result<bool, String> {
 
 fn do_reset_identity(app: &AppHandle) -> Result<bool, String> {
     let dir = resource_dir(&load_custom_path(app))?;
-    let path = dir.join("reamesh-identity.key");
-    if !path.is_file() {
-        return Ok(false);
+    remove_identity_files(&dir).map_err(|e| e.to_string())
+}
+
+/// Whether `name` is an identity key file: `reamesh-identity.key`, or
+/// `reamesh-identity.<n>.key` of a further instance. Their `.lock` siblings,
+/// which running instances hold, are not.
+fn is_identity_key(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("reamesh-identity.") else {
+        return false;
+    };
+    match rest.strip_suffix("key") {
+        Some("") => true,
+        Some(slot) => slot
+            .strip_suffix('.')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
     }
-    fs::remove_file(&path).map_err(|e| e.to_string())?;
-    Ok(true)
+}
+
+fn remove_identity_files(dir: &Path) -> std::io::Result<bool> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut removed = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_name().to_str().is_some_and(is_identity_key) && path.is_file() {
+            fs::remove_file(&path)?;
+            removed = true;
+        }
+    }
+    Ok(removed)
 }
 
 // ---------- joined projects ----------
@@ -2735,6 +2764,28 @@ mod native_overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_identity_reset_takes_every_instance_key_and_no_lock() {
+        let dir = std::env::temp_dir().join(format!("reamesh-identity-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let keep = ["reamesh-identity.key.lock", "reamesh-identity.2.key.lock", "reamesh-identity.x.key", "reaper.ini"];
+        let gone = ["reamesh-identity.key", "reamesh-identity.2.key", "reamesh-identity.8.key"];
+        for name in keep.iter().chain(&gone) {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        assert!(remove_identity_files(&dir).unwrap());
+        for name in keep {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        for name in gone {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
+        // Nothing left to reset, and a folder that isn't there is no error.
+        assert!(!remove_identity_files(&dir).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(!remove_identity_files(&dir).unwrap());
+    }
 
     #[test]
     fn a_joined_folder_is_a_bare_name_inside_the_root() {
