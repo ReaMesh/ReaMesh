@@ -2779,6 +2779,24 @@ impl Reamesh {
         if !resend.is_empty() {
             self.publish_proposal(&JsonValue::Object(resend));
         }
+        // Whoever is behind a deletion taken back or refused, the entity is gone
+        // in REAPER. The doc still has its fields, so they aren't in the
+        // difference, and without them nothing could bring it back.
+        for (section, entities) in diff.iter_mut() {
+            let Some(entities) = entities.as_object_mut() else { continue };
+            for (id, fields) in entities.iter_mut() {
+                let Some(fields) = fields.as_object_mut() else { continue };
+                if fields.get("present") != Some(&JsonValue::Bool(true)) {
+                    continue;
+                }
+                for (key, value) in new_state.get(section).and_then(|s| s.get(id)).into_iter().flatten() {
+                    let own = (section.clone(), id.clone(), key.clone());
+                    if !fields.contains_key(key) && !ds.pending.contains_key(&own) {
+                        fields.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
         // Drop empty entities, then empty sections.
         for (_, section) in diff.iter_mut() {
             if let Some(s) = section.as_object_mut() {

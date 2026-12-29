@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use reamesh::Reamesh;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const KICK_SIZE: usize = 2 * 1024 * 1024 + 12345; // >1 chunk, not chunk-aligned
 
@@ -1230,6 +1230,65 @@ fn track_delete_propagates_as_tombstone() {
     }));
     // Tombstone, not removal: identity must survive in the doc.
     assert_eq!(field(&client.snapshot_json(), "{T4}", "present"), false);
+
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+/// Undoing a deletion changes nothing but `present` in the doc, and whoever has
+/// deleted the track and the item along with it needs all of them again.
+#[test]
+fn a_deletion_taken_back_arrives_with_everything() {
+    let project = temp_dir("proj-undelete");
+    let staging = temp_dir("staging-undelete");
+    make_project(&project);
+    let (owner, client) = establish("undelete-test", &project, &staging);
+
+    let all = r#"{"tracks":{"{T5}":{"present":true,"index":0,"name":"Gtr"}},
+        "items":{"{I5}":{"present":true,"track":"{T5}","chunk":"<ITEM\nPOSITION 1\n>\n"}}}"#;
+    let gone = r#"{"tracks":{"{T5}":{"present":false}},"items":{"{I5}":{"present":false}}}"#;
+    // The track and the item as the next changeset with either of them has them.
+    let next = |peer: &Reamesh, there: bool| -> Value {
+        let mut got = json!({});
+        let arrived = wait_until(Duration::from_secs(10), || {
+            let list: Value = serde_json::from_str(&peer.drain_remote()).unwrap();
+            for cs in list.as_array().unwrap() {
+                for (section, id) in [("tracks", "{T5}"), ("items", "{I5}")] {
+                    if cs[section][id]["present"] == there {
+                        got[section] = cs[section][id].clone();
+                    }
+                }
+            }
+            got["tracks"].is_object() && got["items"].is_object()
+        });
+        assert!(arrived, "nothing about the track and the item: {got}");
+        got
+    };
+    let whole = |got: &Value| {
+        assert_eq!(got["tracks"]["name"], "Gtr", "{got}");
+        assert_eq!(got["items"]["track"], "{T5}", "{got}");
+        assert_eq!(got["items"]["chunk"], "<ITEM\nPOSITION 1\n>\n", "{got}");
+    };
+
+    owner.push_local(all);
+    whole(&next(&client, true));
+    owner.push_local(gone);
+    next(&client, false);
+    owner.push_local(all);
+    whole(&next(&client, true));
+
+    // The host still holds the lock, so the guest's deletion is refused.
+    client.push_local(gone);
+    whole(&next(&client, true));
+
+    // The other way round, once the lock has lapsed.
+    std::thread::sleep(Duration::from_millis(2300));
+    client.push_local(gone);
+    next(&owner, false);
+    client.push_local(all);
+    whole(&next(&owner, true));
 
     drop(client);
     drop(owner);
