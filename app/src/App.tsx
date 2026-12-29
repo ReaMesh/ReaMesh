@@ -9,10 +9,9 @@ import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
 import { PeerAvatar } from "@/components/PeerAvatar";
 import { TitleBar } from "@/components/TitleBar";
-import { Disconnected } from "@/screens/Disconnected";
+import { BeforeReaper } from "@/screens/BeforeReaper";
 import { Lobby } from "@/screens/Lobby";
 import { Downloading } from "@/screens/Downloading";
-import { Onboarding } from "@/screens/Onboarding";
 import { Outdated } from "@/screens/Outdated";
 import { Session } from "@/screens/Session";
 import { Settings } from "@/screens/Settings";
@@ -32,6 +31,7 @@ import { noteStarAskFrame } from "@/lib/starAsk";
 import { takeLockExplain } from "@/lib/lockExplain";
 import { saveCopyAs } from "@/lib/savedCopies";
 import { pluginStatus, useInstalledPlugins } from "@/lib/plugins";
+import { getProfile } from "@/lib/profile";
 import { isInviteLink } from "@/lib/ticket";
 import { isRelayCode } from "@/lib/relay";
 import { offerRelayLink } from "@/lib/relayLink";
@@ -494,6 +494,18 @@ export default function App() {
   }, []);
   const holdBlank = launchGrace && !state && lastLive.current == null;
 
+  // The first-run setup opens while the extension isn't installed and no
+  // REAPER answers, and stays until it says it is done: installing is a step
+  // of it, not its end. Someone who already has a name gets the launch grace
+  // first, since their REAPER may be about to answer.
+  const missing = !!reaper && !reaper.installed && !state;
+  const [setup, setSetup] = useState(false);
+  const [setups, setSetups] = useState(0);
+  if (!setup && missing && (!launchGrace || !getProfile().name.trim())) {
+    setSetup(true);
+    setSetups(setups + 1);
+  }
+
   // Hold the Disconnected screen briefly after REAPER answers so its
   // success animation finishes before the lobby appears. `waiting` matches
   // the render condition below.
@@ -505,7 +517,7 @@ export default function App() {
     reaper !== undefined &&
     !holdBlank &&
     !state &&
-    !(reaper && !reaper.installed);
+    !setup;
   const [foundBeat, setFoundBeat] = useState(false);
   // Detect the waiting-to-connected transition during render. This avoids a
   // one-frame trip through the lobby that would replay the entire entrance.
@@ -650,8 +662,11 @@ export default function App() {
     setSessionState(mode === "hosting", inSession ? (port ?? null) : null);
   }, [mode, inSession, port]);
 
-  // Run onboarding until the bundled extension is installed. Skip the gate
-  // while the check is pending and in plain-browser development.
+  // A REAPER that answered but can't be used as it is has its own screen; the
+  // setup can't help there.
+  if (setup && state && (unsupported || skew !== "same" || inSession || mode === "downloading")) setSetup(false);
+
+  // No setup while the check is pending or in plain-browser development.
   let screen: { key: string; node: React.ReactNode };
   if (creditsOpen) {
     screen = { key: "credits", node: <Credits onBack={() => setCreditsOpen(false)} /> };
@@ -668,16 +683,25 @@ export default function App() {
         />
       ),
     };
-  } else if (reaper === undefined || (holdBlank && !(reaper && !reaper.installed))) {
+  } else if (!setup && (reaper === undefined || holdBlank)) {
     screen = { key: "checking", node: null };
-  } else if (foundBeat) {
-    screen = { key: "disconnected", node: <Disconnected found /> };
-  } else if (reaper && !reaper.installed && !state) {
-    screen = { key: "onboarding", node: <Onboarding status={reaper} /> };
-  } else if (!state) {
+  } else if (setup || foundBeat || !state) {
     screen = {
       key: "disconnected",
-      node: <Disconnected closed={reaperClosed} closedWasSession={closedWasSession} />,
+      node: (
+        <BeforeReaper
+          setup={(setup && reaper) || null}
+          connected={hasState}
+          onSetupDone={() => {
+            setSetup(false);
+            // It answered before there was any waiting: the finish still plays.
+            if (hasState) setFoundBeat(true);
+          }}
+          found={foundBeat}
+          closed={reaperClosed}
+          closedWasSession={closedWasSession}
+        />
+      ),
     };
   } else if (unsupported) {
     screen = { key: "outdated", node: <Outdated info={unsupported} /> };
@@ -777,9 +801,10 @@ export default function App() {
       <AnimatePresence mode="wait">
         <motion.main
           // The waiting screen keeps one key while REAPER answers (the port
-          // appears at that moment): the same spinner closes into a blue ring
-          // instead of the screen remounting and fading a new one in.
-          key={screen.key === "disconnected" ? screen.key : screen.key + (port ?? "")}
+          // appears at that moment): the same spinner pours into the R instead
+          // of the screen remounting and fading a new one in. A setup opens as
+          // a new screen and shares its key with the waiting after it.
+          key={screen.key + (screen.key === "disconnected" ? setups : (port ?? ""))}
           className="flex min-h-0 flex-1 flex-col"
           // The old screen goes out of focus quickly and the new one comes
           // into focus on the swap spring, so the window is barely empty in

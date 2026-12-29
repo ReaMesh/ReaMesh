@@ -660,7 +660,7 @@ export function Settings({
     setBusy(true);
     try {
       await installExtension();
-      await refreshStatus(); // installExtension no longer publishes; refresh the badge
+      await refreshStatus();
       toast.success(t(instance ? "extInstalledToast" : "extInstalledIdleToast"));
     } catch (e) {
       toast.error(String(e));

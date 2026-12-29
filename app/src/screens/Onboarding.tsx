@@ -1,164 +1,115 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, ExternalLink } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
+import { ChevronLeft, ExternalLink } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { RMark } from "@/components/RMark";
 import { FirewallNotice } from "@/components/FirewallNotice";
-import { Group } from "@/components/Group";
 import { PathField } from "@/components/PathField";
+import { ProfileFields } from "@/components/ProfileEditor";
+import { ProjectPicture, type Phase } from "@/components/ProjectPicture";
+import { SwapText } from "@/components/Swap";
 import { t } from "@/lib/i18n";
-import {
-  installExtension,
-  refreshStatus,
-  setReaperPath,
-  type ReaperStatus,
-} from "@/lib/install";
+import { installExtension, refreshStatus, setReaperPath, type ReaperStatus } from "@/lib/install";
+import { useProfile } from "@/lib/profile";
+import { showReaper, useReaper } from "@/lib/reaper";
 import { cn } from "@/lib/utils";
 
-// First-run setup as one checklist: find REAPER, install the extension,
-// restart (or open) REAPER. All three steps stay visible; only the current one opens.
+// First-run setup in three steps: what ReaMesh is, who you are, and REAPER.
+// The last one asks only for what REAPER needs next and moves on by itself:
+// found, extension installed, restarted. Once REAPER starts with the extension,
+// the waiting screen has the rest (BeforeReaper).
+
+const STEPS = ["welcome", "you", "reaper"] as const;
 
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
+const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
-/** Unfolds and folds its content on the spring. Spacing lives inside the
- *  content (padding, not a gap or margin), so it travels with the fold. */
-function Fold({ show, children }: { show: boolean; children: React.ReactNode }) {
-  return (
-    <AnimatePresence initial={false}>
-      {show && (
-        <motion.div
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: "auto", opacity: 1 }}
-          exit={{ height: 0, opacity: 0 }}
-          transition={FOLD}
-          className="overflow-hidden"
-        >
-          {children}
-        </motion.div>
-      )}
-    </AnimatePresence>
-  );
-}
+const LOCATE_POLL_MS = 2000;
 
-// The header and the checklist rise in one after the other on first show.
-const enter = {
-  hidden: { opacity: 0, y: 8 },
-  shown: { opacity: 1, y: 0, transition: { duration: 0.32, ease: "easeOut" } },
-} as const;
-
-function Step({
-  n,
-  state,
-  title,
-  children,
-}: {
-  n: number;
-  state: "done" | "current" | "todo";
-  title: string;
-  children?: React.ReactNode;
-}) {
-  return (
-    <li className="flex gap-3 px-3 py-3">
-      <span
-        aria-hidden="true"
-        className={cn(
-          "mt-px grid size-[22px] shrink-0 place-items-center rounded-full text-[11px] font-semibold tabular-nums transition-colors duration-300",
-          state === "done" && "bg-foreground/10 text-foreground",
-          state === "current" && "bg-foreground text-background",
-          state === "todo" && "bg-white/[0.07] text-muted-foreground",
-        )}
-      >
-        <AnimatePresence initial={false}>
-          <motion.span
-            key={state === "done" ? "done" : "n"}
-            className="col-start-1 row-start-1"
-            initial={{ opacity: 0, scale: 0.4 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.4 }}
-            transition={{ type: "spring", stiffness: 500, damping: 26 }}
-          >
-            {state === "done" ? <Check className="size-3" strokeWidth={3} /> : n}
-          </motion.span>
-        </AnimatePresence>
-      </span>
-      <div className="min-w-0 flex-1">
-        <h2
-          className={cn(
-            "grid text-[13px] leading-[22px] font-semibold transition-colors duration-300",
-            state === "todo" && "text-muted-foreground",
-          )}
-        >
-          <AnimatePresence initial={false}>
-            <motion.span
-              key={title}
-              className="col-start-1 row-start-1"
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.2, ease: "easeOut" }}
-            >
-              {title}
-            </motion.span>
-          </AnimatePresence>
-        </h2>
-        <Fold show={state !== "todo" && !!children}>
-          <div className="pt-2.5">{children}</div>
-        </Fold>
-      </div>
-    </li>
-  );
-}
-
-/** Whether REAPER is running, polled while the setup is on screen. Unknown
- *  (no backend, or no answer yet) reads as running, the common case. */
-function useReaperRunning(): boolean {
-  const [running, setRunning] = useState(true);
-  useEffect(() => {
-    let alive = true;
-    const check = () =>
-      invoke<boolean>("reaper_running")
-        .then((v) => {
-          if (alive) setRunning(v);
-        })
-        .catch(() => {});
-    check();
-    const id = setInterval(check, 1500);
-    return () => {
-      alive = false;
-      clearInterval(id);
-    };
+/** As tall as its content, gliding to a new height instead of jumping. */
+function Glide({ children }: { children: ReactNode }) {
+  const inner = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number | "auto">("auto");
+  useLayoutEffect(() => {
+    const el = inner.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setHeight(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
   }, []);
-  return running;
+  return (
+    <motion.div
+      className="shrink-0"
+      // Clips what doesn't fit yet, but not the rings around fields and swatches.
+      style={{ clipPath: "inset(0 -8px -6px)" }}
+      initial={false}
+      animate={{ height }}
+      transition={FOLD}
+    >
+      <div ref={inner}>{children}</div>
+    </motion.div>
+  );
 }
 
-export function Onboarding({ status }: { status: ReaperStatus }) {
-  // Local "installed just now" flag so the last step stays visible until
-  // Finish refreshes the status and the App-level gate moves on. Dev-only:
-  // ?step=done jumps straight to it for preview (see the ?mock=onboarding
-  // harness in main.tsx).
-  const [done, setDone] = useState(
-    import.meta.env.DEV &&
-      new URLSearchParams(window.location.search).get("step") === "done",
-  );
+export function Onboarding({
+  status,
+  connected,
+  onDone,
+}: {
+  status: ReaperStatus;
+  /** A running REAPER has answered. */
+  connected: boolean;
+  /** REAPER is starting or has answered; `tile` is where the picture's R is. */
+  onDone: (tile?: DOMRect) => void;
+}) {
+  const profile = useProfile();
+  const name = profile.name.trim();
+  // Whoever has a name has been here before: only REAPER is left to set up.
+  const [intro] = useState(!name);
+  const [step, setStep] = useState(intro ? 0 : 2);
   const [busy, setBusy] = useState(false);
-  const reaperRunning = useReaperRunning();
-  const found = status.reaperFound;
+  const { need, launch } = useReaper(status.installed);
+
+  const over = step === 2 && (connected || (status.installed && need === "wait"));
+  const now: Phase =
+    step < 2
+      ? (["welcome", "you"] as const)[step]
+      : status.installed && (need === "open" || need === "restart")
+        ? need
+        : status.reaperFound
+          ? "install"
+          : "locate";
+  // It leaves with the page it had.
+  const last = useRef(now);
+  if (!over) last.current = now;
+  const phase = last.current;
+
+  const tile = useRef<HTMLDivElement>(null);
+  const done = useRef(onDone);
+  done.current = onDone;
+  useLayoutEffect(() => {
+    if (over) done.current(tile.current?.getBoundingClientRect());
+  }, [over]);
+
+  // REAPER may turn up at any moment: nobody has to press "check again".
+  useEffect(() => {
+    if (phase !== "locate") return;
+    const id = setInterval(refreshStatus, LOCATE_POLL_MS);
+    return () => clearInterval(id);
+  }, [phase]);
 
   const pick = async () => {
     const dir = await open({ directory: true, title: t("locateReaperFolder") });
-    if (typeof dir === "string") {
-      try {
-        await setReaperPath(dir);
-      } catch (e) {
-        toast.error(String(e));
-        return;
-      }
-      await refreshStatus();
+    if (typeof dir !== "string") return;
+    try {
+      await setReaperPath(dir);
+    } catch (e) {
+      toast.error(String(e));
+      return;
     }
+    await refreshStatus();
   };
   const install = async () => {
     // Installing takes a moment at most, so the button shows no busy state;
@@ -167,101 +118,145 @@ export function Onboarding({ status }: { status: ReaperStatus }) {
     setBusy(true);
     try {
       await installExtension();
-      setDone(true);
+      await refreshStatus();
     } catch (e) {
       toast.error(String(e));
     } finally {
       setBusy(false);
     }
   };
+  const forward = () => name && setStep(2);
+
+  const folder = (
+    <PathField
+      path={status.resourcePath}
+      action={
+        <Button variant="ghost" size="sm" className="h-7 shrink-0 px-2.5 text-[12px]" onClick={pick}>
+          {t("change")}
+        </Button>
+      }
+    />
+  );
+  const firewall = <FirewallNotice className="items-center text-center" />;
+  const page: { title: string; body: string; below?: ReactNode; label: string; act: () => void } = {
+    welcome: { title: t("welcome"), body: t("tagline"), label: t("getStarted"), act: () => setStep(1) },
+    you: {
+      title: t("yourNameTitle"),
+      body: t("yourNameBody"),
+      below: <ProfileFields large autoFocus onDone={forward} />,
+      label: t("next"),
+      act: forward,
+    },
+    locate: {
+      title: t("reaperNotFound"),
+      body: t("reaperNotFoundBody"),
+      below: folder,
+      label: t("downloadReaper"),
+      act: () => openUrl("https://www.reaper.fm/download.php"),
+    },
+    install: {
+      title: t("connectReaper"),
+      body: t("connectReaperBody"),
+      below: (
+        <>
+          {folder}
+          {!status.isReaperDir && (
+            <p className="pt-2 text-[12px] leading-normal text-amber-500">{t("notReaperDirWarning")}</p>
+          )}
+        </>
+      ),
+      label: t("installExtension"),
+      act: install,
+    },
+    restart: {
+      title: t("restartReaperStep"),
+      body: t("restartReaperBody"),
+      below: firewall,
+      label: t("reaperBusyShow"),
+      act: showReaper,
+    },
+    open: {
+      title: t("allSet"),
+      body: t("openReaperBody"),
+      below: firewall,
+      label: t("openReaper"),
+      act: launch,
+    },
+  }[phase];
 
   return (
-    <motion.div
-      className="flex flex-1 flex-col [justify-content:safe_center] gap-5 overflow-y-auto px-4 pb-6"
-      initial="hidden"
-      animate="shown"
-      transition={{ staggerChildren: 0.07, delayChildren: 0.05 }}
-    >
-      <motion.div className="space-y-3 px-1" variants={{ hidden: {}, shown: {} }} transition={{ staggerChildren: 0.07 }}>
-        <motion.div variants={enter}>
-          <RMark height={40} />
-        </motion.div>
-        <motion.div className="space-y-1" variants={enter}>
-          <h1 className="text-[21px] leading-tight font-semibold tracking-[-0.015em]">{t("welcome")}</h1>
-          <p className="text-[13px] text-muted-foreground">{t("tagline")}</p>
-        </motion.div>
-      </motion.div>
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      <ProjectPicture
+        phase={phase}
+        me={{ name: name || t("youBadge"), color: profile.color }}
+        tile={tile}
+        className="max-h-[110vw] min-h-[132px] flex-1"
+      />
 
-      <motion.div variants={enter}>
-        <Group>
-          <ol className="divide-y divide-white/[0.07]">
-            <Step
-              n={1}
-              state={found ? "done" : "current"}
-              title={found ? t("reaperFound") : t("reaperNotFound")}
+      <div aria-live="polite" className="shrink-0 px-6 pt-5">
+        <Glide>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={phase}
+              className={cn("text-center", step === 2 && "min-h-[122px]")}
+              initial={{ opacity: 0, y: 4, filter: "blur(4px)" }}
+              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+              exit={{ opacity: 0, filter: "blur(4px)", transition: { duration: 0.12, ease: EASE_OUT } }}
+              transition={{ duration: 0.28, ease: EASE_OUT }}
             >
-              <PathField
-                path={status.resourcePath}
-                action={
-                  <Button variant="ghost" size="sm" className="h-7 shrink-0 px-2.5 text-[12px]" onClick={pick}>
-                    {t("change")}
-                  </Button>
-                }
+              <h1 className="text-[22px] leading-7 font-semibold tracking-[-0.015em] text-balance">{page.title}</h1>
+              <p className="mt-1.5 text-[13px] leading-5 text-balance text-muted-foreground">{page.body}</p>
+              {page.below && <div className="pt-4 text-left">{page.below}</div>}
+            </motion.div>
+          </AnimatePresence>
+        </Glide>
+      </div>
+
+      <div className="mt-auto shrink-0 px-4 pb-4">
+        <div aria-hidden="true" className="flex h-[42px] items-center justify-center gap-1.5">
+          {intro &&
+            STEPS.map((s, i) => (
+              <span
+                key={s}
+                className={cn(
+                  "size-1.5 rounded-full transition-colors duration-300",
+                  i === step ? "bg-foreground" : "bg-foreground/20",
+                )}
               />
-              <Fold show={!found}>
-                <div className="flex gap-2 pt-2.5">
-                  <Button
-                    size="sm"
-                    className="h-8 flex-1 gap-1.5 text-[12px]"
-                    onClick={() => openUrl("https://www.reaper.fm/download.php")}
-                  >
-                    {t("downloadReaper")}
-                    <ExternalLink className="size-3" aria-hidden="true" />
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="h-8 flex-1 text-[12px]"
-                    onClick={() => refreshStatus()}
-                  >
-                    {t("checkAgain")}
-                  </Button>
-                </div>
-              </Fold>
-            </Step>
-            <Step
-              n={2}
-              state={done ? "done" : found ? "current" : "todo"}
-              title={done ? t("allSet") : t("installExtTitle")}
-            >
-              {!done && (
-                <>
-                  <Fold show={!status.isReaperDir}>
-                    <p className="pb-2.5 text-[12px] leading-normal text-amber-500">{t("notReaperDirWarning")}</p>
-                  </Fold>
-                  <Button
-                    size="sm"
-                    className="h-8 w-full text-[13px]"
-                    onClick={install}
-                  >
-                    {t("installExtension")}
-                  </Button>
-                </>
-              )}
-            </Step>
-            <Step
-              n={3}
-              state={done ? "current" : "todo"}
-              title={reaperRunning ? t("restartReaperStep") : t("openReaper")}
-            >
-              <FirewallNotice className="pb-2.5" />
-              <Button size="sm" className="h-8 w-full text-[13px]" onClick={() => refreshStatus()}>
-                {t("finish")}
-              </Button>
-            </Step>
-          </ol>
-        </Group>
-      </motion.div>
-    </motion.div>
+            ))}
+        </div>
+        <div className="flex">
+          <AnimatePresence initial={false}>
+            {intro && step > 0 && (
+              <motion.div
+                key="back"
+                className="shrink-0"
+                initial={{ width: 0, opacity: 0 }}
+                animate={{ width: 44, opacity: 1 }}
+                exit={{ width: 0, opacity: 0 }}
+                transition={FOLD}
+              >
+                <Button
+                  variant="secondary"
+                  size="icon"
+                  aria-label={t("back")}
+                  onClick={() => setStep(step - 1)}
+                >
+                  <ChevronLeft aria-hidden="true" />
+                </Button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+          <Button
+            className="relative min-w-0 flex-1"
+            disabled={phase === "you" && !name}
+            onClick={page.act}
+          >
+            <SwapText value={page.label}>{page.label}</SwapText>
+            {phase === "locate" && <ExternalLink className="size-3.5" aria-hidden="true" />}
+          </Button>
+        </div>
+      </div>
+    </div>
   );
 }

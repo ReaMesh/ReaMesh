@@ -6,6 +6,7 @@ import { initLanguage } from "./lib/i18n";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HintProvider } from "./components/Hint";
 import { isLinux } from "./lib/platform";
+import { PROTO } from "./lib/version";
 
 // Three entry points share this bundle. The floating presence HUD is opened as
 // a separate Tauri window pointed at `index.html?overlay=1&port=<n>`, the macOS
@@ -22,13 +23,23 @@ if (import.meta.env.DEV && params.get("raf") === "shim") {
   window.cancelAnimationFrame = (id) => clearTimeout(id);
 }
 
-// Mock enough of Tauri to preview onboarding in a plain browser. The flag flips
-// after installation so the complete flow can be tested without REAPER.
+// Mock enough of Tauri to walk through the first-run setup in a plain browser,
+// without REAPER: installing, quitting ("Show REAPER") and opening it change the
+// mocked machine as they would the real one, and once opened it answers. `step` =
+// locate | restart | open | wait starts further on.
 if (import.meta.env.DEV && params.get("mock") === "onboarding") {
-  let installed = false;
+  const step = params.get("step");
+  let installed = step === "restart" || step === "open" || step === "wait";
+  let running = step !== "open";
+  let stale = step !== "wait"; // the running REAPER started before the install
+  let answersAt = Infinity;
+  const listeners = new Map<string, number[]>();
+  const callbacks = new Map<number, (e: unknown) => void>();
+  const emit = (event: string) =>
+    listeners.get(event)?.forEach((id) => callbacks.get(id)?.({ event, id, payload: null }));
   const status = () => ({
-    reaperFound: params.get("step") !== "locate",
-    isReaperDir: true,
+    reaperFound: step !== "locate",
+    isReaperDir: params.get("ini") !== "none",
     resourcePath: "/Users/you/Library/Application Support/REAPER",
     userPlugins: "/Users/you/Library/Application Support/REAPER/UserPlugins",
     installed,
@@ -36,29 +47,65 @@ if (import.meta.env.DEV && params.get("mock") === "onboarding") {
     preinstalled: null,
   });
   let cbId = 0;
-  // deno-lint-ignore no-explicit-any
-  (window as unknown as { __TAURI_INTERNALS__: any }).__TAURI_INTERNALS__ = {
-    transformCallback: () => ++cbId,
-    unregisterCallback: () => {},
+  const w = window as unknown as Record<string, unknown>;
+  w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+  w.__TAURI_INTERNALS__ = {
+    transformCallback: (cb: (e: unknown) => void) => {
+      callbacks.set(++cbId, cb);
+      return cbId;
+    },
+    unregisterCallback: (id: number) => callbacks.delete(id),
     convertFileSrc: (p: string) => p,
-    invoke: async (cmd: string) => {
+    invoke: async (cmd: string, args?: { event: string; handler: number }) => {
       switch (cmd) {
+        case "plugin:event|listen":
+          listeners.set(args!.event, [...(listeners.get(args!.event) ?? []), args!.handler]);
+          return args!.handler;
         case "reaper_status":
           return status();
         case "install_extension":
           installed = true;
+          emit("extension-installed");
           return status();
+        case "reaper_pid":
+          return running ? 4711 : null;
+        case "extension_stale":
+          return installed && stale;
+        case "focus_reaper":
+          setTimeout(() => (running = false), 600);
+          return true;
+        case "launch_reaper":
+        case "plugin:opener|open_path":
+          running = true;
+          stale = false;
+          answersAt = Date.now() + 2500;
+          return undefined;
         case "get_reaper_path":
           return null;
         case "get_language":
-          return "system";
+          return params.get("lang") ?? "system";
         case "firewall_allowed":
           return params.get("fw") === "allowed";
         default:
-          return undefined; // Event listeners and setters are no-ops in the mock.
+          return undefined; // Setters are no-ops in the mock.
       }
     },
   };
+  const answer = () => {
+    const socket = { readyState: WebSocket.OPEN, send() {}, close() {} } as unknown as WebSocket;
+    const say = (frame: object) =>
+      socket.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) }));
+    setTimeout(() => {
+      socket.onopen?.(new Event("open"));
+      say({ type: "hello", pid: 4711, proto: PROTO });
+      say({ type: "state", mode: "browsing", state: "browsing", project: "Nightfall" });
+    });
+    return socket;
+  };
+  window.WebSocket = new Proxy(WebSocket, {
+    construct: (Real, [url]) =>
+      Date.now() >= answersAt && String(url).endsWith(":47415") ? answer() : new Real(url),
+  });
 }
 // Mock a fully installed setup for browser previews of the in-session screens
 // (with a fake control server on a ctl port). `plugins` = comma-separated

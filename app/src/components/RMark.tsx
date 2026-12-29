@@ -1,5 +1,5 @@
-import { useEffect, useId, type CSSProperties } from "react";
-import { animate, motion, useMotionValue, useReducedMotion, useTransform, type MotionValue } from "motion/react";
+import { useId, type CSSProperties } from "react";
+import { motion, useTransform, type MotionValue } from "motion/react";
 import { cn } from "@/lib/utils";
 import markSvg from "@proprietary/logo/mark.svg?raw";
 
@@ -30,10 +30,10 @@ export function RMark({ height = 12, className }: { height?: number; className?:
 }
 
 // The R filling in like ink: up the left stroke from the foot, then down the
-// right one from the top, as one eased motion. Plays once on mount. Each
-// stroke is masked by a level with a soft feathered edge whose geometry is
-// rebuilt from one progress value, so nothing is transformed inside the mask
-// (WebKit is unreliable there) and nothing keeps ticking once it is full.
+// right one from the top, as one motion. Each stroke is masked by a level with
+// a soft feathered edge whose geometry is rebuilt from one progress value, so
+// nothing is transformed inside the mask (WebKit is unreliable there) and
+// nothing keeps ticking once it is full.
 //
 // The level moves at a constant rate of ink, not of height: it slows down
 // where a stroke is wide (the bowl's top arc, the foot) and speeds up where it
@@ -142,43 +142,27 @@ function Stroke({
   );
 }
 
+/** Soft at both ends, close to linear in the middle: the handoff between the
+ *  strokes sits mid-way and must not be the fastest moment. */
+export const INK_EASE = [0.25, 0.1, 0.75, 0.9] as const;
+
 export function RMarkFill({
   height = 40,
-  delay = 0.15,
-  duration = 2,
   progress,
   className,
 }: {
   height?: number;
-  delay?: number;
-  duration?: number;
-  /** Drives the fill (0 empty, 1 full) instead of playing it once. */
-  progress?: MotionValue<number>;
+  /** How much of the ink is in, 0 to 1. */
+  progress: MotionValue<number>;
   className?: string;
 }) {
-  const reduce = useReducedMotion();
   const { left, right } = getProfiles();
   const total = left.total + right.total;
   // One ink value for the whole mark; each stroke reads its own share.
-  const own = useMotionValue(reduce || progress ? total : 0);
-  const ink = useTransform(() =>
-    progress ? Math.min(1, Math.max(0, progress.get())) * total : own.get(),
-  );
+  const ink = useTransform(progress, (v) => Math.min(1, Math.max(0, v)) * total);
   const leftInk = useTransform(ink, (v) => Math.min(v, left.total));
   const rightInk = useTransform(ink, (v) => Math.max(0, v - left.total));
   const id = `rmark-fill-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
-
-  useEffect(() => {
-    if (progress) return;
-    if (reduce) {
-      own.set(total);
-      return;
-    }
-    // Soft at both ends, close to linear in the middle: the handoff between
-    // the strokes sits mid-way and must not be the fastest moment.
-    const controls = animate(own, total, { duration, delay, ease: [0.25, 0.1, 0.75, 0.9] });
-    return () => controls.stop();
-  }, [reduce, delay, duration, own, total, progress]);
 
   return (
     <svg

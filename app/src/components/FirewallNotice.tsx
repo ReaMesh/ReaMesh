@@ -78,19 +78,27 @@ export function FirewallBlocked() {
   );
 }
 
+/** The last answer, so the notice is in place from the start on the next screen
+ *  instead of pushing its content around a moment later. */
+let lastAllowed: boolean | undefined;
+
 /** Whether Windows already lets REAPER accept connections (the prompt was
  *  answered with "Allow"). undefined while the first check runs. Re-checked
  *  every few seconds until it is, because REAPER's first start raises the
  *  prompt while this screen is up. */
 function useFirewallAllowed(): boolean | undefined {
-  const [allowed, setAllowed] = useState<boolean | undefined>(isWindows ? undefined : false);
+  const [allowed, setAllowed] = useState(isWindows ? lastAllowed : false);
   useEffect(() => {
     if (!isWindows || allowed) return;
     let live = true;
+    const answer = (v: boolean) => {
+      lastAllowed = v;
+      if (live) setAllowed(v);
+    };
     const check = () =>
       invoke<boolean>("firewall_allowed")
-        .then((v) => live && setAllowed(v === true))
-        .catch(() => live && setAllowed(false));
+        .then((v) => answer(v === true))
+        .catch(() => answer(false));
     if (allowed === undefined) check();
     const id = setInterval(check, 5000);
     return () => {

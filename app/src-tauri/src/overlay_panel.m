@@ -525,10 +525,12 @@ int reamesh_frontmost_is_reaper(void) {
     return [front.bundleIdentifier isEqualToString:kReaperBundleId] ? 1 : 0;
 }
 
-// Whether any REAPER is running, for the setup checklist's last step
-// ("Restart REAPER" while it runs, "Open REAPER" once it is closed).
-int reamesh_reaper_running(void) {
-    return [[NSRunningApplication runningApplicationsWithBundleIdentifier:kReaperBundleId] count] > 0 ? 1 : 0;
+// The pid of a running REAPER, 0 when none runs, for the setup's last step
+// (open it, or restart the one that hasn't loaded the extension yet).
+int reamesh_reaper_pid(void) {
+    NSRunningApplication *app = [[NSRunningApplication
+        runningApplicationsWithBundleIdentifier:kReaperBundleId] firstObject];
+    return app ? app.processIdentifier : 0;
 }
 
 // Bring a REAPER instance to the front (pid 0 = the first one running), for the

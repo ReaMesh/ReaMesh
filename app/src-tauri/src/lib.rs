@@ -1048,24 +1048,25 @@ fn launch_reaper(app: AppHandle) -> Result<(), String> {
     }
 }
 
-/// Whether any REAPER is running: the setup checklist asks the user to restart
-/// it while it runs and to open it once it is closed.
+/// The pid of a running REAPER, `None` when none runs. With `extension_stale`
+/// it tells whether the user has to open REAPER or to restart it before the
+/// extension can answer.
 #[tauri::command]
-fn reaper_running() -> bool {
+fn reaper_pid() -> Option<u32> {
     #[cfg(target_os = "macos")]
     {
         extern "C" {
-            fn reamesh_reaper_running() -> i32;
+            fn reamesh_reaper_pid() -> i32;
         }
-        unsafe { reamesh_reaper_running() != 0 }
+        u32::try_from(unsafe { reamesh_reaper_pid() }).ok().filter(|&pid| pid != 0)
     }
     #[cfg(target_os = "windows")]
     {
-        overlay_panel_win::reaper_running()
+        overlay_panel_win::reaper_pid()
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        overlay_panel_linux::reaper_running()
+        overlay_panel_linux::reaper_pid()
     }
 }
 
@@ -2465,7 +2466,7 @@ pub fn run() {
             extension_stale,
             remove_extension,
             launch_reaper,
-            reaper_running,
+            reaper_pid,
             focus_reaper,
             show_system_menu,
             reset_window_size,

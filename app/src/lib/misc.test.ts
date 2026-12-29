@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { inkFor } from "./colors";
-import { formatBytes, reaperVersionKey } from "./format";
+import { formatBytes, reaperVersionKey, tildePath } from "./format";
 import { familiarFirst, hostSeenCount, recordHostJoin } from "./knownHosts";
 import { localizeLogEntry } from "./log";
 import { DEFAULT_CUSTOM_FOLDER, cleanRelativeFolder as cleanFolder, expandFolderTemplate } from "./mediaFolder";
@@ -16,6 +16,16 @@ describe("initials", () => {
   it("never splits an astral character into surrogates", () => {
     expect(initials("🎸 Player")).toBe("🎸");
     expect(initials("🎸🎤")).toBe("🎸");
+  });
+});
+
+describe("tildePath", () => {
+  it("shortens the home folder and nothing else", () => {
+    expect(tildePath("/Users/ana/Library/Application Support/REAPER")).toBe("~/Library/Application Support/REAPER");
+    expect(tildePath("/home/ana/.config/REAPER")).toBe("~/.config/REAPER");
+    expect(tildePath("/Users/Shared/REAPER")).toBe("/Users/Shared/REAPER");
+    expect(tildePath("/Volumes/Work/Users/ana/REAPER")).toBe("/Volumes/Work/Users/ana/REAPER");
+    expect(tildePath("C:\\Users\\ana\\AppData\\Roaming\\REAPER")).toBe("C:\\Users\\ana\\AppData\\Roaming\\REAPER");
   });
 });
 

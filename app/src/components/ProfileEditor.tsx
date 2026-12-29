@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from "react";
 import { Input } from "@/components/ui/input";
 import { inkFor } from "@/lib/colors";
 import { sendProfile } from "@/lib/connection";
@@ -15,31 +16,42 @@ export function updateProfile(p: Profile) {
 }
 
 // Name field + colour swatches: the body of the Lobby's name card, where the
-// row with your avatar sits right above them.
+// row with your avatar sits right above them. `large` is the first-run setup,
+// where they are the whole step: bigger and centred.
 export function ProfileFields({
+  large,
   autoFocus,
   onDone,
 }: {
+  large?: boolean;
   autoFocus?: boolean;
-  /** Enter or Escape in the name field: the Lobby folds its card away. */
+  /** Enter in the name field; Escape too where that folds a card away. */
   onDone?: () => void;
 }) {
   const profile = useProfile();
+  const onKeyDown = (e: KeyboardEvent) => {
+    // Enter also picks a suggestion while composing (Japanese, Chinese).
+    if (e.key === "Enter" ? !e.nativeEvent.isComposing : e.key === "Escape" && !large) onDone?.();
+  };
   return (
-    <div className="min-w-0 flex-1 space-y-2.5">
+    <div className={cn("min-w-0 flex-1", large ? "space-y-4" : "space-y-2.5")}>
       <Input
         value={profile.name}
-        onKeyDown={(e) => (e.key === "Enter" || e.key === "Escape") && onDone?.()}
+        onKeyDown={onKeyDown}
         autoFocus={autoFocus}
         aria-label={t("yourName")}
         placeholder={t("yourName")}
         maxLength={32}
-        className="h-8 border-0 bg-muted text-[13px]"
+        className={cn("border-0 bg-muted", large ? "h-10 text-center text-[15px]" : "h-8 text-[13px]")}
         onChange={(e) => updateProfile({ ...profile, name: e.target.value })}
       />
       {/* A radio group, not eight unrelated buttons: this colour is the
           user's identity in every roster, toast and overlay. */}
-      <div role="radiogroup" aria-label={t("identityColor")} className="flex gap-[9px] px-0.5">
+      <div
+        role="radiogroup"
+        aria-label={t("identityColor")}
+        className={cn("flex", large ? "justify-center gap-3.5" : "gap-[9px] px-0.5")}
+      >
         {PALETTE.map((c, i) => (
           <button
             key={c}
@@ -49,7 +61,8 @@ export function ProfileFields({
             aria-label={t("identityColorN", { n: i + 1 })}
             onClick={() => updateProfile({ ...profile, color: c })}
             className={cn(
-              "relative size-[18px] shrink-0 rounded-full ring-2 ring-transparent ring-offset-2 ring-offset-card transition-shadow duration-200",
+              "relative shrink-0 rounded-full ring-2 ring-transparent ring-offset-2 transition-shadow duration-200",
+              large ? "size-[22px] ring-offset-background" : "size-[18px] ring-offset-card",
               profile.color !== c && "hover:ring-muted-foreground/50",
               focusRing,
             )}

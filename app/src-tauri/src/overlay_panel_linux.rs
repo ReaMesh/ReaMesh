@@ -234,17 +234,14 @@ fn sandboxed_pid(pid: u32) -> bool {
     process_name(pid).as_deref() != Some("reaper")
 }
 
-/// Whether any REAPER is running. Read from the process table, so it also
+/// The pid of a running REAPER. Read from the process table, so it also
 /// answers without an X server.
-pub fn reaper_running() -> bool {
-    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
-    entries.flatten().any(|e| {
-        e.file_name()
-            .to_str()
-            .and_then(|s| s.parse::<u32>().ok())
-            .and_then(process_name)
-            .is_some_and(|n| n == "reaper")
-    })
+pub fn reaper_pid() -> Option<u32> {
+    std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .find(|&pid| process_name(pid).is_some_and(|n| n == "reaper"))
 }
 
 /// Is *any* REAPER the active application? For the join-notification gate,

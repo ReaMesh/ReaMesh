@@ -253,9 +253,9 @@ fn main_window(pid: u32) -> Option<HWND> {
     (!search.best.is_invalid() && search.best_area > 0).then_some(search.best)
 }
 
-/// Whether any REAPER has a window up, for the setup checklist's last step.
-pub fn reaper_running() -> bool {
-    main_window(0).is_some()
+/// The pid of a REAPER with a window up, for the setup's last step.
+pub fn reaper_pid() -> Option<u32> {
+    main_window(0).map(pid_of)
 }
 
 /// Bring a REAPER instance to the front (pid 0 = any REAPER), for the

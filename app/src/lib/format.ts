@@ -14,6 +14,11 @@ export function formatBytes(n: number, lang = resolveLang()): string {
   return fmt(n, "B", 0);
 }
 
+/** A path with the user's home folder as "~" (macOS and Linux). */
+export function tildePath(path: string): string {
+  return path.replace(/^\/(?:Users(?!\/Shared\/)|home)\/[^/]+(?=\/)/, "~");
+}
+
 /** Sortable key for a REAPER version label. REAPER numbers releases as a
  *  decimal (7.0 < 7.07 < 7.12, 5.11 < 5.111 < 5.12), so the fraction digits are
  *  right-padded to three. Mirrors `reaperVersionKey` in the extension; -1 when
