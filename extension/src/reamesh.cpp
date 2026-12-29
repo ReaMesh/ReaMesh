@@ -120,7 +120,20 @@
 #define REAPERAPI_WANT_GetPlayState
 #define REAPERAPI_WANT_GetPlayStateEx
 #define REAPERAPI_WANT_GetPlayPosition
+// The notes of a project and what they hang on (note_data.h).
+#define REAPERAPI_WANT_EnumProjExtState
+#define REAPERAPI_WANT_TimeMap2_timeToQN
+#define REAPERAPI_WANT_TimeMap2_QNToTime
+#define REAPERAPI_WANT_GetSetMediaItemTakeInfo
 #define REAPERAPI_WANT_TakeIsMIDI
+#define REAPERAPI_WANT_MIDI_GetPPQPosFromProjTime
+#define REAPERAPI_WANT_MIDI_GetPPQPosFromProjQN
+#define REAPERAPI_WANT_MIDI_GetProjTimeFromPPQPos
+#define REAPERAPI_WANT_GetMediaSourceLength
+#define REAPERAPI_WANT_GetEnvelopeInfo_Value
+// Notes in the arrange (note_ui.h).
+#define REAPERAPI_WANT_GetUserInputs
+#define REAPERAPI_WANT_SetCursorContext
 #define REAPERAPI_WANT_GetCursorPosition
 #define REAPERAPI_WANT_GetSet_ArrangeView2
 #define REAPERAPI_WANT_SetEditCurPos
@@ -207,6 +220,7 @@
 #include "cursor_overlay.h"
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -492,6 +506,8 @@ static bool g_cursorsShown = true;
 // The app's HUD setting, as it last told us (set_hud): only for the toggle
 // action's toolbar state, the HUD itself is the app's.
 static bool g_hudShown = true;
+// The app's "show notes in REAPER" setting (set_notes).
+static bool g_notesShown = true;
 static bool g_cursorShared = true;
 // Last session-ending event, shown by the app as an error toast. Structured
 // like a log entry ({code, params, text}); JSON null when there is none.
@@ -708,6 +724,11 @@ enum class Act {
   MarkPing,      // the HUD ping's "keep as marker"
   Hud,           // toggle, the app's HUD setting
   Cursors,       // toggle, the app's "show others' cursors" setting
+  StickNote,     // the HUD's note button
+  Message,       // the HUD's field for a message to everyone
+  NextNote,
+  PrevNote,
+  Notes,  // toggle, the app's "show notes in REAPER" setting
   OpenApp,
   Count
 };
@@ -723,6 +744,11 @@ static custom_action_register_t g_actions[] = {
     {0, "REAMESH_MARK_PING", "ReaMesh: Add a marker at the latest ping", nullptr},
     {0, "REAMESH_TOGGLE_HUD", "ReaMesh: Show/hide the session HUD", nullptr},
     {0, "REAMESH_TOGGLE_CURSORS", "ReaMesh: Show/hide other people's cursors", nullptr},
+    {0, "REAMESH_STICK_NOTE", "ReaMesh: Stick a note here", nullptr},
+    {0, "REAMESH_MESSAGE", "ReaMesh: Write a message to everyone in the session", nullptr},
+    {0, "REAMESH_NEXT_NOTE", "ReaMesh: Jump to the next open note", nullptr},
+    {0, "REAMESH_PREV_NOTE", "ReaMesh: Jump to the previous open note", nullptr},
+    {0, "REAMESH_TOGGLE_NOTES", "ReaMesh: Show/hide notes in the arrange", nullptr},
     {0, "REAMESH_OPEN_APP", "ReaMesh: Open the ReaMesh app", nullptr},
 };
 static_assert(sizeof(g_actions) / sizeof(g_actions[0]) == (size_t)Act::Count,
@@ -4092,6 +4118,14 @@ static std::set<std::string> lockedItemsByOthers();
 // Defined below, after applyChangeset.
 static void revertWhileLoading(const json& changeset, const Snapshot& base);
 static void writeBack(const json& changeset);
+// Notes that are on an item stay with it through an edit (note_data.h).
+static void stepTies();
+static void absorbTies(const Written& written);
+// Hosting takes over the open project's notes; returns its lasting id.
+static std::string notesBeforeHosting();
+static void notesProjectClosing();
+static void notesPull();
+static bool projectLoaded();
 
 // ---------- undo and other people's edits ----------
 //
@@ -4731,7 +4765,10 @@ static void captureLocalChanges(bool force) {
                     incremental ? counts.read
                                 : (long)(g_snapshot.tracks.size() + g_snapshot.items.size()),
                     counts.reused);
-  if (changeset.empty()) return;  // change count moved for something we don't sync
+  if (changeset.empty()) {  // change count moved for something we don't sync
+    if (counterMoved) stepTies();
+    return;
+  }
 
   // Opt-in diagnostic (launch REAPER with REAMESH_DEBUG_CAPTURE=1): name every
   // (section / id / field) a capture is about to propose and whether the change
@@ -4755,6 +4792,9 @@ static void captureLocalChanges(bool force) {
 
   noteOwnEdits(changeset);
   reamesh_push_local(g_handle, changeset.c_str());
+  // Everything that isn't the user's own edit has been put back, and the edit is on
+  // its way before the notes that move with it.
+  if (counterMoved) stepTies();
 }
 
 // ---------- apply (remote side) ----------
@@ -5679,6 +5719,7 @@ static void absorbRemoteWrite(const Written& written) {
   const json before = snapshotOf(written);  // the baseline is still the old one
   rebaseline(&written);
   noteRemoteEdits(before, written);
+  absorbTies(written);
 }
 
 static void applyRemoteChanges() {
@@ -5987,6 +6028,18 @@ static json handleJson(char* (*fn)(ReameshHandle*), const json& fallback);
 // The arrange layer (peer cursors section, near the end of the file).
 static bool g_cursorAttached = false;
 static void pushItemMarks();
+// Takes it down until the next tick. Before a project goes: what is being
+// written or ticked off on a note is handed over while it can be.
+static void cursorStop();
+// Notes in the arrange (note_ui.h).
+static void holdNote();
+static void keepHeldNote();
+static void showNotes(bool show);
+static void stickNoteHere();
+static void stickNoteFromApp();
+static void jumpToNote(const std::string& id, bool edit);
+static void moveNoteHere(const std::string& id);
+static bool notesDrawn();
 
 // ---------- item-tint lock signal (local view transform only) ----------
 //
@@ -6023,14 +6076,9 @@ static void pushItemMarks();
 // REAPER's "custom color is set" flag.
 static int lockTintNative() { return 0x1000000 | ColorToNative(64, 64, 64); }
 
-// Which action ids we intercept (in dispatchCommand) to drop the tints before
-// REAPER serializes the project, so grey never reaches the .rpp: the saves
-// themselves and the actions that can end in a "save changes?" prompt.
-static bool isSaveCommand(int command) {
+// The actions that leave the project and can end in a "save changes?" prompt.
+static bool isCloseCommand(int command) {
   switch (command) {
-    case 40026:  // File: Save project
-    case 40022:  // File: Save project as…
-    case 41895:  // File: Save new version of project
     case 40004:  // File: Quit REAPER
     case 40860:  // Close current project tab
     case 40886:  // File: Close all projects
@@ -6038,7 +6086,23 @@ static bool isSaveCommand(int command) {
     case 40025:  // File: Open project
       return true;
     default:
-      return false;
+      // File: Recent projects, Project templates (from 48500 on it is layouts)
+      return (command >= 44000 && command < 45000) || (command >= 48000 && command < 48500);
+  }
+}
+
+// Which action ids we intercept (in dispatchCommand) to drop the tints before
+// REAPER serializes the project, so grey never reaches the .rpp: the saves
+// themselves and what can end in a prompt.
+static bool isSaveCommand(int command) {
+  switch (command) {
+    case 40026:  // File: Save project
+    case 40022:  // File: Save project as…
+    case 41895:  // File: Save new version of project
+    case 40897:  // File: Save all projects
+      return true;
+    default:
+      return isCloseCommand(command);
   }
 }
 
@@ -6480,6 +6544,7 @@ static void openProjectCopy(const std::string& path) {
                            "Leave the session before opening another project");
     return;
   }
+  cursorStop();
   std::error_code ec;
   const fs::path file = fsPath(path);
   restoreOpenedOriginals(file.parent_path());
@@ -6678,6 +6743,7 @@ static int toggleActionState(Act a) {
     case Act::FollowNext: return g_followPeer.empty() ? 0 : 1;
     case Act::Hud: return g_hudShown ? 1 : 0;
     case Act::Cursors: return g_cursorsShown ? 1 : 0;
+    case Act::Notes: return g_notesShown ? 1 : 0;
     default: return -1;
   }
 }
@@ -7051,6 +7117,10 @@ static std::set<std::string> g_incompleteTabs;
 // Tear the session down. `code`/`params`/`text` describe why as a structured
 // log event (also flagged to the app as the error); empty text = silent.
 static void leaveSession(const char* code, json params, const std::string& text) {
+  // First of all, while it can still be sent. A note that is being written stays
+  // open, its project does too; who leaves on purpose closes it before (cursorStop).
+  cursor_overlay::settleNotes();
+  notesProjectClosing();
   // Repaint any locked-item tints back to their real colors before we drop the
   // session, so the user's still-open project is never left with grey items
   // (and a later save can't persist the tint). Runs while still in-session so
@@ -7166,6 +7236,8 @@ static TabEdits tabEdits(ReaProject* proj) {
 // have REAPER offer to save those edits over what was just downloaded, or drop
 // them without asking with the prompt off.
 static TabEdits editsInFolder(const std::string& dir) {
+  cursor_overlay::settleNotes();
+  notesPull();  // a note is an edit too
   TabEdits found = TabEdits::None;
   for (int i = 0;; ++i) {
     char buf[4096] = {0};
@@ -7238,6 +7310,8 @@ static bool movableCopyTab(const std::string& tab) {
 static void flushCopyTabs(const std::string& name) {
   const std::string from = joinedCopyFolder(name);
   if (from.empty()) return;
+  cursor_overlay::settleNotes();
+  notesPull();
   for (int i = 0;; ++i) {
     char buf[4096] = {0};
     ReaProject* proj = EnumProjects(i, buf, sizeof(buf));
@@ -7268,6 +7342,7 @@ static CopyTabMove copyTabMove(TabEdits edits, bool sameBytes, int playState) {
 static void moveTabsToCopy(const std::string& name, const std::string& to, bool linked) {
   const std::string from = joinedCopyFolder(name);
   if (from.empty() || to.empty()) return;
+  cursorStop();
   ReaProject* active = EnumProjects(-1, nullptr, 0);
   int activeIndex = -1, moved = 0;
   bool differs = false, playing = false;
@@ -7414,6 +7489,7 @@ static void loadPlugins() {
   rc.owner = g_joinOwner;
   rc.dir = jsonStr(st, "dir");
   if (rc.sessionId.empty() && rc.ticket.empty()) return;
+  cursorStop();
   leaveSession("", json::object(), "");  // silent, and a view-only copy isn't saved
   g_noFx = false;
   if (!startBrowse()) {
@@ -7640,21 +7716,9 @@ static bool ensureProjectSaved() {
 // The id a guest's linked copy recognizes this project by, kept in the project
 // itself so it survives a re-host, a restart and a move. A guest's own copy of the
 // file carries it too, which does no harm: a link matches id and host together.
+// Its notes know their authors by it.
 static std::string lastingProjectId() {
-  char buf[64] = {0};
-  GetProjExtState(nullptr, "ReaMesh", "project_id", buf, sizeof(buf));
-  std::string id = buf;
-  const bool valid = id.size() == 32 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
-                       return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-                     });
-  if (valid) return id;
-  std::random_device rd;
-  id.clear();
-  for (int i = 0; i < 16; ++i) {
-    char hex[3];
-    snprintf(hex, sizeof(hex), "%02x", (unsigned)(rd() & 0xff));
-    id += hex;
-  }
+  const std::string id = notesBeforeHosting();
   SetProjExtState(nullptr, "ReaMesh", "project_id", id.c_str());
   return id;
 }
@@ -7665,6 +7729,7 @@ static void onHost(const std::string& passphrase) {
   if (!ensureProjectSaved()) return;
   g_reconnect.reset();
   g_lastSession.reset();
+  cursorStop();
   if (g_mode != Mode::Idle) leaveSession("left", json::object(), "left previous session");
   g_noFx = false;  // hosting is always a full, read-write session
 
@@ -7714,6 +7779,7 @@ static void onLeave() {
   g_reconnect.reset();  // a manual leave also cancels a pending auto-rejoin
   g_lastSession.reset();
   if (g_mode == Mode::Idle) return;
+  cursorStop();
   leaveSession("left", json::object(), "left the session");
   g_lastError = json();  // user-initiated, nothing to flag in the app
 }
@@ -7904,6 +7970,7 @@ static void ctlDispatch(const json& cmd) {
       g_lastSession.reset();
     }
   } else if (c == "copy_flush") {
+    cursorStop();
     flushCopyTabs(jsonStr(cmd, "dir"));
     g_copyFlushed = jsonNum(cmd, "seq", 0);  // answered in the next state frame
   } else if (c == "copy_saved") {
@@ -7985,6 +8052,14 @@ static void ctlDispatch(const json& cmd) {
   } else if (c == "set_hud") {
     // App setting: the HUD window at all (for the toggle action's state).
     g_hudShown = jsonBool(cmd, "on", true);
+  } else if (c == "set_notes") {
+    showNotes(jsonBool(cmd, "show", true));
+  } else if (c == "note_begin") {
+    stickNoteFromApp();
+  } else if (c == "note_jump" || c == "note_edit") {
+    jumpToNote(jsonStr(cmd, "id"), c == "note_edit");
+  } else if (c == "note_move") {
+    moveNoteHere(jsonStr(cmd, "id"));
   } else if (c == "set_media_folder") {
     // App setting: where media copied into the project goes (mediaCopyDir).
     // Applies to the next copy; what was copied before stays where it is.
@@ -8204,6 +8279,9 @@ static void ctlPublishState() {
   // meanwhile; the byte/file counters above keep moving.
   state["loading"] = g_mediaLoading;
   state["placeholders"] = g_placeholders.size();
+  // The HUD holds messages and notes back while a take is being recorded.
+  state["recording"] = (GetPlayState() & 4) != 0;
+  state["notes_draw"] = notesDrawn();
   // Outside a progressive join: items waiting for a file a peer just added, the
   // bytes on their way, and the items that gave up ({count, file} or null).
   state["waiting_media"] = waitingMediaCount(std::chrono::steady_clock::now());
@@ -8414,6 +8492,12 @@ static void restoreOpenedOriginals(const fs::path& dir) {
   }
 }
 
+static bool projectInFront(const std::string& path) {
+  const std::string now = currentProjectPath();
+  std::error_code ec;
+  return now == path || fs::equivalent(fsPath(now), fsPath(path), ec);
+}
+
 // Open the finished download in REAPER (Downloading -> ClientActive). In
 // no-FX mode a stripped sibling copy is written and opened instead: the
 // downloaded original stays byte-identical so this peer can still serve it to
@@ -8490,6 +8574,9 @@ static void openDownloadedProject(std::string path) {
     restore = swapInStandIn(fsPath(path), text);
     if (!restore) g_placeholders.clear();  // couldn't rewrite: REAPER opens the original as before
   }
+  // Over its own older version, a note that is being written goes on afterwards.
+  if (projectInFront(path)) holdNote();
+  else cursorStop();
   logEvent("download_complete", json::object(), "download complete. Opening " + path);
   // Main_openProject blocks the main thread for seconds on a big project and
   // the next state publish only happens afterwards (mode=client): publish
@@ -8739,10 +8826,7 @@ static void unsupportedTick() {
 static std::map<std::string, MediaTrack*> g_cursorTracks;
 static int g_cursorTracksStamp = -1;
 
-static bool cursorReady() {
-  return (g_mode == Mode::Hosting || g_mode == Mode::ClientActive) && !g_applyingRemote &&
-         !g_openingProject;
-}
+static bool cursorReady() { return !g_applyingRemote && !g_openingProject; }
 
 static bool cursorTimeAxis(double* t0, double* spp) {
   double a = 0, b = 0, end = 0;
@@ -8919,10 +9003,15 @@ static bool cursorTrackAt(double y, std::string* guid, double* fy) {
   return false;
 }
 
+// Whether the layer shows a session: it is taken down with it, so nothing of
+// the others stays, and put up again if there are notes (noteUiTick).
+static bool g_cursorSession = false;
+
 static void cursorStop() {
+  keepHeldNote();
   if (!g_cursorAttached) return;
   cursor_overlay::detach();
-  g_cursorAttached = false;
+  g_cursorAttached = g_cursorSession = false;
   g_cursorTracks.clear();
   g_cursorItems.clear();
 }
@@ -9475,7 +9564,7 @@ static void followTrackDrag() {
 // fade it as stale). A click goes out with the next sample. With sharing off
 // in the app, one last "left the arrange" goes out and then nothing.
 static void cursorPump() {
-  if (!g_cursorAttached || !g_handle || !cursorReady()) return;
+  if (!g_cursorAttached || !inSession() || !cursorReady()) return;
   char* raw = reamesh_drain_cursors(g_handle);
   const std::string payload = raw ? raw : "[]";
   reamesh_free_string(raw);
@@ -9662,14 +9751,33 @@ static void cursorPresence() {
   cursor_overlay::setRecordings(recs);
 }
 
+#include "note_ui.h"
+
+static bool cursorAttach() {
+  if (g_cursorAttached) return true;
+  static const cursor_overlay::Host host = {
+      cursorReady,     cursorTimeAxis, cursorTrackSpan,   cursorTrackAt,     cursorItemSpan,
+      cursorTrackShift, cursorRowsStamp, cursorPump,    cursorItemLook,    cursorRecordingLanded,
+      noteSpots,       noteButtons,    noteEvent,         noteItemAt};
+  g_notesFed = false;
+  g_cursorAttached = cursor_overlay::attach(GetMainHwnd(), host);
+  return g_cursorAttached;
+}
+
+// Nothing of the others stays. Somebody who is writing a note writes on.
+static void cursorSessionOver() {
+  if (!cursor_overlay::noteInUse()) return cursorStop();
+  g_cursorSession = false;
+  cursor_overlay::setShowCursors(false);
+  cursor_overlay::setShowCursors(g_cursorsShown);
+  cursor_overlay::setFollow("", "", "");
+  cursor_overlay::setMarks({});
+  cursor_overlay::setRecordings({});
+}
+
 static void cursorTick() {
-  if (!g_cursorAttached) {
-    static const cursor_overlay::Host host = {
-        cursorReady,     cursorTimeAxis, cursorTrackSpan,   cursorTrackAt,     cursorItemSpan,
-        cursorTrackShift, cursorRowsStamp, cursorPump,    cursorItemLook,    cursorRecordingLanded};
-    g_cursorAttached = cursor_overlay::attach(GetMainHwnd(), host);
-    if (!g_cursorAttached) return;
-  }
+  if (!cursorAttach()) return;
+  g_cursorSession = true;
   cursorPump();
   cursorPresence();
   cursor_overlay::tick();
@@ -9903,12 +10011,13 @@ static void timerTickBody() {
     return;
   }
   if (g_applyingRemote) return;
+  noteProjectCheck();
   // App commands and state mirroring run in every mode, including
   // Idle (the app may connect before any session exists).
   ctlTick();
   healPersistedTints();
   refreshActionToggles();
-  if (!g_handle || (g_mode != Mode::Hosting && g_mode != Mode::ClientActive)) cursorStop();
+  if (g_cursorSession && !inSession()) cursorSessionOver();
   if (!g_handle) return;
 
   switch (g_mode) {
@@ -10007,6 +10116,10 @@ static void recoverFromTickError(const char* what) {
 static void timerTick() {
   try {
     timerTickBody();
+    if (!g_unsupported && !g_applyingRemote) {
+      notesTick();
+      noteUiTick();
+    }
   } catch (const std::exception& e) {
     recoverFromTickError(e.what());
   } catch (...) {
@@ -10034,7 +10147,15 @@ static bool dispatchCommand(int command) {
   // the like are covered by the tint ledger (see the note in the header).
   // Same rule as the timer: nothing may unwind into REAPER's action dispatch.
   try {
-    if (isSaveCommand(command)) restoreAllItemTints();
+    if (isSaveCommand(command)) {
+      restoreAllItemTints();
+      if (isCloseCommand(command)) cursorStop();
+      else cursor_overlay::endNote(true);
+    }
+    if (command == g_noteMenuCmd) {
+      stickNoteFromMenu();
+      return true;
+    }
     if (command == 40029 || command == 40030) g_undoPressed = true;  // Edit: Undo, Redo
     switch (ourAction(command)) {
       case Act::Host: onHost(""); break;
@@ -10048,6 +10169,11 @@ static bool dispatchCommand(int command) {
       case Act::MarkPing: markPingAction(); break;
       case Act::Hud: toggleHudAction(); break;
       case Act::Cursors: toggleCursorsAction(); break;
+      case Act::StickNote: stickNoteHere(); break;
+      case Act::Message: messageAction(); break;
+      case Act::NextNote: stepNote(1); break;
+      case Act::PrevNote: stepNote(-1); break;
+      case Act::Notes: setNotesShown(!g_notesShown); break;
       case Act::OpenApp: openAppAction(); break;
       case Act::Count: return false;
     }
@@ -10100,10 +10226,13 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
       g_rec->Register("-hookcommand2", (void*)hookCommand2);
       g_rec->Register("-atexit", (void*)restoreAllItemTints);
       g_rec->Register("-projectconfig", &g_tintLedgerReg);
+      g_rec->Register("-projectconfig", &g_notesReg);
+      unregisterNoteHooks(g_rec);
       g_rec->Register("-toggleaction", (void*)toggleAction);
       for (auto& a : g_actions) g_rec->Register("-custom_action", &a);
     }
     g_unloading = true;  // REAPER is on its way out: leave its project alone
+    cursorStop();
     leaveSession("", json::object(), "");
     g_rec = nullptr;
     return 0;
@@ -10149,6 +10278,8 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
   // Every project save carries the real colours of tinted items; every load
   // puts them back (see the persisted-tint ledger).
   rec->Register("projectconfig", &g_tintLedgerReg);
+  rec->Register("projectconfig", &g_notesReg);
+  registerNoteHooks(rec);
   reamesh_ctl_start();
   return 1;
 }

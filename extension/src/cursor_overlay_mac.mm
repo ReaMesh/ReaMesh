@@ -1,6 +1,8 @@
 // macOS cursor layer: Core Animation layers in a click-through view on top of
 // REAPER's track view (see cursor_overlay.h). Draws other people's cursors and
-// an outline around every item someone else is editing.
+// an outline around every item someone else is editing. The notes lie below, in
+// a view of their own, with the text field of the one being written between the
+// two.
 //
 // Motion is split in two so the cursor stays glued to the arrange and still
 // glides:
@@ -18,6 +20,7 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
+#import <objc/runtime.h>
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +34,7 @@
 #include "cursor_glyphs.h"
 #include "cursor_overlay.h"
 #include "cursor_preview.h"
+#include "note_stage.h"
 
 namespace {
 
@@ -94,6 +98,15 @@ struct Style {
   double markTagFont, markTagHeight, markTagPadX, markTagGap;
   // Placeholder whose media is still downloading: a dark veil, no outline.
   double loadingVeil;
+  // A note (sizes in note_slips.h): paper in its author's colour, this far
+  // towards white, with dark ink on it, name and circle in a lighter one.
+  double notePaper, noteRadius;
+  double noteFoot, noteNumber, noteCircleLine, noteCheckLine;
+  double noteShadowOpacity, noteShadowRadius, noteShadowOffsetY;
+  double notePending, noteTicked;  // opacity of the words while unconfirmed; of a ticked one's text
+  // On the pointer it lifts off, and the item below lights up.
+  double noteHeld, noteHeldShadowRadius, noteHeldShadowOffsetY;
+  double noteDropLine, noteDropFill;
 };
 
 constexpr Style kStyle = {
@@ -167,6 +180,22 @@ constexpr Style kStyle = {
     .markTagPadX = 6,
     .markTagGap = 3,
     .loadingVeil = 0.4,
+    .notePaper = 0.58,
+    .noteRadius = 5,
+    .noteFoot = 0.62,
+    .noteNumber = 0.16,
+    .noteCircleLine = 1.5,
+    .noteCheckLine = 1.6,
+    .noteShadowOpacity = 0.38,
+    .noteShadowRadius = 2.5,
+    .noteShadowOffsetY = 2,
+    .notePending = 0.7,
+    .noteTicked = 0.5,
+    .noteHeld = 0.92,
+    .noteHeldShadowRadius = 7,
+    .noteHeldShadowOffsetY = 6,
+    .noteDropLine = 2,
+    .noteDropFill = 0.18,
 };
 
 // ---------- state ----------
@@ -283,9 +312,18 @@ CATextLayer* g_followText = nil;
 std::string g_followKey;
 std::string g_followId;  // whose cursor stands out
 CFRunLoopObserverRef g_observer = nullptr;
-id g_clickMonitor = nil;
+id g_mouseMonitor = nil;
 bool g_clickPending = false;
 NSPoint g_clickPoint = NSZeroPoint;
+// The notes; everything below stays nil and empty as long as there is none.
+cursor_overlay::NoteStage g_notes;
+NSView* g_noteView = nil;  // below g_view
+CALayer* g_noteRoot = nil;
+bool g_notesMoved = false;            // their items may be somewhere else now
+double g_notesLaidAt = 0;             // when they were last laid out; 0: at once
+std::set<std::string> g_noteSprings;  // items whose outline has just sprung on
+note_slips::Owner g_noteMouse = note_slips::Owner::Reaper;  // who got its last event
+double g_noteTop = 0;                 // what the notes at the ruler take of the top edge
 
 double now() { return CACurrentMediaTime(); }
 
@@ -815,6 +853,8 @@ void crossfadeTo(Peer& p, CGPoint at, CGPoint tagAt) {
 
 // ---------- geometry ----------
 
+double toPixel(double v) { return std::round(v * g_scale) / g_scale; }
+
 Geo readGeo() {
   Geo g;
   if (!g_attached || !g_host.ready || !g_host.ready()) return g;
@@ -849,20 +889,21 @@ Place placeOf(const Peer& p, const Geo& g, double t) {
   const bool yIn = yKnown && y >= 0 && y <= g.H;
   if (xIn && yIn) {
     pl.kind = Place::Cursor;
-    pl.p = CGPointMake(std::round(x * g_scale) / g_scale, std::round(y * g_scale) / g_scale);
+    pl.p = CGPointMake(toPixel(x), toPixel(y));
     return pl;
   }
   pl.kind = Place::Edge;
   const double in = kStyle.edgeInset;
   const double half = kStyle.edgeHeight / 2;
-  const double cy = yKnown ? std::clamp(y, in + half, std::max(in + half, g.H - in - half)) : g.H / 2;
+  const double top = in + g_noteTop;
+  const double cy = yKnown ? std::clamp(y, top + half, std::max(top + half, g.H - in - half)) : g.H / 2;
   const double cx = std::clamp(x, in + 40, std::max(in + 40, g.W - in - 40));
   if (!xIn) {
     pl.side = x < 0 ? Side::Left : Side::Right;
     pl.p = CGPointMake(x < 0 ? in : g.W - in, cy);
   } else if (yKnown) {
     pl.side = y < 0 ? Side::Top : Side::Bottom;
-    pl.p = CGPointMake(cx, y < 0 ? in : g.H - in);
+    pl.p = CGPointMake(cx, y < 0 ? top : g.H - in);
   } else {
     // Hidden track, or one this project doesn't have: the time is known.
     pl.side = Side::Bottom;
@@ -980,6 +1021,7 @@ void layoutDrag(Peer& p, const Geo& g, bool net) {
       const CGPoint from = d.ghostRect.origin;
       setBox(d.ghost, to);
       springTo(d.ghost, from, to.origin, kStyle.springStiffness);
+      if (!g_notes.empty()) g_noteSprings.insert(item);
     } else {
       setBox(d.ghost, to);
     }
@@ -1195,8 +1237,12 @@ bool layoutPeer(Peer& p, const Geo& g, double t) {
   const bool net = p.pendingSpring;
   p.pendingSpring = false;
   if (!p.drag.items.empty() && t - p.lastMsg > kStyle.staleAfter) p.drag = {};
+  // The notes of what they drag go along.
+  const auto outlines = [&] { return !p.dragItems.empty() || !p.prims.empty(); };
+  const bool outlined = outlines();
   layoutDrag(p, g, net);
   layoutGestures(p, g, t);
+  if (outlined || outlines()) g_notesMoved = true;
 
   if (pl.kind == Place::Cursor) {
     const CGPoint tagAt = CGPointMake(pl.p.x + p.tagOff.x, pl.p.y + p.tagOff.y);
@@ -1275,30 +1321,36 @@ void checkScale() {
     l.contentsScale = s;
   g_hoverLabel.clear();
   g_followKey.clear();
+  g_notesMoved = true;
   [CATransaction commit];
 }
 
 void layoutMarks(const Geo& g);
+void layoutNotes(const Geo& g, double t, bool viewMoved);
 
-// Whether nothing on screen can have moved since the last full pass: no
-// update waiting and the view (time axis, size, track rows) unchanged. The
-// observer runs on every run-loop pass, ~1000 times a second, and most of
-// them change nothing. REAPER's own numbers can trail a change by a pass, so
-// after one the full pass keeps running for a moment.
+// Whether the view (time axis, size, track rows) has just changed. REAPER's
+// own numbers can trail a change by a pass, so after one this stays true for
+// a moment.
 double g_viewKey[5] = {};
 unsigned long long g_viewStamp = 0;
 double g_viewSettleUntil = 0;
 
-bool quiet(const Geo& g, double t) {
+bool viewMoved(const Geo& g, double t) {
   const unsigned long long stamp = g.ok && g_host.rowsStamp ? g_host.rowsStamp() : 0;
   const double key[5] = {g.t0, g.spp, g.W, g.H, g.ok ? 1.0 : 0.0};
   if (stamp != g_viewStamp || !std::equal(key, key + 5, g_viewKey)) {
     g_viewStamp = stamp;
     std::copy(key, key + 5, g_viewKey);
     g_viewSettleUntil = t + 0.15;
-    return false;
   }
-  if (t < g_viewSettleUntil || g_marksDirty || t < g_marksSettleUntil) return false;
+  return t < g_viewSettleUntil;
+}
+
+// Whether, with the view unchanged, no cursor or mark can have moved since the
+// last full pass either. The observer runs on every run-loop pass, ~1000 times
+// a second, and most of them change nothing.
+bool quiet(double t) {
+  if (g_marksDirty || t < g_marksSettleUntil) return false;
   for (const auto& [id, p] : g_peers)
     if (p.pendingSpring || p.pendingClick) return false;
   return true;
@@ -1340,23 +1392,27 @@ void fitToClient() {
   lastAsked = t;
   const NSRect f = clientFrame();
   if (!NSEqualRects(g_view.frame, f)) g_view.frame = f;
+  if (g_noteView && !NSEqualRects(g_noteView.frame, f)) g_noteView.frame = f;
 }
 
-// The glue pass: every peer to its current pixel (`onlyPending`: just the
-// peers with a network update waiting).
+// The glue pass: every peer and note to its current pixel (`onlyPending`: just
+// the ones with news).
 void glue(bool onlyPending = false) {
   if (!g_attached) return;
   fitToClient();
-  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeLayers.empty()) return;
+  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeLayers.empty() && g_notes.empty()) return;
   const double t = now();
   checkScale();
   const Geo g = readGeo();
   // A take being recorded grows on every pass.
   layoutTakes(g, t);
-  if (!onlyPending && quiet(g, t)) return;
-  if (!onlyPending) layoutMarks(g);
-  for (auto& [id, p] : g_peers)
-    if (!onlyPending || p.pendingSpring || p.pendingClick) layoutPeer(p, g, t);
+  const bool moved = !onlyPending && viewMoved(g, t);
+  if (onlyPending || moved || !quiet(t)) {
+    if (!onlyPending) layoutMarks(g);
+    for (auto& [id, p] : g_peers)
+      if (!onlyPending || p.pendingSpring || p.pendingClick) layoutPeer(p, g, t);
+  }
+  layoutNotes(g, t, moved);
 }
 
 void onObserver() {
@@ -1370,7 +1426,7 @@ void onObserver() {
       g_host.pump();
     }
   }
-  if (g_peers.empty() && g_marks.empty()) return;
+  if (g_peers.empty() && g_marks.empty() && g_notes.empty()) return;
   // Updates stopped: the pointer came to rest, so take the prediction back.
   const double t = now();
   for (auto& [id, p] : g_peers)
@@ -1411,14 +1467,13 @@ void styleMark(MarkState& ms) {
 }
 
 // Where an item is in the view now; false when it is not visible.
-bool markRect(const MarkState& ms, const Geo& g, CGRect* out) {
+bool visibleRect(const std::string& item, const Geo& g, CGRect* out) {
   double t0 = 0, t1 = 0, y = 0, h = 0;
-  if (!g.ok || !g_host.itemSpan || !g_host.itemSpan(ms.m.item.c_str(), &t0, &t1, &y, &h, nullptr)) return false;
+  if (!g.ok || !g_host.itemSpan || !g_host.itemSpan(item.c_str(), &t0, &t1, &y, &h, nullptr)) return false;
   if (!(h > 0) || !(t1 > t0)) return false;
   const double x0 = (t0 - g.t0) / g.spp, x1 = (t1 - g.t0) / g.spp;
   if (x1 <= 0 || x0 >= g.W || y + h <= 0 || y >= g.H) return false;
-  auto px = [](double v) { return std::round(v * g_scale) / g_scale; };
-  *out = CGRectMake(px(x0), px(y), std::max(px(x1) - px(x0), 1.0 / g_scale), px(y + h) - px(y));
+  *out = CGRectMake(toPixel(x0), toPixel(y), std::max(toPixel(x1) - toPixel(x0), 1.0 / g_scale), toPixel(y + h) - toPixel(y));
   return true;
 }
 
@@ -1484,7 +1539,7 @@ void layoutMarks(const Geo& g) {
   std::copy(key, key + 5, g_markKey);
   for (auto& [id, ms] : g_marks) {
     CGRect r;
-    if (markRect(ms, g, &r)) {
+    if (visibleRect(ms.m.item, g, &r)) {
       if (!CGRectEqualToRect(r, ms.rect) || !ms.shown) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
@@ -1503,6 +1558,16 @@ void layoutMarks(const Geo& g) {
 }
 
 // ---------- the local pointer ----------
+
+// Whether the pointer is over the view, with no other window in between.
+bool pointerOver(NSPoint* vp) {
+  NSWindow* w = g_tv.window;
+  if (!w || !w.visible) return false;
+  const NSPoint sp = [NSEvent mouseLocation];
+  if ([NSWindow windowNumberAtPoint:sp belowWindowWithWindowNumber:0] != w.windowNumber) return false;
+  *vp = [g_view convertPoint:[w convertPointFromScreen:sp] fromView:nil];
+  return NSPointInRect(*vp, g_view.bounds);
+}
 
 bool semanticAt(NSPoint vp, const Geo& g, double* tt, std::string* guid, double* fy) {
   if (!g.ok || !g_host.trackAt(vp.y, guid, fy)) return false;
@@ -1536,6 +1601,586 @@ NSView* findTrackView(void* mainWindow) {
 - (BOOL)acceptsFirstResponder {
   return NO;
 }
+@end
+
+// The text field of a note.
+@interface ReaMeshNoteField : NSTextView
+@end
+
+namespace {
+
+// ---------- notes ----------
+//
+// NoteStage says where which slip is; here each one gets a layer with its text
+// as a picture, which is drawn again only when the text itself, its width or
+// its lines change. Moving it draws nothing.
+
+// A picture of a text, and what it was drawn from.
+struct NoteText {
+  CALayer* layer = nil;
+  std::string key;
+};
+
+struct SlipLayers {
+  CALayer* card = nil;  // the paper; everything else is in it
+  CALayer* pill = nil;  // behind the number
+  NoteText text, number, name;
+  CAShapeLayer* circle = nil;
+  CAShapeLayer* check = nil;
+  std::string color;
+  bool shown = false, held = false;
+  CGPoint at = CGPointZero;
+};
+std::map<std::string, SlipLayers> g_slips;  // by note id
+CALayer* g_noteDrop = nil;                  // the item a held note would go to
+CGFloat g_noteScale = 0;                    // what they were last drawn for
+bool g_noteOtherButton = false;  // another button went down on the field, or while a note was held
+bool g_reaperDrags = false;      // the left button went down on what is REAPER's
+NSPoint g_notePoint = NSZeroPoint;
+
+NSColor* noteInk(double alpha) { return [NSColor colorWithSRGBRed:28 / 255.0 green:28 / 255.0 blue:32 / 255.0 alpha:alpha]; }
+
+NSDictionary* noteFont(double size, NSFontWeight weight, double alpha) {
+  NSMutableParagraphStyle* lines = [[NSMutableParagraphStyle alloc] init];
+  lines.minimumLineHeight = lines.maximumLineHeight = note_slips::kLine;
+  return @{
+    NSFontAttributeName : [NSFont systemFontOfSize:size weight:weight],
+    NSForegroundColorAttributeName : noteInk(alpha),
+    NSParagraphStyleAttributeName : lines,
+  };
+}
+
+NSDictionary* noteTextFont() {
+  static NSDictionary* const f = noteFont(note_slips::kTextSize, NSFontWeightMedium, 1);
+  return f;
+}
+NSDictionary* noteNumberFont() {
+  static NSDictionary* const f = noteFont(note_slips::kSmallSize, NSFontWeightSemibold, 1);
+  return f;
+}
+NSDictionary* noteNameFont() {
+  static NSDictionary* const f = noteFont(note_slips::kSmallSize, NSFontWeightSemibold, kStyle.noteFoot);
+  return f;
+}
+
+constexpr NSStringDrawingOptions kNoteDrawing =
+    NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine;
+
+NSAttributedString* noteString(const std::string& text, NSDictionary* font) {
+  return [[NSAttributedString alloc] initWithString:[NSString stringWithUTF8String:text.c_str()] ?: @"" attributes:font];
+}
+
+note_slips::Extent measureNote(const std::string& text, double width, bool smallFont) {
+  NSAttributedString* s = noteString(text, smallFont ? noteNumberFont() : noteTextFont());
+  const NSSize room = NSMakeSize(width > 0 ? width : CGFLOAT_MAX, CGFLOAT_MAX);
+  const NSSize z = [s boundingRectWithSize:room options:kNoteDrawing context:nil].size;
+  return {z.width, std::max(1, static_cast<int>(std::lround(z.height / note_slips::kLine)))};
+}
+
+// Shows `text` in `box`, with "..." where it ends. The box is in the arrange,
+// `card` is the corner of the paper it is on.
+void setNoteText(NoteText& t, const std::string& text, NSDictionary* font, const note_slips::Rect& box,
+                 const note_slips::Rect& card) {
+  t.layer.hidden = text.empty() || box.w <= 0;
+  if (t.layer.hidden) return;
+  const size_t w = std::ceil(box.w * g_scale), h = std::ceil(box.h * g_scale);
+  const std::string key = text + '\n' + std::to_string(w) + 'x' + std::to_string(h) + '@' + std::to_string(g_scale);
+  if (key != t.key) {
+    t.key = key;
+    static CGColorSpaceRef const space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef c = CGBitmapContextCreate(nullptr, w, h, 8, 0, space,
+                                           static_cast<uint32_t>(kCGImageAlphaPremultipliedFirst) | kCGBitmapByteOrder32Host);
+    if (!c) return;
+    CGContextTranslateCTM(c, 0, h);
+    CGContextScaleCTM(c, g_scale, -g_scale);
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithCGContext:c flipped:YES];
+    [noteString(text, font) drawWithRect:NSMakeRect(0, 0, box.w, box.h) options:kNoteDrawing context:nil];
+    [NSGraphicsContext restoreGraphicsState];
+    CGImageRef picture = CGBitmapContextCreateImage(c);
+    t.layer.contents = (__bridge id)picture;
+    CGImageRelease(picture);
+    CGContextRelease(c);
+  }
+  t.layer.frame = CGRectMake(box.x - card.x, box.y - card.y, w / g_scale, h / g_scale);
+}
+
+SlipLayers makeSlip() {
+  SlipLayers l;
+  l.card = [CALayer layer];
+  l.card.anchorPoint = CGPointZero;
+  l.card.shadowColor = [NSColor blackColor].CGColor;
+  l.card.shadowOpacity = kStyle.noteShadowOpacity;
+  l.pill = [CALayer layer];
+  l.pill.backgroundColor = noteInk(kStyle.noteNumber).CGColor;
+  l.circle = [CAShapeLayer layer];
+  l.circle.lineWidth = kStyle.noteCircleLine;
+  const double d = note_slips::kCircle, in = kStyle.noteCircleLine / 2;
+  CGPathRef ring = CGPathCreateWithEllipseInRect(CGRectMake(in, in, d - 2 * in, d - 2 * in), nullptr);
+  l.circle.path = ring;
+  CGPathRelease(ring);
+  l.check = [CAShapeLayer layer];
+  l.check.fillColor = nil;
+  l.check.strokeColor = [NSColor whiteColor].CGColor;
+  l.check.lineWidth = kStyle.noteCheckLine;
+  l.check.lineCap = kCALineCapRound;
+  l.check.lineJoin = kCALineJoinRound;
+  CGMutablePathRef check = CGPathCreateMutable();
+  CGPathMoveToPoint(check, nullptr, d * 0.29, d * 0.53);
+  CGPathAddLineToPoint(check, nullptr, d * 0.44, d * 0.68);
+  CGPathAddLineToPoint(check, nullptr, d * 0.72, d * 0.35);
+  l.check.path = check;
+  CGPathRelease(check);
+  [l.circle addSublayer:l.check];
+  [l.card addSublayer:l.pill];
+  for (NoteText* t : {&l.text, &l.number, &l.name}) {
+    t->layer = [CALayer layer];
+    [l.card addSublayer:t->layer];
+  }
+  [l.card addSublayer:l.circle];
+  [g_noteRoot addSublayer:l.card];
+  return l;
+}
+
+// One slip's layers as this pass has it; `z` counts up from the lowest one.
+void placeSlip(const note_slips::Slip& s, const cursor_overlay::Note& n, int z) {
+  using note_slips::Form;
+  auto it = g_slips.find(s.id);
+  if (it == g_slips.end()) it = g_slips.emplace(s.id, makeSlip()).first;
+  SlipLayers& l = it->second;
+  if (n.color != l.color) {
+    l.color = n.color;
+    NSColor* c = parseColor(n.color);
+    const auto paper = [](double v) { return v + (1 - v) * kStyle.notePaper; };
+    l.card.backgroundColor = [NSColor colorWithSRGBRed:paper(c.redComponent)
+                                                 green:paper(c.greenComponent)
+                                                  blue:paper(c.blueComponent)
+                                                 alpha:1].CGColor;
+  }
+
+  const CGRect bounds = CGRectMake(0, 0, s.r.w, s.r.h);
+  if (!CGRectEqualToRect(bounds, l.card.bounds) || s.held != l.held) {
+    l.held = s.held;
+    const double r = std::min(kStyle.noteRadius, s.r.h * 0.4);
+    l.card.bounds = bounds;
+    l.card.cornerRadius = r;
+    // It hangs from an edge: only the lower corners are round.
+    l.card.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner |
+                           (s.held ? kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner : 0);
+    l.card.shadowRadius = s.held ? kStyle.noteHeldShadowRadius : kStyle.noteShadowRadius;
+    l.card.shadowOffset = CGSizeMake(0, s.held ? kStyle.noteHeldShadowOffsetY : kStyle.noteShadowOffsetY);
+    CGPathRef edge = CGPathCreateWithRoundedRect(bounds, r, r, nullptr);
+    l.card.shadowPath = edge;
+    CGPathRelease(edge);
+  }
+  l.card.opacity = s.held ? kStyle.noteHeld : 1;
+  l.card.zPosition = z;
+
+  // A held one above the arrange already hangs from the ruler.
+  const CGPoint at = CGPointMake(toPixel(s.r.x), toPixel(s.held && g_notePoint.y < 0 ? 0 : s.r.y));
+  if (l.shown && !g_reduceMotion && g_noteSprings.count(n.item) && !samePoint(at, l.at))
+    springTo(l.card, l.at, at, kStyle.springStiffness);
+  else if (l.shown)
+    l.card.position = at;
+  else
+    snapTo(l.card, at);
+  l.at = at;
+  l.shown = true;
+  l.card.hidden = NO;
+
+  // The field shows the text of the one that is edited.
+  setNoteText(l.text, s.form == Form::Edit ? "" : s.text, noteTextFont(), s.textBox, s.r);
+  const double words = g_notes.pale(s.id) ? kStyle.notePending : 1;
+  l.text.layer.opacity = s.filled ? kStyle.noteTicked : words;
+  l.name.layer.opacity = l.number.layer.opacity = words;
+  setNoteText(l.name, s.nameBox.w > 0 ? n.name : "", noteNameFont(), s.nameBox, s.r);
+  note_slips::Rect number = s.numberBox;
+  if (s.form == Form::Flap && !s.number.empty()) {
+    // The flap is the number's box: in its middle.
+    static std::map<std::string, double> widths;
+    const auto [w, fresh] = widths.try_emplace(s.number);
+    if (fresh) w->second = std::ceil(measureNote(s.number, 0, true).w);
+    number.w = w->second;
+    number.x += (s.r.w - number.w) / 2;
+    number.h = note_slips::kLine;
+    number.y += (s.r.h - number.h) / 2;
+  }
+  setNoteText(l.number, s.number, noteNumberFont(), number, s.r);
+  l.pill.hidden = l.number.layer.hidden || s.form == Form::Flap;
+  if (!l.pill.hidden) {
+    l.pill.frame = CGRectInset(l.number.layer.frame, -note_slips::kNumberGap / 1.5, 0);
+    l.pill.cornerRadius = number.h / 2;
+  }
+  l.circle.hidden = s.circle.w <= 0;
+  if (!l.circle.hidden) {
+    l.circle.frame = CGRectMake(s.circle.x - s.r.x, s.circle.y - s.r.y, s.circle.w, s.circle.h);
+    l.circle.contentsScale = l.check.contentsScale = g_scale;
+    l.circle.strokeColor = noteInk(s.filled ? 1 : 0.5).CGColor;
+    l.circle.fillColor = s.filled ? noteInk(1).CGColor : nil;
+    l.check.hidden = !s.filled;
+  }
+}
+
+// The item a held note would be stuck on.
+void placeDrop(const Geo& g) {
+  std::string item;
+  CGRect r;
+  const bool on = !g_notes.board.held().empty() && g_host.itemAt &&
+                  g_host.itemAt(g_notePoint.x, g_notePoint.y, &item) && visibleRect(item, g, &r);
+  if (on && !g_noteDrop) {
+    g_noteDrop = [CALayer layer];
+    g_noteDrop.borderWidth = kStyle.noteDropLine;
+    g_noteDrop.borderColor = [NSColor whiteColor].CGColor;
+    g_noteDrop.backgroundColor = [NSColor colorWithWhite:1 alpha:kStyle.noteDropFill].CGColor;
+    g_noteDrop.zPosition = -1;
+    [g_noteRoot addSublayer:g_noteDrop];
+  }
+  g_noteDrop.hidden = !on;
+  if (on) g_noteDrop.frame = r;
+}
+
+// ---------- writing on one ----------
+
+NSClipView* g_fieldBox = nil;
+ReaMeshNoteField* g_field = nil;
+std::string g_fieldNote;  // the note the field is on, "" while it is closed
+
+// Counted like everywhere else: UTF-32 has one unit for each.
+long characters(NSString* s) {
+  return static_cast<long>([s lengthOfBytesUsingEncoding:NSUTF32LittleEndianStringEncoding] / 4);
+}
+
+// As much of a text as fits; what is seen as one character stays whole.
+NSString* fitting(NSString* text, long room) {
+  if (characters(text) <= room) return text;
+  NSUInteger end = 0;
+  while (end < text.length) {
+    const NSRange c = [text rangeOfComposedCharacterSequenceAtIndex:end];
+    room -= characters([text substringWithRange:c]);
+    if (room < 0) break;
+    end = NSMaxRange(c);
+  }
+  return [text substringToIndex:end];
+}
+
+std::string utf8(NSString* s) {
+  NSData* d = [s dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES];
+  return {static_cast<const char*>(d.bytes), d.length};
+}
+
+void openField(const std::string& note) {
+  NSWindow* w = g_tv.window;
+  if (!g_field) {
+    // Built by hand: the layout manager of TextKit 1 breaks the lines the way
+    // the pictures do, on every macOS.
+    static NSTextStorage* store;
+    store = [[NSTextStorage alloc] init];
+    NSLayoutManager* lines = [[NSLayoutManager alloc] init];
+    [store addLayoutManager:lines];
+    NSTextContainer* room = [[NSTextContainer alloc] initWithSize:NSMakeSize(note_slips::kWidth, CGFLOAT_MAX)];
+    room.lineFragmentPadding = 0;
+    room.widthTracksTextView = YES;
+    [lines addTextContainer:room];
+    g_field = [[ReaMeshNoteField alloc] initWithFrame:NSMakeRect(0, 0, note_slips::kWidth, note_slips::kLine) textContainer:room];
+    // One that is higher than the view scrolls in its box.
+    g_fieldBox = [[NSClipView alloc] initWithFrame:g_field.frame];
+    g_fieldBox.drawsBackground = NO;
+    g_fieldBox.documentView = g_field;
+  }
+  g_fieldNote = note;
+  NSString* text = [NSString stringWithUTF8String:g_notes.draft().c_str()] ?: @"";
+  g_field.string = text;
+  g_field.typingAttributes = noteTextFont();
+  [g_field.textStorage setAttributes:noteTextFont() range:NSMakeRange(0, text.length)];
+  [g_field.undoManager removeAllActions];
+  g_field.selectedRange = NSMakeRange(text.length, 0);
+  [g_tv addSubview:g_fieldBox positioned:NSWindowAbove relativeTo:g_noteView];
+  [w makeFirstResponder:g_field];
+  if (NSApp.active && !w.keyWindow) [w makeKeyWindow];
+}
+
+void closeField() {
+  if (g_fieldNote.empty()) return;
+  g_fieldNote.clear();
+  NSWindow* w = g_tv.window;
+  if (w.firstResponder == g_field) [w makeFirstResponder:g_tv];
+  [g_fieldBox removeFromSuperview];
+  g_notesLaidAt = 0;  // the paper shows the words in the frame in which the field goes
+}
+
+void clearNotes();
+
+// The field is gone as soon as nothing is edited, or something else is, and
+// the paper with it when nothing was written on the only one.
+void syncField() {
+  if (g_fieldNote != g_notes.board.editing()) closeField();
+  if (g_notes.empty() && !g_slips.empty()) clearNotes();
+}
+
+// Opens the field if it isn't, and keeps it on its slip.
+void placeField(const note_slips::Slip& s) {
+  if (g_fieldNote.empty()) openField(s.id);
+  const NSRect f = NSMakeRect(g_noteView.frame.origin.x + toPixel(s.r.x), g_noteView.frame.origin.y + toPixel(s.r.y), s.r.w, s.r.h);
+  if (NSEqualRects(f, g_fieldBox.frame)) return;
+  g_fieldBox.frame = f;
+  g_field.minSize = f.size;
+  g_field.maxSize = NSMakeSize(f.size.width, CGFLOAT_MAX);
+  [g_field setFrameSize:f.size];
+  [g_field sizeToFit];
+  [g_field scrollRangeToVisible:g_field.selectedRange];
+}
+
+// Enter, or Esc.
+void leaveField(bool keep) {
+  g_notes.finish(g_host, keep, true);
+  syncField();
+}
+
+// ---------- the notes' pass ----------
+
+// Where somebody else's drag draws an item right now.
+bool noteOutline(const std::string& item, note_slips::Rect* r) {
+  for (const auto& [id, p] : g_peers) {
+    CGRect at = CGRectNull;
+    if (const auto d = p.dragItems.find(item); d != p.dragItems.end() && d->second.shown && !p.drag.copy)
+      at = d->second.ghostRect;
+    else if (!p.prims.empty())
+      if (const auto l = p.prims.find(item + "/ghost"); l != p.prims.end()) at = l->second.frame;
+    if (CGRectIsNull(at)) continue;
+    *r = {at.origin.x, at.origin.y, at.size.width, at.size.height};
+    return true;
+  }
+  return false;
+}
+
+void dropNotes() {
+  for (auto& [id, l] : g_slips) [l.card removeFromSuperlayer];
+  g_slips.clear();
+  g_noteDrop.hidden = YES;
+  g_noteSprings.clear();
+}
+
+void placeFollowTag() {
+  setPos(g_followTag, CGPointMake(g_root.bounds.size.width - kStyle.followTagInset, kStyle.followTagInset + g_noteTop));
+}
+
+// The notes take part of the top edge: what else is there moves down.
+void setNoteTop(double top) {
+  if (top == g_noteTop) return;
+  g_noteTop = top;
+  placeFollowTag();
+  g_viewSettleUntil = std::max(g_viewSettleUntil, now() + 0.02);
+}
+
+// Nothing left to read or draw: the board forgets what it held.
+void clearNotes() {
+  g_notes.board.layout({}, {}, measureNote);
+  dropNotes();
+  setNoteTop(0);
+}
+
+// Every note to where its item is now, at most 120 times a second. In between
+// a few comparisons.
+void layoutNotes(const Geo& g, double t, bool viewMoved) {
+  if (g_notes.empty()) return;
+  g_notes.tick(t);
+  g_notes.deliver(g_host);
+  syncField();
+  if (!g.ok || (t - g_notesLaidAt < 1.0 / 120 && g_noteSprings.empty())) return;
+  // While REAPER drags an item it moves without any other sign of it.
+  if (g_reaperDrags) g_reaperDrags = cursor_overlay::mouseHeld();
+  if (!viewMoved && !g_notesMoved && !g_reaperDrags && g_noteSprings.empty() && !g_notes.dirty()) return;
+  g_notesLaidAt = t;
+  g_notesMoved = false;
+
+  static const note_slips::Measure measure = measureNote;
+  static const cursor_overlay::NoteStage::Outline outline = noteOutline;
+  const auto& slips = g_notes.pass(g_host, g.t0, g.spp, {g.W, g.H, cursor_overlay::pixelScale()}, measure, outline);
+  if (!g_notes.changed() && g_noteSprings.empty() && g_scale == g_noteScale) return;
+  g_noteScale = g_scale;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  std::set<std::string> seen;
+  int z = 0;
+  for (const note_slips::Slip& s : slips) {
+    const cursor_overlay::Note* n = g_notes.find(s.id);
+    if (!n) continue;
+    seen.insert(s.id);
+    placeSlip(s, *n, z++);
+    if (s.form == note_slips::Form::Edit) placeField(s);
+  }
+  for (auto i = g_slips.begin(); i != g_slips.end();) {
+    if (seen.count(i->first)) {
+      ++i;
+    } else if (g_notes.find(i->first)) {  // out of view: its pictures are kept
+      i->second.card.hidden = YES;
+      i->second.shown = false;
+      ++i;
+    } else {
+      [i->second.card removeFromSuperlayer];
+      i = g_slips.erase(i);
+    }
+  }
+  placeDrop(g);
+  [CATransaction commit];
+  g_noteSprings.clear();
+  setNoteTop(g_notes.topRow());
+}
+
+// ---------- the mouse on notes ----------
+
+// Who gets this event of REAPER's; `p` is in the view when `in`.
+note_slips::Owner noteMouse(NSEvent* e, NSPoint p, bool in) {
+  using note_slips::Owner;
+  note_slips::Board& board = g_notes.board;
+  const double t = now();
+  // Outside of the arrange there is no note, whatever the coordinates say.
+  const NSPoint away = NSMakePoint(-1e6, -1e6);
+  switch (e.type) {
+    case NSEventTypeLeftMouseDown: {
+      constexpr NSEventModifierFlags keys =
+          NSEventModifierFlagShift | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagCommand;
+      if (!in) p = away;
+      const Owner o = board.press(p.x, p.y, in && !(e.modifierFlags & keys));
+      g_reaperDrags = o == Owner::Reaper;
+      return o;
+    }
+    case NSEventTypeRightMouseDown:
+    case NSEventTypeOtherMouseDown: {
+      if (!in) p = away;
+      // Its whole click stays here: over the field it would get REAPER's menu.
+      g_noteOtherButton = board.press(p.x, p.y, false) != Owner::Reaper;
+      return g_noteOtherButton ? Owner::Slip : Owner::Reaper;
+    }
+    case NSEventTypeLeftMouseDragged: return board.move(p.x, p.y, true, t);
+    case NSEventTypeLeftMouseUp: return board.release(p.x, p.y, t);
+    case NSEventTypeMouseMoved:
+      if (in) return board.move(p.x, p.y, false, t);
+      board.leave();
+      return Owner::Reaper;
+    default: return g_noteOtherButton ? Owner::Slip : Owner::Reaper;
+  }
+}
+
+// Every mouse event but the wheel, before REAPER sees it; nil keeps it.
+NSEvent* onMouse(NSEvent* e) {
+  using note_slips::Owner;
+  if (!g_view) return e;
+  const bool here = e.window == g_tv.window;
+  const NSPoint vp = here ? [g_view convertPoint:e.locationInWindow fromView:nil] : NSMakePoint(-1e6, -1e6);
+  const bool in = here && NSPointInRect(vp, g_view.bounds);
+  if (!g_notes.empty() || g_noteMouse != Owner::Reaper) {
+    g_notePoint = vp;
+    g_noteMouse = noteMouse(e, vp, in);
+    g_notes.deliver(g_host);
+    syncField();
+    // REAPER sets its own pointer on every move it sees.
+    if (e.type == NSEventTypeMouseMoved && g_noteMouse != Owner::Reaper) {
+      [g_noteMouse == Owner::Field ? NSCursor.IBeamCursor : NSCursor.arrowCursor set];
+      return nil;
+    }
+    if (g_noteMouse == Owner::Slip) {
+      if (e.type == NSEventTypeLeftMouseDown && !e.window.keyWindow) [e.window makeKeyAndOrderFront:nil];
+      return nil;
+    }
+    if (g_noteMouse == Owner::Field) return e;
+  }
+  if (e.type == NSEventTypeLeftMouseDown && in) {
+    g_clickPending = true;
+    g_clickPoint = vp;
+  }
+  return e;
+}
+
+}  // namespace
+
+@implementation ReaMeshNoteField {
+  NSUndoManager* _undo;
+}
+
+- (instancetype)initWithFrame:(NSRect)frame textContainer:(NSTextContainer*)container {
+  if (!(self = [super initWithFrame:frame textContainer:container])) return nil;
+  // REAPER's window has an undo manager as well: this one is for the text only.
+  _undo = [[NSUndoManager alloc] init];
+  self.allowsUndo = YES;
+  // Paper is light in a dark REAPER too.
+  self.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+  self.drawsBackground = NO;
+  self.insertionPointColor = noteInk(1);
+  // The layout manager sets a line one point lower than the pictures have it.
+  self.textContainerInset = NSMakeSize(note_slips::kPadX, note_slips::kPadTop - 1);
+  self.horizontallyResizable = NO;
+  self.verticallyResizable = YES;
+  self.richText = NO;
+  self.importsGraphics = NO;
+  self.usesFindPanel = NO;
+  self.continuousSpellCheckingEnabled = NO;
+  self.automaticSpellingCorrectionEnabled = NO;
+  self.automaticQuoteSubstitutionEnabled = NO;
+  self.automaticDashSubstitutionEnabled = NO;
+  self.automaticTextReplacementEnabled = NO;
+  self.automaticLinkDetectionEnabled = NO;
+  self.automaticDataDetectionEnabled = NO;
+  self.automaticTextCompletionEnabled = NO;
+  if (@available(macOS 14.0, *)) self.inlinePredictionType = NSTextInputTraitTypeNo;
+  self.smartInsertDeleteEnabled = NO;
+  self.accessibilityLabel = @"Note";
+  return self;
+}
+
+- (NSUndoManager*)undoManager {
+  return _undo;
+}
+
+- (void)didChangeText {
+  [super didChangeText];
+  // What an input method composes is in the field before insertText: sees it.
+  if (!g_fieldNote.empty()) g_notes.typed(utf8(fitting(self.string, note_slips::kNoteChars)));
+}
+
+- (void)doCommandBySelector:(SEL)command {
+  const bool enter = command == @selector(insertNewline:) || command == @selector(insertLineBreak:);
+  if (self.hasMarkedText && (enter || command == @selector(cancelOperation:))) {
+    [self unmarkText];  // while an input method composes, these end the composition only
+  } else if (enter) {
+    if (command == @selector(insertNewline:) && !(NSApp.currentEvent.modifierFlags & NSEventModifierFlagShift)) leaveField(true);
+    else [self insertText:@"\n" replacementRange:self.selectedRange];
+  } else if (command == @selector(cancelOperation:)) {
+    leaveField(false);
+  } else if (command != @selector(complete:)) {  // its list would hold up REAPER
+    [super doCommandBySelector:command];
+  }
+}
+
+// Typed, pasted, or handed over by an input method: what fits goes in, and
+// what is there already stays.
+- (void)insertText:(id)string replacementRange:(NSRange)range {
+  NSString* text = [string isKindOfClass:NSAttributedString.class] ? [string string] : string;
+  text = [text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+  text = [text stringByReplacingOccurrencesOfString:@"\r" withString:@"\n"];
+  const NSRange over = self.hasMarkedText ? self.markedRange : range.location == NSNotFound ? self.selectedRange : range;
+  text = fitting(text, note_slips::kNoteChars - characters(self.string) + characters([self.string substringWithRange:over]));
+  if (text.length || over.length) [super insertText:text replacementRange:range];
+}
+
+- (void)paste:(id)sender {
+  NSString* text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+  if (!text.length) return;
+  [self breakUndoCoalescing];
+  [self insertText:text replacementRange:self.selectedRange];
+  [self breakUndoCoalescing];
+}
+
+// Files and items dropped here are REAPER's.
+- (NSArray<NSPasteboardType>*)acceptableDragTypes {
+  return @[];
+}
+
+// The text menu would take the keyboard while it is open.
+- (NSMenu*)menuForEvent:(NSEvent*)event {
+  return nil;
+}
+
 @end
 
 namespace cursor_overlay {
@@ -1595,17 +2240,13 @@ bool attach(void* mainWindow, const Host& host) {
         });
     CFRunLoopAddObserver(CFRunLoopGetMain(), g_observer, kCFRunLoopCommonModes);
 
-    g_clickMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+    g_mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
+                                                                   NSEventMaskLeftMouseDragged | NSEventMaskMouseMoved |
+                                                                   NSEventMaskRightMouseDown | NSEventMaskRightMouseUp |
+                                                                   NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDown |
+                                                                   NSEventMaskOtherMouseUp | NSEventMaskOtherMouseDragged
                                                            handler:^NSEvent*(NSEvent* e) {
-                                                             if (g_view && e.window == g_tv.window) {
-                                                               const NSPoint vp = [g_view convertPoint:e.locationInWindow
-                                                                                              fromView:nil];
-                                                               if (NSPointInRect(vp, g_view.bounds)) {
-                                                                 g_clickPending = true;
-                                                                 g_clickPoint = vp;
-                                                               }
-                                                             }
-                                                             return e;
+                                                             return onMouse(e);
                                                            }];
     g_attached = true;
   }
@@ -1620,8 +2261,21 @@ void detach() {
       CFRelease(g_observer);
       g_observer = nullptr;
     }
-    if (g_clickMonitor) [NSEvent removeMonitor:g_clickMonitor];
-    g_clickMonitor = nil;
+    if (g_mouseMonitor) [NSEvent removeMonitor:g_mouseMonitor];
+    g_mouseMonitor = nil;
+    // What was written or ticked off goes out before the notes do.
+    g_notes.finish(g_host, true, false);
+    g_notes.settle(g_host, now());
+    syncField();
+    g_notes = {};
+    dropNotes();
+    [g_noteView removeFromSuperview];
+    g_noteView = nil;
+    g_noteRoot = nil;
+    g_noteDrop = nil;
+    g_noteMouse = note_slips::Owner::Reaper;
+    g_reaperDrags = g_noteOtherButton = false;
+    g_noteTop = 0;
     for (auto& [id, p] : g_peers) {
       p.dragItems.clear();
       p.prims.clear();
@@ -1686,7 +2340,7 @@ void setFollow(const std::string& id, const std::string& name, const std::string
     g_followFrame.borderColor = parseColor(color).CGColor;
     [CATransaction commit];
     setPill(g_followTag, g_followText, name, color, kStyle.tagFont, kStyle.tagHeight, kStyle.tagPadX);
-    setPos(g_followTag, CGPointMake(g_root.bounds.size.width - kStyle.followTagInset, kStyle.followTagInset));
+    placeFollowTag();
     if (!was) fade(g_followFrame, kStyle.followOpacity, kStyle.fadeIn * 2);
   }
 }
@@ -1807,6 +2461,15 @@ void tick() {
     // observer's pump land here (the observer would catch them before this
     // pass commits anyway).
     glue(true);
+    // Other people's edits, and some of REAPER's own, move items without any
+    // sign of it: the notes look again before this pass is drawn. A pointer
+    // that left the arrange over another window says nothing either.
+    g_notesMoved = true;
+    NSPoint vp;
+    if (g_noteMouse != note_slips::Owner::Reaper && !mouseHeld() && !pointerOver(&vp)) {
+      g_notes.board.leave();
+      g_noteMouse = note_slips::Owner::Reaper;
+    }
     for (auto it = g_peers.begin(); it != g_peers.end();) {
       Peer& p = it->second;
       if (t - p.lastMsg > kStyle.forgetAfter) {
@@ -1934,21 +2597,16 @@ bool sampleLocal(Local* out) {
     const Geo g = readGeo();
     if (!g.ok) return true;
     NSPoint vp = NSZeroPoint;
-    bool over = false;
-    if (NSWindow* w = g_tv.window; w && w.visible) {
-      const NSPoint sp = [NSEvent mouseLocation];
-      if ([NSWindow windowNumberAtPoint:sp belowWindowWithWindowNumber:0] == w.windowNumber) {
-        vp = [g_view convertPoint:[w convertPointFromScreen:sp] fromView:nil];
-        over = NSPointInRect(vp, g_view.bounds);
-      }
-    }
+    const bool over = pointerOver(&vp);
     // Hovering a marked item shows who is editing it.
     if (over != g_localIn || (over && !NSEqualPoints(vp, g_localPoint))) {
       g_localIn = over;
       g_localPoint = vp;
       if (!g_marks.empty() || g_hoverShown) layoutHover();
     }
-    const bool down = over && ([NSEvent pressedMouseButtons] & 1);
+    // What a note takes is nobody else's business.
+    const bool ours = g_noteMouse == note_slips::Owner::Reaper;
+    const bool down = over && ours && ([NSEvent pressedMouseButtons] & 1);
     if (!over) return true;
     if (g_clickPending) {
       vp = g_clickPoint;
@@ -1959,12 +2617,143 @@ bool sampleLocal(Local* out) {
     out->down = out->in && down;
     out->px = vp.x;
     out->py = vp.y;
-    if (out->in) out->tool = keyOfCursor(NSCursor.currentCursor);
+    if (out->in && ours) out->tool = keyOfCursor(NSCursor.currentCursor);
     const NSEventModifierFlags f = NSEvent.modifierFlags;
     out->mods = ((f & NSEventModifierFlagShift) ? 1 : 0) | ((f & NSEventModifierFlagCommand) ? 2 : 0) |
                 ((f & NSEventModifierFlagOption) ? 4 : 0);
   }
   return true;
+}
+
+// ---------- notes ----------
+
+// Quitting from the Dock, logging out and the close button of REAPER's window
+// are no actions the extension could see. Before REAPER looks for unsaved
+// changes, what is being written and what was ticked off become some.
+static void watchQuit() {
+  static NSUInteger (*quits)(id, SEL, NSApplication*) = nullptr;
+  static BOOL (*closes)(id, SEL, NSWindow*) = nullptr;
+  const SEL quit = @selector(applicationShouldTerminate:), close = @selector(windowShouldClose:);
+  if (const Method m = quits ? nullptr : class_getInstanceMethod([NSApp.delegate class], quit)) {
+    quits = reinterpret_cast<decltype(quits)>(method_getImplementation(m));
+    method_setImplementation(m, imp_implementationWithBlock(^NSUInteger(id self, NSApplication* app) {
+      endNote(true);
+      settleNotes();
+      return quits(self, quit, app);
+    }));
+  }
+  // SWELL's windows answer it themselves, all of them with this method.
+  if (const Method m = closes ? nullptr : class_getInstanceMethod([g_tv.window class], close)) {
+    closes = reinterpret_cast<decltype(closes)>(method_getImplementation(m));
+    method_setImplementation(m, imp_implementationWithBlock(^BOOL(id self, NSWindow* window) {
+      if (self == g_tv.window) {
+        endNote(true);
+        settleNotes();
+      }
+      return closes(self, close, window);
+    }));
+  }
+}
+
+void setNotes(const std::vector<Note>& notes, bool show) {
+  if (!g_attached) return;
+  @autoreleasepool {
+    g_notes.set(notes, show);
+    if (g_notes.empty()) clearNotes();
+    if (g_notes.empty() || g_noteView) return;
+    ReaMeshCursorView* v = [[ReaMeshCursorView alloc] initWithFrame:g_view.frame];
+    CALayer* root = [CALayer layer];
+    root.masksToBounds = YES;
+    v.layer = root;
+    v.wantsLayer = YES;
+    root.geometryFlipped = YES;
+    v.autoresizingMask = g_view.autoresizingMask;
+    [g_tv addSubview:v positioned:NSWindowBelow relativeTo:g_view];
+    g_noteView = v;
+    g_noteRoot = root;
+    watchQuit();
+  }
+}
+
+void openNote(const std::string& id) {
+  if (!g_attached) return;
+  @autoreleasepool {
+    g_notes.board.open(id);
+    g_notes.deliver(g_host);
+    syncField();
+  }
+}
+
+std::string openedNote() { return g_notes.board.opened(); }
+
+bool editNote(const std::string& id) {
+  if (!g_attached) return false;
+  @autoreleasepool {
+    const bool on = g_notes.edit(g_host, id);
+    syncField();
+    return on;
+  }
+}
+
+std::string editedNote() { return g_notes.board.editing(); }
+
+void endNote(bool keep) {
+  if (!g_attached) return;
+  @autoreleasepool {
+    g_notes.finish(g_host, keep, false);
+    syncField();
+  }
+}
+
+void settleNotes() {
+  if (!g_attached) return;
+  @autoreleasepool {
+    g_notes.settle(g_host, now());
+    syncField();
+  }
+}
+
+bool noteInUse() { return g_notes.board.inUse(); }
+
+NoteSupport noteSupport() { return {g_attached, g_attached}; }
+
+bool isNoteField(void* hwnd) { return !g_fieldNote.empty() && hwnd == (__bridge void*)g_field; }
+
+// The head of SWELL's MSG.
+struct SwellMsg {
+  void* hwnd;
+  unsigned message;
+  uintptr_t wParam;
+};
+constexpr unsigned kWmKeyDown = 0x0100;
+constexpr uintptr_t kVkEscape = 0x1B;
+
+int noteKey(void* msg) {
+  if (!msg) return 0;
+  const auto& m = *static_cast<const SwellMsg*>(msg);
+  const bool down = m.message == kWmKeyDown, esc = m.wParam == kVkEscape;
+  @autoreleasepool {
+    // Esc puts a held note back, and REAPER hears nothing of it until it is up.
+    // A release can get lost: the next press is a new one.
+    static bool ate = false;
+    if (esc && down) {
+      NSEvent* e = NSApp.currentEvent;
+      ate = g_notes.board.cancel() || (ate && e.type == NSEventTypeKeyDown && e.isARepeat);
+    }
+    if (esc && ate) {
+      ate = down;
+      return 1;
+    }
+    if (!isNoteField(m.hwnd) || g_field.window.firstResponder != g_field) return 0;
+    // -1 hands a key to the field, and -10 hands Esc over without REAPER
+    // looking at it. Undo is an entry of REAPER's menu: done here.
+    if (esc) return -10;
+    const NSEventModifierFlags f = NSApp.currentEvent.modifierFlags;
+    if (m.wParam != 'Z' || !(f & NSEventModifierFlagCommand)) return -1;
+    if (down && (f & NSEventModifierFlagShift)) [g_field.undoManager redo];
+    else if (down) [g_field.undoManager undo];
+  }
+  return 1;
 }
 
 }  // namespace cursor_overlay

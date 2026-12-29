@@ -240,6 +240,285 @@ static void reset() {
 }
 }  // namespace fake
 
+// A REAPER with a few items, open projects and their ext state, for the notes
+// (note_data.h). The core behind them is the real one.
+namespace fakenotes {
+struct Source {
+  std::string file;
+  double len = 100;
+  bool midi = false, reversed = false;
+};
+struct Take {
+  GUID guid{};
+  double offs = 0, rate = 1;  // MIDI: `offs` in ticks
+  Source* src = nullptr;
+};
+struct Track;
+struct Item {
+  GUID guid{};
+  double pos = 0, len = 0, y = 15, h = 53;
+  Track* track = nullptr;
+  std::vector<Take> takes;
+  bool laneHidden = false;
+  double timebase = -1;  // the track's
+};
+struct Track {
+  GUID guid{};
+  double y = 0, h = 72, wnd = 72;
+  bool shown = true, pinned = false;
+  std::vector<Item*> items;
+  double timebase = -1;  // the project's
+};
+struct Project {
+  // As in a file: capitals, and found in any case.
+  std::map<std::string, std::map<std::string, std::string>> ext, file;
+  int dirty = 0;
+  bool unsaved = false;
+};
+static std::vector<Project*> open;
+static Project* saving = nullptr;
+static std::vector<Track*> tracks;
+static int changes = 1;
+
+// The tempo, 120 before the first marker, and the ticks of a MIDI take.
+struct Tempo {
+  double t, bpm;
+  bool linear;
+};
+static std::vector<Tempo> tempo;
+static double timeToQN(double t) {
+  double q = 0, from = 0, bpm = 120;
+  bool linear = false;
+  for (size_t i = 0;; ++i) {
+    const bool last = i == tempo.size();
+    const double to = last ? t : (std::min)(t, tempo[i].t);
+    const double slope = linear && !last ? (tempo[i].bpm - bpm) / (tempo[i].t - from) : 0;
+    q += (to - from) * (bpm + slope * (to - from) / 2) / 60;
+    if (last || t <= tempo[i].t) return q;
+    from = tempo[i].t;
+    bpm = tempo[i].bpm;
+    linear = tempo[i].linear;
+  }
+}
+static double qnToTime(double q) {
+  double lo = 0, hi = 1e4;
+  for (int i = 0; i < 100; ++i) (timeToQN((lo + hi) / 2) < q ? lo : hi) = (lo + hi) / 2;
+  return hi;
+}
+// A new tempo map takes along whatever follows beats, and MIDI is as long as it says.
+static int projectTimebase = 1;
+template <class F>
+static void changeTempo(F change) {
+  std::vector<std::pair<Item*, double>> follow, midi;
+  for (const Track* t : tracks)
+    for (Item* i : t->items) {
+      const double track = t->timebase < 0 ? projectTimebase : t->timebase;
+      if ((i->timebase < 0 ? track : i->timebase) != 0) follow.push_back({i, timeToQN(i->pos)});
+      if (i->takes[0].src->midi) midi.push_back({i, timeToQN(i->pos + i->len) - timeToQN(i->pos)});
+    }
+  change();
+  for (const auto& [i, q] : follow) i->pos = qnToTime(q);
+  for (const auto& [i, q] : midi) i->len = qnToTime(timeToQN(i->pos) + q) - i->pos;
+}
+
+static Project* of(ReaProject* p) { return p ? reinterpret_cast<Project*>(p) : open[0]; }
+static ReaProject* handle(Project* p) { return reinterpret_cast<ReaProject*>(p); }
+static std::string upper(std::string s) {
+  for (char& c : s) c = (char)toupper((unsigned char)c);
+  return s;
+}
+static GUID guid(unsigned n) {
+  GUID g{};
+  g.Data1 = n;
+  return g;
+}
+static std::string text(const GUID& g) {
+  char buf[64];
+  snprintf(buf, sizeof(buf), "{%08X-0000-0000-0000-000000000000}", (unsigned)g.Data1);
+  return buf;
+}
+static Item* add(Track* t, unsigned id, double pos, double len, unsigned take, double offs, Source* src) {
+  Item* i = new Item{guid(id), pos, len, 15, 53, t, {{guid(take), offs, 1, src}}};
+  t->items.push_back(i);
+  return i;
+}
+static void remove(Item* i) { std::erase(i->track->items, i); }
+static void moveTo(Item* i, Track* t) {
+  remove(i);
+  t->items.push_back(i);
+  i->track = t;
+}
+static const Item* itemOf(MediaItem_Take* take) {
+  for (const Track* t : tracks)
+    for (const Item* i : t->items)
+      for (const Take& k : i->takes)
+        if (&k == reinterpret_cast<Take*>(take)) return i;
+  abort();
+}
+
+static double trackInfo(MediaTrack* tr, const char* parm) {
+  const Track& t = *reinterpret_cast<Track*>(tr);
+  const std::string p = parm;
+  if (p == "B_SHOWINTCP") return t.shown;
+  if (p == "I_TCPY") return t.y;
+  if (p == "I_TCPH") return t.shown ? t.h : 0;
+  if (p == "I_WNDH") return t.shown ? t.wnd : 0;
+  if (p == "B_TCPPIN") return t.pinned;
+  if (p == "C_BEATATTACHMODE") return t.timebase;
+  if (p == "IP_TRACKNUMBER") return double(std::find(tracks.begin(), tracks.end(), &t) - tracks.begin()) + 1;
+  return 0;
+}
+static double itemInfo(MediaItem* it, const char* parm) {
+  const Item& i = *reinterpret_cast<Item*>(it);
+  const std::string p = parm;
+  if (p == "D_POSITION") return i.pos;
+  if (p == "D_LENGTH") return i.len;
+  if (p == "I_LASTY") return i.y;
+  if (p == "I_LASTH") return i.h;
+  if (p == "B_FIXEDLANE_HIDDEN") return i.laneHidden;
+  if (p == "B_LOOPSRC") return 1;
+  if (p == "C_BEATATTACHMODE") return i.timebase;
+  return 0;
+}
+static double takeInfo(MediaItem_Take* take, const char* parm) {
+  const Take& k = *reinterpret_cast<Take*>(take);
+  return std::string(parm) == "D_PLAYRATE" ? k.rate : std::string(parm) == "D_STARTOFFS" ? k.offs : 0;
+}
+static bool enumExt(ReaProject* p, const char* sec, int i, char* key, int keySize, char* val, int valSize) {
+  const auto& s = of(p)->ext[upper(sec)];
+  if (i >= (int)s.size()) return false;
+  const auto at = std::next(s.begin(), i);
+  snprintf(key, keySize, "%s", at->first.c_str());
+  snprintf(val, valSize, "%s", at->second.c_str());
+  return true;
+}
+static int getExt(ReaProject* p, const char* sec, const char* key, char* val, int valSize) {
+  const auto& s = of(p)->ext[upper(sec)];
+  const auto at = s.find(upper(key));
+  snprintf(val, valSize, "%s", at == s.end() ? "" : at->second.c_str());
+  return at != s.end();
+}
+static int setExt(ReaProject* p, const char* sec, const char* key, const char* val) {
+  auto& s = of(p)->ext[upper(sec)];
+  if (!key || !*key) s.clear();
+  else if (!val || !*val) s.erase(upper(key));
+  else s[upper(key)] = val;
+  return 1;
+}
+// What automatic saves and copies come down to for the project itself.
+static void saveElsewhere(Project* p) {
+  saving = p;
+  notesSave(nullptr, false, nullptr);
+  saving = nullptr;
+}
+static void save(Project* p) {
+  saveElsewhere(p);
+  p->file = p->ext;
+  p->unsaved = false;
+}
+// Opened, or opened again: what is on disk replaces what was in memory.
+static void load(Project* p) {
+  saving = p;
+  notesBeginLoad(false, nullptr);
+  saving = nullptr;
+}
+static void loadFile(Project* p) {
+  p->ext = p->file;
+  p->unsaved = false;
+  load(p);
+}
+
+static void install() {
+  EnumProjects = [](int i, char* buf, int) -> ReaProject* {
+    if (buf) *buf = 0;
+    i = (std::max)(i, 0);
+    return i < (int)open.size() ? handle(open[i]) : nullptr;
+  };
+  EnumProjExtState = enumExt;
+  GetProjExtState = getExt;
+  SetProjExtState = setExt;
+  GetCurrentProjectInLoadSave = [] { return handle(saving); };
+  MarkProjectDirty = [](ReaProject* p) {
+    ++of(p)->dirty;
+    of(p)->unsaved = true;
+  };
+  IsProjectDirty = [](ReaProject* p) { return int(of(p)->unsaved); };
+  ValidatePtr2 = [](ReaProject*, void* p, const char* type) {
+    if (!strcmp(type, "MediaItem*"))
+      return std::any_of(tracks.begin(), tracks.end(), [&](const Track* t) {
+        return std::find(t->items.begin(), t->items.end(), (Item*)p) != t->items.end();
+      });
+    return std::find(open.begin(), open.end(), (Project*)p) != open.end();
+  };
+  GetProjectStateChangeCount = [](ReaProject*) { return changes; };
+  CountTracks = [](ReaProject*) { return (int)tracks.size(); };
+  GetTrack = [](ReaProject*, int i) {
+    return reinterpret_cast<MediaTrack*>(i >= 0 && i < (int)tracks.size() ? tracks[i] : nullptr);
+  };
+  GetTrackGUID = [](MediaTrack* t) { return &reinterpret_cast<Track*>(t)->guid; };
+  guidToString = [](const GUID* g, char* buf) { strcpy(buf, text(*g).c_str()); };
+  CountTrackMediaItems = [](MediaTrack* t) { return (int)reinterpret_cast<Track*>(t)->items.size(); };
+  GetTrackMediaItem = [](MediaTrack* t, int i) {
+    const auto& items = reinterpret_cast<Track*>(t)->items;
+    return reinterpret_cast<MediaItem*>(i >= 0 && i < (int)items.size() ? items[i] : nullptr);
+  };
+  GetSetMediaItemInfo = [](MediaItem* i, const char*, void*) -> void* { return &reinterpret_cast<Item*>(i)->guid; };
+  GetSetMediaItemInfo_String = [](MediaItem* i, const char*, char* buf, bool) {
+    strcpy(buf, text(reinterpret_cast<Item*>(i)->guid).c_str());
+    return true;
+  };
+  GetMediaItem_Track = [](MediaItem* i) { return reinterpret_cast<MediaTrack*>(reinterpret_cast<Item*>(i)->track); };
+  GetMediaTrackInfo_Value = trackInfo;
+  GetMediaItemInfo_Value = itemInfo;
+  GetMediaItemTakeInfo_Value = takeInfo;
+  CountTakes = [](MediaItem* i) { return (int)reinterpret_cast<Item*>(i)->takes.size(); };
+  GetMediaItemTake = [](MediaItem* i, int k) {
+    return reinterpret_cast<MediaItem_Take*>(&reinterpret_cast<Item*>(i)->takes[k]);
+  };
+  GetSetMediaItemTakeInfo = [](MediaItem_Take* k, const char*, void*) -> void* { return &reinterpret_cast<Take*>(k)->guid; };
+  GetMediaItemTake_Source = [](MediaItem_Take* k) { return reinterpret_cast<PCM_source*>(reinterpret_cast<Take*>(k)->src); };
+  GetMediaSourceParent = [](PCM_source*) -> PCM_source* { return nullptr; };
+  GetMediaSourceFileName = [](PCM_source* s, char* buf, int size) {
+    snprintf(buf, size, "%s", reinterpret_cast<Source*>(s)->file.c_str());
+  };
+  PCM_Source_GetSectionInfo = [](PCM_source* s, double* from, double* length, bool* reversed) {
+    *from = 0;
+    *length = reinterpret_cast<Source*>(s)->len;
+    return *reversed = reinterpret_cast<Source*>(s)->reversed;
+  };
+  GetMediaSourceLength = [](PCM_source* s, bool* beats) {
+    *beats = reinterpret_cast<Source*>(s)->midi;
+    return reinterpret_cast<Source*>(s)->len;
+  };
+  TakeIsMIDI = [](MediaItem_Take* k) { return reinterpret_cast<Take*>(k)->src->midi; };
+  MIDI_GetPPQPosFromProjQN = [](MediaItem_Take* k, double q) {
+    return reinterpret_cast<Take*>(k)->offs + (q - timeToQN(itemOf(k)->pos)) * 960;
+  };
+  MIDI_GetPPQPosFromProjTime = [](MediaItem_Take* k, double t) { return MIDI_GetPPQPosFromProjQN(k, timeToQN(t)); };
+  MIDI_GetProjTimeFromPPQPos = [](MediaItem_Take* k, double tick) {
+    return qnToTime(timeToQN(itemOf(k)->pos) + (tick - reinterpret_cast<Take*>(k)->offs) / 960);
+  };
+  CountTempoTimeSigMarkers = [](ReaProject*) { return (int)tempo.size(); };
+  GetTempoTimeSigMarker = [](ReaProject*, int i, double* t, int*, double*, double* bpm, int*, int*, bool* linear) {
+    *t = tempo[i].t;
+    *bpm = tempo[i].bpm;
+    *linear = tempo[i].linear;
+    return true;
+  };
+  CountTrackEnvelopes = [](MediaTrack*) { return 0; };
+  TimeMap2_timeToQN = [](ReaProject*, double t) { return timeToQN(t); };
+  TimeMap2_QNToTime = [](ReaProject*, double q) { return qnToTime(q); };
+  projectconfig_var_getoffs = [](const char*, int*) { return -1; };
+  format_timestr_pos = [](double t, char* buf, int size, int) { snprintf(buf, size, "%.2f / x", t); };
+}
+// The ids of the notes a file has.
+static std::set<std::string> ids(const std::optional<NoteValues>& notes) {
+  std::set<std::string> out;
+  for (const auto& [id, value] : notes.value_or(NoteValues{})) out.insert(id);
+  return out;
+}
+}  // namespace fakenotes
+
 int main() {
   // cleanRelativeFolder: where copied media may go, always inside the project.
   assert(cleanRelativeFolder("Media") == "Media");
@@ -1618,6 +1897,845 @@ int main() {
     g_caseAlias.clear();
     assert(spellPathsForSession(wire) == wire);
     fs::remove_all(dir, ec);
+  }
+
+  // ---------- notes (note_data.h) ----------
+  {
+    // What the core wants in the file: keys without regard to case, a value
+    // nobody can read stays, only what is named goes.
+    NoteStore s;
+    s.notes = {{"aa", "1:x"}, {"ff", "9:from the future"}};
+    s.chat = {{"m_0", "old"}};
+    const json poll = {{"store", {{"notes", {{"AA", "1:x"}, {"bb", "1:y"}}}, {"gone", json::array()}}},
+                       {"chat", {{"save", nullptr}, {"store", json::object()}, {"gone", json::array()}}}};
+    assert(takeNoteStore(poll, s));
+    assert(s.notes == (NoteValues{{"aa", "1:x"}, {"bb", "1:y"}, {"ff", "9:from the future"}}));
+    assert(s.chat.size() == 1);
+    assert(!takeNoteStore(poll, s));  // nothing new
+    assert(takeNoteStore({{"store", {{"notes", {{"bb", "1:y"}}}, {"gone", {"AA"}}}}}, s));
+    assert(s.notes.size() == 2 && !s.notes.count("aa") && s.notesGone == std::set<std::string>{"aa"});
+    assert(takeNoteStore({{"store", {{"notes", {{"aa", "1:z"}}}}}}, s) && s.notesGone.empty());
+    // The chat: written, removed, and left alone.
+    assert(takeNoteStore({{"chat", {{"save", true}, {"store", {{"m_0", "new"}}}}}}, s) && s.chat["m_0"] == "new");
+    assert(!takeNoteStore({{"chat", {{"save", nullptr}}}}, s));
+    assert(!takeNoteStore({{"chat", {{"save", false}, {"gone", json::array()}}}}, s) && s.chat.size() == 1);
+    const json forget = {{"chat", {{"save", false}, {"gone", {"M_0"}}}}};
+    assert(takeNoteStore(forget, s) && s.chat.empty() && s.chatGone.count("m_0"));
+    assert(!takeNoteStore(forget, s));
+
+    note_tie::Place p;
+    p.t = 1.5;
+    p.q = 3;
+    assert(notePlaceJson(p) == json({{"t", 1.5}, {"q", 3.0}}));
+    p.item = "{A}";
+    p.off = 0.5;
+    p.take = "{B}";
+    p.src = 7;
+    p.track = "{C}";
+    const note_tie::Place back = notePlaceFrom(notePlaceJson(p));
+    assert(back.item == p.item && back.off == p.off && back.take == p.take && back.src == p.src && back.track == p.track);
+  }
+  {
+    namespace fk = fakenotes;
+    fk::install();
+    g_mode = Mode::Idle;
+    fk::Project one, two;
+    fk::open = {&one};
+    fk::Track t1{fk::guid(0x100)}, t2{fk::guid(0x200), 72};
+    fk::tracks = {&t1, &t2};
+    fk::Source kick{"kick.wav"}, glued{"glued.wav"};
+    fk::Item* item = fk::add(&t1, 1, 2, 8, 0x10, 1, &kick);
+    const auto row = [](const std::string& id) {
+      return *std::find_if(noteRows().begin(), noteRows().end(), [&](const NoteRow& n) { return n.id == id; });
+    };
+    const auto at = [&](const std::string& id) {
+      bool free = false;
+      const double t = noteTime(row(id), &free);
+      return std::pair(t, free);
+    };
+    const auto spot = [](const std::string& id) {
+      std::vector<note_slips::Note> v(1);
+      v[0].id = id;
+      noteSpots(0, 0.01, &v);
+      return v[0];
+    };
+    const std::string a(32, 'a'), b(32, 'b');
+
+    // A new project: a note on an item, at second 7, and one at the ruler.
+    fk::load(&one);
+    notesTick();
+    assert(notesWritable() && noteRows().empty() && one.dirty == 0);
+    note_tie::Place place;
+    assert(notePlaceAt(7, reinterpret_cast<MediaItem*>(item), &place) && place.src == 6 && place.q == 14);
+    noteCmd({{"op", "add"}, {"id", a}, {"text", "too loud"}, {"place", notePlaceJson(place)}});
+    assert(one.dirty == 1);
+    assert(notePlaceAt(20, nullptr, &place) && place.item.empty());
+    noteCmd({{"op", "add"}, {"id", b}, {"text", "ending"}, {"place", notePlaceJson(place)}});
+    assert(one.ext["REAMESHNOTES"].empty());  // only a save writes
+    fk::save(&one);
+    assert(one.ext["REAMESHNOTES"].size() == 2 && one.ext["REAMESH"]["PROJECT_ID"].size() == 32);
+    assert(at(a) == std::pair(7.0, false) && at(b) == std::pair(20.0, true));
+
+    // Where it is on screen: under its item, the next track below it.
+    note_slips::Note n = spot(a);
+    assert(!n.hidden && !n.free && n.x == 700 && n.left == 200 && n.right == 1000);
+    assert(n.top == 15 && n.bottom == 68 && n.below == 72 && n.clipTop == 0);
+    assert(spot(b).free && spot(b).x == 2000);
+    item->pos = 3;  // moved: read again every time
+    item->track->items.insert(item->track->items.begin(), fk::add(&t2, 9, 0, 1, 0x90, 0, &kick));
+    assert(spot(a).x == 800);
+    fk::remove(t1.items[0]);
+    t2.items.clear();
+    // Rows that can't be of this height are from before: the whole track.
+    t1.h = 40;
+    assert(spot(a).bottom == 40);
+    t1.h = 72;
+    t1.shown = false;
+    assert(spot(a).hidden && spot(a).x == 800);
+    t1.shown = true;
+    item->laneHidden = true;
+    assert(spot(a).hidden);
+    item->laneHidden = false;
+    // Two lanes on its track: the next row is the lane below.
+    t1.h = t1.wnd = 150;
+    item->h = 48;
+    assert(spot(a).below == 65);
+    t1.h = t1.wnd = 72;
+    item->h = 53;
+    item->pos = 2;
+
+    // Split at second 5: the right half takes it over, the undo gives it back.
+    notesTick();
+    fk::Item* right = fk::add(&t1, 2, 5, 5, 0x20, 4, &kick);
+    item->len = 3;
+    notesTick();
+    assert(at(a).second == false && row(a).place.item == fk::text(item->guid));  // the count stands still
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(right->guid) && at(a) == std::pair(7.0, false));
+    fk::remove(right);
+    item->len = 8;
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(item->guid) && at(a) == std::pair(7.0, false));
+
+    // Split twice, both undone one after the other.
+    fk::Item* mid = fk::add(&t1, 4, 5, 5, 0x40, 4, &kick);
+    item->len = 3;
+    ++fk::changes;
+    notesTick();
+    fk::Item* last = fk::add(&t1, 5, 6, 4, 0x50, 5, &kick);
+    mid->len = 1;
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(last->guid));
+    fk::remove(last);
+    mid->len = 5;
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(mid->guid) && at(a) == std::pair(7.0, false));
+    fk::remove(mid);
+    item->len = 8;
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(item->guid) && at(a) == std::pair(7.0, false) && g_noteMoved[a].empty());
+
+    // A looped item loses two seconds before the note, and gets them back: the
+    // piece counts its sound anew, the note still ends up in its repetition.
+    kick.len = 3;
+    fk::Item* piece = fk::add(&t1, 6, 4, 4, 0x60, 2, &kick);
+    item->len = 2;
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(piece->guid) && at(a) == std::pair(5.0, false));
+    fk::remove(piece);
+    item->len = 8;
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(item->guid) && at(a) == std::pair(7.0, false) && row(a).place.src == 6);
+    kick.len = 100;
+
+    // In a session: a split of an item somebody else holds. The right half was
+    // new and stays, the item is whole again and so is its note.
+    g_mode = Mode::ClientActive;
+    g_bootstrapSynced = true;
+    ++fk::changes;
+    stepTies();
+    right = fk::add(&t1, 2, 5, 5, 0x20, 4, &kick);
+    item->len = 3;
+    ++fk::changes;
+    stepTies();
+    assert(row(a).place.item == fk::text(right->guid));
+    item->len = 8;
+    Written written;
+    written.items.insert(fk::text(item->guid));
+    absorbTies(written);
+    assert(row(a).place.item == fk::text(item->guid) && at(a) == std::pair(7.0, false));
+    // A guest leaves the ties to who made the edit, a host mends them.
+    item->len = 3;
+    absorbTies(written);
+    assert(row(a).place.item == fk::text(item->guid) && at(a) == std::pair(5.0, false));
+    item->len = 8;
+    absorbTies(written);
+    fk::remove(right);
+    g_mode = Mode::Hosting;
+    ++fk::changes;
+    stepTies();
+    right = fk::add(&t1, 7, 5, 5, 0x70, 4, &kick);
+    item->len = 3;
+    written.items.insert(fk::text(right->guid));
+    absorbTies(written);
+    assert(row(a).place.item == fk::text(right->guid) && at(a) == std::pair(7.0, false));
+    fk::remove(right);
+    item->len = 8;
+    absorbTies(written);
+    assert(row(a).place.item == fk::text(item->guid) && at(a) == std::pair(7.0, false));
+    // Somebody glued it and the new file is still on its way: the note waits at
+    // its place and goes to the new item when that is there.
+    g_deferredItems.emplace_back();
+    fk::remove(item);
+    absorbTies(written);
+    assert(at(a) == std::pair(7.0, true) && row(a).place.item == fk::text(item->guid));
+    g_deferredItems.clear();
+    fk::Item* late = fk::add(&t1, 8, 2, 8, 0x80, 0, &glued);
+    written.items = {fk::text(late->guid)};
+    absorbTies(written);
+    assert(row(a).place.item == fk::text(late->guid) && at(a) == std::pair(7.0, false));
+    fk::remove(late);
+    t1.items.push_back(item);
+    written.items.insert(fk::text(item->guid));
+    absorbTies(written);
+    assert(row(a).place.item == fk::text(item->guid) && at(a) == std::pair(7.0, false));
+    // On a guest's screen it waits for that a moment, but not for good.
+    g_mode = Mode::ClientActive;
+    assert(!spot(a).free);
+    fk::remove(item);
+    absorbTies(written);
+    assert(!spot(a).free);
+    g_noteSeen[a].at -= std::chrono::seconds(1);
+    assert(spot(a).free);
+    t1.items.push_back(item);
+    absorbTies(written);
+    assert(!spot(a).free);
+    g_mode = Mode::Idle;
+    g_bootstrapSynced = false;
+    notesTick();
+
+    // Glued: for a moment there is no item at all, and the note stays.
+    assert(spot(a).bottom == 68);
+    fk::remove(item);
+    notesTick();
+    assert(at(a) == std::pair(7.0, false) && spot(a).bottom == 68 && !spot(a).free);
+    fk::Item* whole = fk::add(&t1, 3, 2, 8, 0x30, 0, &glued);
+    ++fk::changes;
+    notesTick();
+    assert(row(a).place.item == fk::text(whole->guid) && row(a).place.src == 5);
+
+    // Deleted: free at its last place, and back with the item.
+    whole->pos = 4;
+    ++fk::changes;
+    notesTick();
+    fk::remove(whole);
+    ++fk::changes;
+    notesTick();
+    assert(at(a) == std::pair(9.0, true) && row(a).place.t == 9 && spot(a).free);
+    t1.items.push_back(whole);
+    ++fk::changes;
+    notesTick();
+    assert(at(a) == std::pair(9.0, false));
+
+    // Another tab. The one behind keeps what nobody has saved and is saved with it.
+    noteCmd({{"op", "text"}, {"id", b}, {"text", "the ending"}});
+    const std::string before = one.ext["REAMESHNOTES"][fk::upper(b)];
+    const std::string key = g_notes.key;
+    fk::open = {&two, &one};
+    notesTick();
+    assert(noteRows().empty() && g_notes.key != key);
+    fk::save(&two);
+    fk::save(&one);
+    assert(two.ext["REAMESHNOTES"].empty() && two.ext["REAMESH"].empty());
+    assert(one.ext["REAMESHNOTES"].size() == 2 && one.ext["REAMESHNOTES"][fk::upper(b)] != before);
+    fk::open = {&one, &two};
+    notesTick();
+    assert(g_notes.key == key && noteRows().size() == 2);
+
+    // Opened again: what was not saved is gone, a value from elsewhere is not.
+    one.ext["REAMESHNOTES"]["0FF"] = "9:whatever";
+    noteCmd({{"op", "del"}, {"id", a}});
+    assert(noteRows().size() == 1);
+    fk::load(&one);
+    const int dirty = one.dirty;
+    fk::save(&one);  // before the next tick: not the table of what was open before
+    assert(one.ext["REAMESHNOTES"].size() == 3);
+    notesTick();
+    assert(g_notes.key != key && noteRows().size() == 2 && one.dirty == dirty);
+    noteCmd({{"op", "del"}, {"id", a}});
+    fk::save(&one);
+    assert(one.ext["REAMESHNOTES"].size() == 2 && one.ext["REAMESHNOTES"].count("0FF"));
+
+    // Closed: forgotten. What the core still says of it goes nowhere.
+    fk::open = {&two};
+    notesTick();
+    assert(g_noteStores.size() == 1 && noteRows().empty());
+    fk::open.clear();
+  }
+  {
+    // Where a note is after what people do to its item, in REAPER's numbers.
+    namespace fk = fakenotes;
+    fk::install();
+    fk::Project one;
+    fk::Track t1{fk::guid(0x100), 0}, t2{fk::guid(0x200), 72}, t3{fk::guid(0x300), 144};
+    fk::Source wav{"/desk/kick.wav", 30}, copied{"/song/kick.wav", 30}, back{"/desk/kick.wav", 30, false, true};
+    fk::Source other{"other.wav", 30}, loop{"loop.wav", 2}, midi{"", 8, true};
+    const std::string a(32, 'a'), b(32, 'b');
+    fk::Item* item = nullptr;
+    const auto row = [](const std::string& id) {
+      return *std::find_if(noteRows().begin(), noteRows().end(), [&](const NoteRow& n) { return n.id == id; });
+    };
+    const auto at = [&](const std::string& id) {
+      const double t = noteTime(row(id), nullptr);
+      return std::round(t * 1e4) / 1e4;
+    };
+    const auto on = [&](const std::string& id) { return row(id).place.item; };
+    const auto edit = [] {
+      ++fk::changes;
+      inSession() ? stepTies() : notesTick();
+    };
+    const auto stick = [](const std::string& id, fk::Item* i, double t) {
+      note_tie::Place p;
+      assert(notePlaceAt(t, reinterpret_cast<MediaItem*>(i), &p));
+      noteCmd({{"op", "add"}, {"id", id}, {"text", "x"}, {"place", notePlaceJson(p)}});
+    };
+    const auto move = [](const std::string& id, const note_tie::Place& p) {
+      sendNote({{"op", "move"}, {"id", id}, {"place", notePlaceJson(p)}});  // seen with the next pull
+    };
+    const auto song = [&](double len, fk::Source* src, double note) {
+      one = {};
+      fk::open = {&one};
+      fk::tracks = {&t1, &t2, &t3};
+      for (fk::Track* t : fk::tracks) t->items.clear();
+      fk::tempo.clear();
+      g_mode = Mode::Idle;
+      fk::load(&one);
+      notesTick();
+      assert(noteRows().empty());
+      item = fk::add(&t1, 1, 10, len, 0x10, 0, src);
+      stick(a, item, note);
+      edit();
+      assert(at(a) == note);
+    };
+    const auto session = [&](Mode mode) {
+      g_mode = mode;
+      g_bootstrapSynced = true;
+      edit();
+    };
+    const auto written = [](std::initializer_list<const fk::Item*> items) {
+      Written w;
+      for (const fk::Item* i : items) w.items.insert(fk::text(i->guid));
+      absorbTies(w);
+    };
+
+    // The sound slid past the start of its file: REAPER counts from the end of
+    // it. The note is with its sound at once, and still when the edit is done.
+    song(8, &wav, 15);
+    item->takes[0].offs = 29.5;
+    ++fk::changes;
+    assert(at(a) == 15.5);
+    item->takes[0].offs = 29;
+    assert(at(a) == 16 && row(a).place.src == 5);
+    notesTick();
+    assert(at(a) == 16 && row(a).place.src == 35);
+    item->takes[0].offs = 0;
+    edit();
+    assert(at(a) == 15 && row(a).place.src == 5);
+    // Both edges in one step.
+    item->pos = 9;
+    item->len = 10;
+    item->takes[0].offs = 29;
+    edit();
+    assert(at(a) == 15);
+    // The left edge of a loop, from one turn to the next, and the item moved.
+    song(6, &loop, 13.5);
+    ++fk::changes;
+    for (int k = 1; k <= 45; ++k) {
+      item->pos = 10 - k * 0.1;
+      item->len = 6 + k * 0.1;
+      item->takes[0].offs = std::fmod(6 - k * 0.1, 2);
+      assert(at(a) == 13.5);
+    }
+    item->pos += 0.7;
+    assert(at(a) == 14.2);
+    // Its sound slid by more than half a turn, in both directions: the note goes
+    // all the way with it, stays there when the button is let go, and is back
+    // after an undo.
+    for (const double by : {0.2, -0.2}) {
+      song(8, &loop, 15);
+      ++fk::changes;
+      for (int k = 1; k <= 7; ++k) {
+        item->takes[0].offs = std::fmod(4 - k * by, 2);
+        assert(std::abs(at(a) - (15 + k * by)) < 1e-9);
+      }
+      notesTick();
+      assert(std::abs(at(a) - (15 + 7 * by)) < 1e-9);
+      item->takes[0].offs = 0;
+      edit();
+      assert(at(a) == 15 && row(a).place.src == 5);
+    }
+    // MIDI counts in ticks, eight beats of them.
+    song(8, &midi, 15);
+    assert(row(a).place.src == 9600);
+    ++fk::changes;
+    item->pos = 9;
+    item->len = 9;
+    item->takes[0].offs = 5760;
+    assert(at(a) == 15);
+    notesTick();
+    assert(at(a) == 15 && row(a).place.src == 17280);
+
+    // Dragged over two tracks. No change is counted until the button is let go,
+    // and somebody else's note has lost its item.
+    song(8, &wav, 15);
+    fk::Item* gone = fk::add(&t3, 2, 0, 5, 0x20, 0, &wav);
+    stick(b, gone, 2);
+    edit();
+    fk::remove(gone);
+    edit();
+    ++fk::changes;
+    const auto top = [&] {
+      std::vector<note_slips::Note> v(2);
+      v[0].id = b;
+      v[1].id = a;
+      noteSpots(0, 0.01, &v);
+      return std::pair(std::round(v[1].x), v[1].top);
+    };
+    assert(top() == std::pair(1500.0, 15.0));
+    fk::moveTo(item, &t2);
+    item->pos = 11;
+    assert(top() == std::pair(1600.0, 87.0));
+    fk::moveTo(item, &t3);
+    item->pos = 14;
+    assert(top() == std::pair(1900.0, 159.0));
+    fk::moveTo(item, &t1);
+    assert(top() == std::pair(1900.0, 15.0));
+    fk::remove(item);
+    delete item;
+    assert(top().first == 1900);
+
+    // Trimmed off while its file is copied into the project.
+    song(8, &wav, 17);
+    item->len = 4;
+    edit();
+    assert(at(a) == 14);
+    item->takes[0].src = &copied;
+    edit();
+    item->len = 8;
+    edit();
+    assert(at(a) == 17);
+    // Trimmed off, the item reversed, and that undone.
+    item->len = 4;
+    edit();
+    item->takes[0] = {fk::guid(0x10), 26, 1, &back};
+    edit();
+    assert(std::abs(at(a) - 14) < 0.001 && row(a).place.item == fk::text(item->guid));
+    item->takes[0] = {fk::guid(0x10), 0, 1, &copied};
+    edit();
+    item->len = 8;
+    edit();
+    assert(at(a) == 17);
+    // Reversed for good, with the same numbers: that is no copy of the file.
+    item->len = 4;
+    edit();
+    item->takes[0].src = &back;
+    edit();
+    item->len = 8;
+    edit();
+    assert(std::abs(at(a) - 14) < 0.001);
+
+    // MIDI under a gradual tempo change: exactly where it was stuck, and there
+    // it stays when the item is cut.
+    song(10, &midi, 15);
+    fk::tempo = {{10, 60, true}, {20, 120, false}};
+    ++fk::changes;
+    notesTick();
+    for (const double t : {11.1, 13.3, 15.4, 17.6, 19.1}) {
+      note_tie::Place p;
+      assert(notePlaceAt(t, reinterpret_cast<MediaItem*>(item), &p));
+      move(a, p);
+      notesTick();
+      assert(at(a) == t);
+    }
+    fk::Item* right = fk::add(&t1, 2, 14, 6, 0x20, 960 * (fk::timeToQN(14) - fk::timeToQN(10)), &midi);
+    item->len = 4;
+    edit();
+    assert(on(a) == fk::text(right->guid) && std::abs(at(a) - 19.1) < 0.001);
+
+    // Half the tempo, the items stay (their timebase is time): the next cut goes
+    // by the ticks as they are now, whoever changed it.
+    for (const bool own : {true, false}) {
+      song(8, &midi, 12);
+      if (!own) session(Mode::Hosting);
+      fk::tempo = {{0, 60, false}, {10, 60, false}};
+      ++fk::changes;
+      own ? stepTies() : written({});
+      assert(at(a) == 14);
+      right = fk::add(&t1, 2, 13, 5, 0x20, 2880, &midi);
+      item->len = 3;
+      edit();
+      assert(on(a) == fk::text(right->guid) && at(a) == 14);
+    }
+
+    // The host mends a guest's edit too. What the guest has done already is left
+    // alone: the left edge pulled out past the start of the file, a reversed item.
+    song(8, &wav, 14);
+    item->takes[0].offs = 1;
+    edit();
+    session(Mode::Hosting);
+    note_tie::Place p = row(a).place;
+    p.src = 34;
+    p.off = 5;
+    move(a, p);
+    item->pos = 8;
+    item->len = 10;
+    item->takes[0].offs = 29;
+    written({item});
+    assert(at(a) == 13 && row(a).place.src == 34);
+    song(8, &wav, 12);
+    session(Mode::Hosting);
+    p = row(a).place;
+    p.src = 28;
+    p.off = 6;
+    move(a, p);
+    item->takes[0] = {fk::guid(0x10), 22, 1, &back};
+    written({item});
+    assert(at(a) == 16 && row(a).place.src == 28);
+    // A guest who didn't: the time counts.
+    song(8, &wav, 12);
+    session(Mode::Hosting);
+    item->takes[0] = {fk::guid(0x10), 22, 1, &back};
+    written({item});
+    assert(at(a) == 12 && row(a).place.src == 24);
+
+    // A guest cuts an item, takes the note somewhere else and undoes the cut.
+    song(8, &wav, 15);
+    fk::Item* else_ = fk::add(&t2, 9, 0, 30, 0x90, 0, &other);
+    session(Mode::Hosting);
+    item->len = 3;
+    right = fk::add(&t1, 2, 13, 5, 0x20, 3, &wav);
+    written({item, right});
+    assert(on(a) == fk::text(right->guid) && at(a) == 15);
+    assert(notePlaceAt(25, reinterpret_cast<MediaItem*>(else_), &p));
+    move(a, p);
+    fk::remove(right);
+    item->len = 8;
+    written({item, right});
+    assert(on(a) == fk::text(else_->guid) && at(a) == 25);
+
+    // An own edit is refused that left the note on its item: reversed, and the
+    // left edge pulled out. Accepted, the note stays where it was put.
+    song(8, &wav, 12);
+    session(Mode::ClientActive);
+    item->takes[0] = {fk::guid(0x10), 22, 1, &back};
+    edit();
+    item->len = 7;
+    written({item});
+    assert(at(a) == 12 && row(a).place.src == 24);
+    item->len = 8;
+    item->takes[0] = {fk::guid(0x10), 0, 1, &wav};
+    written({item});
+    assert(at(a) == 12 && row(a).place.src == 2);
+    item->pos = 9;
+    item->len = 9;
+    item->takes[0].offs = 29;
+    edit();
+    assert(at(a) == 12 && row(a).place.src == 32);
+    item->pos = 10;
+    item->len = 8;
+    item->takes[0].offs = 0;
+    written({item});
+    assert(at(a) == 12 && row(a).place.src == 2);
+
+    // An own edit counted a loop's sound anew, and somebody goes on from there:
+    // slower, moved, longer. Refused after all, the note is in its old round.
+    for (const double by : {3.0, 4.0})
+      for (const char* what : {"slower", "moved", "slower and longer", "longer", "refused"}) {
+        song(8, &loop, 17);
+        session(Mode::ClientActive);
+        const std::string how = what;
+        item->pos = 10 + by;
+        item->len = 8 - by;
+        item->takes[0].offs = std::fmod(by, 2);
+        edit();
+        assert(at(a) == 17);
+        double want = 17;
+        if (how == "moved") {
+          item->pos += 5;
+          want = 22;
+        } else if (how == "longer") {
+          item->len += 30;
+        } else if (how == "refused") {
+          item->pos = 10;
+          item->len = 8;
+          item->takes[0].offs = 0;
+        } else {
+          item->takes[0].rate = 0.5;
+          item->len = how == "slower" ? item->len * 2 : 40;
+          want = item->pos + (7 - by) * 2;
+        }
+        written({item});
+        assert(at(a) == want);
+      }
+
+    // Two cuts of a loop undone in one step: back to the turn it was in.
+    song(12, &loop, 19.5);
+    item->len = 4;
+    right = fk::add(&t1, 2, 14, 8, 0x20, 0, &loop);
+    edit();
+    right->len = 4;
+    fk::Item* last = fk::add(&t1, 3, 14, 4, 0x30, 0, &loop);
+    edit();
+    assert(on(a) == fk::text(last->guid));
+    fk::remove(right);
+    fk::remove(last);
+    item->len = 12;
+    edit();
+    assert(on(a) == fk::text(item->guid) && at(a) == 19.5);
+
+    // One edit that moves as many notes as fit.
+    song(20, &wav, 15);
+    for (int n = 1; n < 300; ++n) {
+      char id[40];
+      snprintf(id, sizeof(id), "%032x", n);
+      stick(id, item, 15 + n * 0.01);
+    }
+    edit();
+    right = fk::add(&t1, 2, 13, 17, 0x20, 3, &wav);
+    item->len = 3;
+    edit();
+    assert(noteRows().size() == 300 && std::all_of(noteRows().begin(), noteRows().end(), [&](const NoteRow& n) {
+             return n.place.item == fk::text(right->guid);
+           }));
+
+    // Another project in the same tab: until its notes are loaded nothing is
+    // written, neither into it nor into what is kept for the one before.
+    song(8, &wav, 15);
+    assert(notesWritable() && !notesReplaced());
+    fk::load(&one);
+    const int dirty = one.dirty;
+    assert(!notesWritable() && notesReplaced());
+    noteCmd({{"op", "text"}, {"id", a}, {"text", "too late"}});
+    assert(one.dirty == dirty);
+    notesTick();
+    assert(notesWritable() && !notesReplaced() && noteRows().empty() && one.dirty == dirty);
+
+    // What is still being typed then goes into no project, and into none when
+    // its tab is closed. With another tab in front it goes into its own.
+    const auto typed = [&](const char* text) {
+      cursor_overlay::NoteEvent e;
+      e.id = randomHexId();
+      e.text = text;
+      g_noteEdit = NoteEdit{e.id, "", {}, true};
+      noteEvent(e);
+    };
+    fk::load(&one);
+    typed("for the one before");
+    notesTick();
+    assert(noteRows().empty() && one.dirty == dirty);
+    typed("for this one");
+    assert(noteRows().size() == 1 && one.dirty == dirty + 1);
+    fk::Project two;
+    fk::open = {&two, &one};
+    typed("for the tab behind");
+    assert(noteRows().size() == 2 && one.dirty == dirty + 2 && two.dirty == 0);
+    fk::open = {&two};
+    typed("for the closed tab");
+    notesTick();
+    assert(noteRows().empty() && two.dirty == 0);
+
+    fk::load(&two);
+    notesTick();
+    assert(isSaveCommand(40897) && !isCloseCommand(40897));  // Save all projects
+    assert(isCloseCommand(48499) && !isCloseCommand(48500));  // a template, a layout
+
+    // Corrected after somebody deleted it: a new note. Corrected after a session
+    // that hadn't delivered it yet: the same one.
+    for (const bool pending : {false, true}) {
+      g_noteEdit = NoteEdit{a, "A", {}, false, pending};
+      keepNote(a, "AB");
+      assert(noteRows().back().text == "AB" && (noteRows().back().id == a) == pending);
+    }
+    fk::open.clear();
+  }
+  {
+    // A saved chat only leaves a file when the core names it, and that happens
+    // only when a person removes it (talk_desk.rs).
+    namespace fk = fakenotes;
+    fk::install();
+    g_mode = Mode::Idle;
+    using Section = std::map<std::string, std::string>;
+    const std::string said = std::string(32, 'C') + "_0", more = std::string(32, 'D') + "_0";
+    const Section stored = {{said, "1:1:eyJ4IjoxfQ"}, {"NEWER_0", "2:from a newer build"}};
+    const auto file = [&](fk::Project& p) -> const Section& { return p.file["REAMESHCHAT"]; };
+    const auto poll = [](json save, json store, json gone) {
+      return json{{"store", {{"notes", json::object()}, {"gone", json::array()}}},
+                  {"chat", {{"save", std::move(save)}, {"store", std::move(store)}, {"gone", std::move(gone)}}}};
+    };
+    const json none = json::object(), nobody = json::array();
+    fk::Project band, other;
+    band.ext["REAMESHCHAT"] = other.ext["REAMESHCHAT"] = stored;
+    fk::save(&band);
+    fk::save(&other);
+    fk::open = {&band};
+    fk::loadFile(&band);
+    notesTick();
+    fk::save(&band);
+    assert(file(band) == stored && band.dirty == 0);
+    // Hosted with the setting off or not known yet, or a guest's copy: every kind
+    // of save leaves it alone, and nothing marks the project as changed.
+    const auto store = [&](fk::Project& p) -> NoteStore& { return noteStore(fk::handle(&p)); };
+    for (const json& save : {json(false), json(nullptr), json(false)}) {
+      assert(!takeNoteStore(poll(save, none, nobody), store(band)));
+      fk::saveElsewhere(&band);
+      assert(band.ext["REAMESHCHAT"] == stored);
+      fk::save(&band);
+      assert(file(band) == stored);
+    }
+    // The core gets it for the next time this project is hosted, unread parts too.
+    assert(store(band).chat.size() == 2);
+    // On: added to what is there, once the setting is on, with another project in
+    // front as well.
+    assert(takeNoteStore(poll(true, {{lowerKey(more), "1:1:new"}}, nobody), store(band)));
+    fk::open = {&other, &band};
+    notesTick();
+    for (const bool on : {false, true}) {
+      g_saveChat = on;
+      fk::save(&band);
+      fk::save(&other);
+      assert(file(band).size() == (on ? 3 : 2) && file(other) == stored);
+    }
+    fk::open = {&band};
+    // Off again without a word: all of it stays.
+    const Section all = file(band);
+    assert(all.count(more));
+    g_saveChat = false;
+    assert(!takeNoteStore(poll(false, none, nobody), store(band)));
+    fk::save(&band);
+    assert(file(band) == all);
+    // Removed by a person: gone with the next save, also when that comes only
+    // after the session and with another project in front. No other project
+    // loses anything, and neither does this one when it isn't saved.
+    const json named = {lowerKey(said), lowerKey(more), "newer_0"};
+    assert(takeNoteStore(poll(false, none, named), store(band)));
+    assert(!takeNoteStore(poll(nullptr, none, nobody), store(band)));
+    assert(file(band) == all);
+    fk::open = {&other, &band};
+    notesTick();
+    fk::save(&other);
+    fk::save(&band);
+    assert(file(band).empty() && file(other) == stored);
+    fk::open = {&band, &other};
+    notesTick();
+    fk::save(&band);
+    fk::save(&other);
+    assert(file(band).empty() && file(other) == stored);
+    band.file["REAMESHCHAT"] = all;
+    fk::loadFile(&band);
+    assert(takeNoteStore(poll(false, none, named), store(band)));
+    fk::loadFile(&band);
+    notesTick();
+    fk::save(&band);
+    assert(file(band) == all);
+    fk::open.clear();
+  }
+  {
+    // A new tempo map moves nothing by itself: what moved with it at the sender
+    // comes with the change.
+    namespace fk = fakenotes;
+    fk::install();
+    projectconfig_var_getoffs = [](const char* name, int* size) {
+      *size = sizeof(int);
+      return strcmp(name, "itemtimelock") ? -1 : 0;
+    };
+    projectconfig_var_addr = [](ReaProject*, int) -> void* { return &fk::projectTimebase; };
+    SetMediaTrackInfo_Value = [](MediaTrack* t, const char* parm, double v) {
+      if (!strcmp(parm, "C_BEATATTACHMODE")) reinterpret_cast<fk::Track*>(t)->timebase = v;
+      return true;
+    };
+    GetActiveTake = [](MediaItem* i) { return GetMediaItemTake(i, 0); };
+    GetSetObjectState = [](void* i, const char* to) -> char* {
+      fk::Item& item = *static_cast<fk::Item*>(i);
+      if (*to) sscanf(to, "%lf %lf", &item.pos, &item.len);
+      if (*to) return nullptr;
+      char* chunk = static_cast<char*>(malloc(64));
+      snprintf(chunk, 64, "%.17g %.17g", item.pos, item.len);
+      return chunk;
+    };
+    FreeHeapPtr = free;
+    GetSetMediaTrackInfo_String = [](MediaTrack*, const char*, char* value, bool set) {
+      if (!set) *value = 0;
+      return true;
+    };
+    DeleteTempoTimeSigMarker = [](ReaProject*, int i) {
+      fk::changeTempo([&] { fk::tempo.erase(fk::tempo.begin() + i); });
+      return true;
+    };
+    SetTempoTimeSigMarker = [](ReaProject*, int, double t, int, double, double bpm, int, int, bool linear) {
+      fk::changeTempo([&] { fk::tempo.push_back({t, bpm, linear}); });
+      return true;
+    };
+    fk::Project song;
+    fk::open = {&song};
+    fk::Source src{"a.wav"}, midi{"", 960, true};
+    const json slower = {{"tempo", "0 60 4 4 0\n"}};
+    const auto apply = [&](double from, double to) {
+      fk::Track t{fk::guid(0x100)};
+      t.timebase = from;
+      fk::tracks = {&t};
+      const fk::Item* track = fk::add(&t, 1, 10, 2, 0x10, 0, &src);
+      fk::Item* own = fk::add(&t, 2, 20, 2, 0x20, 0, &src);
+      own->timebase = 1;
+      const fk::Item* notes = fk::add(&t, 3, 30, 2, 0x30, 0, &midi);  // follows the tempo in any case
+      fk::tempo = {{0, 120, false}};
+      json change = {{"project", {{"project", slower}}}};
+      if (from != to) change["tracks"] = {{fk::text(t.guid), {{"timebase", to}}}};
+      applyChangeset(change);
+      assert(fk::tempo.size() == 1 && fk::tempo[0].bpm == 60 && fk::projectTimebase == 1);
+      assert(t.timebase == to && track->timebase == -1 && own->timebase == 1);
+      assert(track->pos == 10 && own->pos == 20 && notes->pos == 30 && notes->len == 2);
+    };
+    for (const double timebase : {-1, 0, 1}) apply(timebase, timebase);  // held by somebody else
+    apply(1, 0);
+    apply(0, 1);
+    fk::tracks.clear();
+    fk::open.clear();
+  }
+  {
+    // What a project's file has once its tab is gone: the saved notes, whatever
+    // automatic saves have written elsewhere.
+    namespace fk = fakenotes;
+    fk::install();
+    fk::Project copy, other;
+    const std::string a(32, 'a'), b(32, 'b');
+    const auto write = [](const std::string& id) {
+      noteCmd({{"op", "add"}, {"id", id}, {"text", "x"}, {"place", {{"t", 1}, {"q", 2}}}});
+      notesTick();
+    };
+    const auto filed = [&] { return fk::ids(noteStore(fk::handle(&copy)).filed); };
+    fk::open = {&copy, &other};
+    fk::load(&copy);
+    notesTick();
+    write(a);
+    assert(filed().empty());
+    fk::saveElsewhere(&copy);
+    notesTick();
+    assert(filed().empty());
+    fk::save(&copy);
+    notesTick();
+    write(b);
+    assert(filed() == std::set<std::string>{a});
+    fk::loadFile(&copy);
+    notesTick();
+    assert(filed() == std::set<std::string>{a} && noteRows().size() == 1);
+    fk::open.clear();
   }
 
   printf("chunk_test: all assertions passed\n");

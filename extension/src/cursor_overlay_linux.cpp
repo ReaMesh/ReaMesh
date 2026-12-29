@@ -1,7 +1,7 @@
 // Linux cursor layer (see cursor_overlay.h): the counterpart of
 // cursor_overlay_mac.mm and cursor_overlay_win.cpp with the same style table,
-// so every platform looks alike. Draws other people's cursors and an outline
-// around every item someone else is editing.
+// so every platform looks alike. Draws other people's cursors, an outline
+// around every item someone else is editing, and below them the notes.
 //
 // REAPER's UI on Linux is SWELL on GDK, always on X11 (XWayland on a Wayland
 // desktop). Only top-level SWELL windows have an X window; the track view is a
@@ -30,7 +30,9 @@
 // display rate while something moves, the local pointer moves or the view
 // settles, and stops otherwise; the extension's tick picks things up again.
 // Presses on the track view come from its window procedure, subclassed
-// through SWELL as on Windows.
+// through SWELL as on Windows; what is meant for a note ends there, before
+// REAPER sees it. One types on a note in SWELL's own edit control, in a small
+// window that is kept right above the layer.
 //
 // The X11, Xfixes, cairo, pango, GObject and GDK functions are looked up with
 // dlopen/dlsym when the layer first attaches: they are all in REAPER's process
@@ -73,6 +75,7 @@
 #include "cursor_glyphs.h"
 #include "cursor_overlay.h"
 #include "cursor_preview.h"
+#include "note_stage.h"
 
 // Headers only: nothing below links against these libraries.
 #include <cairo.h>
@@ -125,6 +128,15 @@ struct Style {
   double markLine, markRadius, markDim, markLinger, markFadeIn, markFadeOut;
   double markTagFont, markTagHeight, markTagPadX, markTagGap;
   double loadingVeil;
+  // A note (sizes in note_slips.h): paper in its author's colour, this far
+  // towards white, with dark ink on it, name and circle in a lighter one.
+  double notePaper, noteRadius;
+  double noteFoot, noteNumber, noteCircleLine, noteCheckLine;
+  double noteShadowOpacity, noteShadowRadius, noteShadowOffsetY;
+  double notePending, noteTicked;  // opacity of the words while unconfirmed; of a ticked one's text
+  // On the pointer it lifts off, and the item below lights up.
+  double noteHeld, noteHeldShadowRadius, noteHeldShadowOffsetY;
+  double noteDropLine, noteDropFill;
 };
 
 constexpr Style kStyle = {
@@ -198,6 +210,22 @@ constexpr Style kStyle = {
     .markTagPadX = 6,
     .markTagGap = 3,
     .loadingVeil = 0.4,
+    .notePaper = 0.58,
+    .noteRadius = 5,
+    .noteFoot = 0.62,
+    .noteNumber = 0.16,
+    .noteCircleLine = 1.5,
+    .noteCheckLine = 1.6,
+    .noteShadowOpacity = 0.38,
+    .noteShadowRadius = 2.5,
+    .noteShadowOffsetY = 2,
+    .notePending = 0.7,
+    .noteTicked = 0.5,
+    .noteHeld = 0.92,
+    .noteHeldShadowRadius = 7,
+    .noteHeldShadowOffsetY = 6,
+    .noteDropLine = 2,
+    .noteDropFill = 0.18,
 };
 
 // The frame timer's period. SWELL's timers run off REAPER's main loop, which
@@ -414,9 +442,33 @@ LONG_PTR (*SetWindowLong)(HWND, int, LONG_PTR) = nullptr;
 HCURSOR (*SWELL_GetCursor)() = nullptr;
 int (*SWELL_GetScaling256)() = nullptr;
 WORD (*GetAsyncKeyState)(int) = nullptr;
+// For the mouse and the text field on notes: all of them or neither works.
+HWND (*SetCapture)(HWND) = nullptr;
+HWND (*GetCapture)() = nullptr;
+void (*ReleaseCapture)() = nullptr;
+HCURSOR (*SWELL_LoadCursor)(const char*) = nullptr;
+void (*SWELL_SetCursor)(HCURSOR) = nullptr;
+LRESULT (*SendMessage)(HWND, UINT, WPARAM, LPARAM) = nullptr;
+LRESULT (*DefWindowProc)(HWND, UINT, WPARAM, LPARAM) = nullptr;
+HWND (*SWELL_CreateDialog)(void*, const char*, HWND, DLGPROC, LPARAM) = nullptr;
+void (*SWELL_MakeSetCurParms)(float, float, float, float, HWND, bool, bool) = nullptr;
+HWND (*SWELL_MakeEditField)(int, int, int, int, int, int) = nullptr;
+void (*DestroyWindow)(HWND) = nullptr;
+void (*ShowWindow)(HWND, int) = nullptr;
+void (*SetWindowPos)(HWND, HWND, int, int, int, int, int) = nullptr;
+int (*IsChild)(HWND, HWND) = nullptr;
+void (*SetFocus)(HWND) = nullptr;
+HWND (*GetFocus)() = nullptr;
+BOOL (*SetDlgItemText)(HWND, int, const char*) = nullptr;
+BOOL (*GetDlgItemText)(HWND, int, char*, int) = nullptr;
+int (*GetWindowTextLength)(HWND) = nullptr;
+int (*GetSystemMetrics)(int) = nullptr;
+HFONT (*CreateFont)(int, int, int, int, int, char, char, char, char, char, char, char, char, const char*) = nullptr;
+void (*DeleteObject)(HGDIOBJ) = nullptr;
 }  // namespace sw
 
 bool g_swellLoaded = false;
+bool g_swellNotes = false;  // the functions for notes are there
 
 bool loadSwell() {
   if (g_swellLoaded) return true;
@@ -446,6 +498,34 @@ bool loadSwell() {
   want(sw::SWELL_GetScaling256, "SWELL_GetScaling256");
   want(sw::GetAsyncKeyState, "GetAsyncKeyState");
   g_swellLoaded = ok;
+  bool notes = sw::GetWindowLong && sw::SetWindowLong;
+  const auto note = [&](auto& fn, const char* name) {
+    want(fn, name);
+    notes = notes && fn;
+  };
+  note(sw::SetCapture, "SetCapture");
+  note(sw::GetCapture, "GetCapture");
+  note(sw::ReleaseCapture, "ReleaseCapture");
+  note(sw::SWELL_LoadCursor, "SWELL_LoadCursor");
+  note(sw::SWELL_SetCursor, "SWELL_SetCursor");
+  note(sw::SendMessage, "SendMessage");
+  note(sw::DefWindowProc, "DefWindowProc");
+  note(sw::SWELL_CreateDialog, "SWELL_CreateDialog");
+  note(sw::SWELL_MakeSetCurParms, "SWELL_MakeSetCurParms");
+  note(sw::SWELL_MakeEditField, "SWELL_MakeEditField");
+  note(sw::DestroyWindow, "DestroyWindow");
+  note(sw::ShowWindow, "ShowWindow");
+  note(sw::SetWindowPos, "SetWindowPos");
+  note(sw::IsChild, "IsChild");
+  note(sw::SetFocus, "SetFocus");
+  note(sw::GetFocus, "GetFocus");
+  note(sw::SetDlgItemText, "SetDlgItemText");
+  note(sw::GetDlgItemText, "GetDlgItemText");
+  note(sw::GetWindowTextLength, "GetWindowTextLength");
+  note(sw::GetSystemMetrics, "GetSystemMetrics");
+  note(sw::CreateFont, "CreateFont");
+  note(sw::DeleteObject, "DeleteObject");
+  g_swellNotes = notes;
   return ok;
 }
 
@@ -466,11 +546,16 @@ constexpr unsigned long kGTypeString = 16 << 2;  // G_TYPE_STRING
 struct PLayout;
 struct PContext;
 struct PFontDesc;
+struct PLine {  // the head of a PangoLayoutLine
+  PLayout* layout;
+  int start, length;  // bytes of the text
+};
 struct PRect {
   int x, y, width, height;
 };
 constexpr int kPangoScale = 1024;
-constexpr int kPangoWeightSemibold = 600;
+constexpr int kPangoWeightMedium = 500, kPangoWeightSemibold = 600;
+constexpr int kPangoWrapWordChar = 2, kPangoEllipsizeEnd = 3;
 
 #define REAMESH_X11_FUNCS(F)                                                                                   \
   F(XCreateWindow) F(XDestroyWindow) F(XMapWindow) F(XUnmapWindow) F(XMoveResizeWindow) F(XConfigureWindow)    \
@@ -515,6 +600,14 @@ struct Api {
   void (*pango_font_description_free)(PFontDesc*) = nullptr;
   void (*pango_font_description_set_weight)(PFontDesc*, int) = nullptr;
   void (*pango_font_description_set_absolute_size)(PFontDesc*, double) = nullptr;
+  // Optional, for text of several lines (`wraps`: all of them are there).
+  void (*pango_layout_set_width)(PLayout*, int) = nullptr;
+  void (*pango_layout_set_wrap)(PLayout*, int) = nullptr;
+  void (*pango_layout_set_ellipsize)(PLayout*, int) = nullptr;
+  int (*pango_layout_get_line_count)(PLayout*) = nullptr;
+  PLine* (*pango_layout_get_line_readonly)(PLayout*, int) = nullptr;
+  void (*pango_cairo_show_layout_line)(cairo_t*, PLine*) = nullptr;
+  bool wraps = false;
   // GObject
   void (*g_object_unref)(void*) = nullptr;
   int (*g_type_check_instance_is_a)(void*, unsigned long) = nullptr;
@@ -603,6 +696,20 @@ bool loadApi() {
     REAMESH_GET(pango_font_description_set_absolute_size)
   }
   {
+    A.wraps = true;
+    const auto f = [&](auto& fn, const char* name) {
+      void* p = dlsym(pango, name);
+      fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(p ? p : dlsym(pangocairo, name));
+      A.wraps = A.wraps && fn;
+    };
+    REAMESH_GET(pango_layout_set_width)
+    REAMESH_GET(pango_layout_set_wrap)
+    REAMESH_GET(pango_layout_set_ellipsize)
+    REAMESH_GET(pango_layout_get_line_count)
+    REAMESH_GET(pango_layout_get_line_readonly)
+    REAMESH_GET(pango_cairo_show_layout_line)
+  }
+  {
     auto f = REAMESH_LOAD(gobject);
     REAMESH_GET(g_object_unref)
     REAMESH_GET(g_type_check_instance_is_a)
@@ -634,6 +741,7 @@ bool loadApi() {
 void* g_gdpy = nullptr;  // GdkDisplay*
 Display* g_dpy = nullptr;
 Window g_rootW = 0, g_mainX = 0, g_frame = 0, g_win = 0;
+Window g_fieldX = 0;  // the text field's, while it is shown
 Colormap g_cmap = 0;
 GC g_gc = nullptr;
 Visual* g_visual = nullptr;
@@ -647,6 +755,7 @@ double g_frameCheckedAt = -1;
 std::vector<XRectangle> g_cuts;  // what the bounding shape leaves out
 bool g_cutsSet = false;
 double g_cutsAt = -1;
+std::vector<XRectangle> g_uncut;  // back in the shape since the last frame, and empty
 bool g_ewmhHidden = false;  // minimised or on another workspace, yet mapped
 double g_ewmhCheckedAt = -1;
 double g_cmCheckedAt = 0;
@@ -697,6 +806,7 @@ bool reaperFocused() {
   int revert = 0;
   A.XGetInputFocus(g_dpy, &focus, &revert);
   if (focus == None || focus == PointerRoot) return false;
+  if (focus == g_fieldX) return true;
   const Atom pid = atom("_NET_WM_PID");
   Window w = focus;
   for (int i = 0; i < 8 && w && w != g_rootW; ++i) {
@@ -765,7 +875,8 @@ using Node = SNode*;
 int g_nextNodeId = 1;
 unsigned g_nextVer = 1;
 std::unique_ptr<SNode> g_scene;  // the root: positioned at the arrange's top-left
-Node g_markN = nullptr;          // item marks, below everything else
+Node g_noteN = nullptr;          // the notes, below everything else
+Node g_markN = nullptr;          // item marks, above the notes and below the rest
 
 enum class Z { Top, Bottom, Beneath };
 
@@ -877,20 +988,20 @@ void setScaleCentre(Node n, double x, double y) {
 
 // ---------- drawing ----------
 
-std::map<int, PFontDesc*> g_fonts;  // by size * 10
+std::map<std::pair<int, int>, PFontDesc*> g_fonts;  // by size * 10 and weight
 std::string g_fontName = "Sans";    // the desktop's UI font, from GTK's settings
 double g_capPerEm = 0.7;            // the UI font's cap height / em
 cairo_surface_t* g_measureSurf = nullptr;
 cairo_t* g_measureCr = nullptr;
 cairo_font_options_t* g_fontOptions = nullptr;
 
-PFontDesc* fontOf(double size) {
-  const int key = static_cast<int>(std::lround(size * 10));
+PFontDesc* fontOf(double size, int weight) {
+  const std::pair<int, int> key(static_cast<int>(std::lround(size * 10)), weight);
   auto it = g_fonts.find(key);
   if (it != g_fonts.end()) return it->second;
   PFontDesc* f = A.pango_font_description_from_string(g_fontName.c_str());
   if (!f) return nullptr;
-  A.pango_font_description_set_weight(f, kPangoWeightSemibold);
+  A.pango_font_description_set_weight(f, weight);
   A.pango_font_description_set_absolute_size(f, size * kPangoScale);
   g_fonts[key] = f;
   return f;
@@ -898,8 +1009,8 @@ PFontDesc* fontOf(double size) {
 
 // A layout of `text` in the UI font for drawing with `cr` (whose transform
 // sets the hinting); the caller unrefs it.
-PLayout* layoutOf(cairo_t* cr, const std::string& text, double size) {
-  PFontDesc* f = fontOf(size);
+PLayout* layoutOf(cairo_t* cr, const std::string& text, double size, int weight = kPangoWeightSemibold) {
+  PFontDesc* f = fontOf(size, weight);
   PLayout* l = f ? A.pango_cairo_create_layout(cr) : nullptr;
   if (!l) return nullptr;
   if (g_fontOptions) {
@@ -1026,9 +1137,10 @@ void blurA8(unsigned char* data, int stride, int w, int h, double sigma) {
 }
 
 // A soft drop shadow of the shape `path` draws, like a Core Animation
-// shadowPath: filled, moved down by shadowOffsetY, blurred, painted in black.
+// shadowPath: filled, moved down by `offsetY`, blurred, painted in black.
 template <class Path>
-void drawShadow(Node n, cairo_t* cr, Path path, double opacity) {
+void drawShadow(Node n, cairo_t* cr, Path path, double opacity, double radius = kStyle.shadowRadius,
+                double offsetY = kStyle.shadowOffsetY) {
   cairo_surface_t* a8 = A.cairo_image_surface_create(CAIRO_FORMAT_A8, n->imgW, n->imgH);
   if (A.cairo_surface_status(a8) != CAIRO_STATUS_SUCCESS) {
     A.cairo_surface_destroy(a8);
@@ -1038,7 +1150,7 @@ void drawShadow(Node n, cairo_t* cr, Path path, double opacity) {
   cairo_matrix_t m;
   A.cairo_get_matrix(cr, &m);
   A.cairo_set_matrix(s, &m);
-  A.cairo_translate(s, 0, kStyle.shadowOffsetY);
+  A.cairo_translate(s, 0, offsetY);
   path(s);
   A.cairo_set_source_rgba(s, 0, 0, 0, 1);
   A.cairo_fill(s);
@@ -1046,7 +1158,7 @@ void drawShadow(Node n, cairo_t* cr, Path path, double opacity) {
   A.cairo_surface_flush(a8);
   // Core Animation's shadowRadius is about two standard deviations.
   blurA8(A.cairo_image_surface_get_data(a8), A.cairo_image_surface_get_stride(a8), n->imgW, n->imgH,
-         S(kStyle.shadowRadius / 2));
+         S(radius / 2));
   A.cairo_surface_mark_dirty(a8);
   A.cairo_save(cr);
   A.cairo_identity_matrix(cr);
@@ -1297,6 +1409,8 @@ struct Peer {
   // shape key.
   cursor_preview::Gestures gest;
   std::map<std::string, Node> prims;
+  // Where their drag or handle puts items (arrange units, unclipped).
+  std::map<std::string, note_slips::Rect> outlines;
 
   Node root = nullptr;   // positioned at the pointer tip
   Node arrow = nullptr;  // child of root: the glyph, scaled about the hotspot while pressed
@@ -1369,6 +1483,18 @@ double g_localMovedAt = -1;
 // fade together.
 Node g_follow = nullptr, g_followTag = nullptr, g_followEdge[4] = {};
 std::string g_followKey, g_followName, g_followColor, g_followId;
+// The notes. What they need is made with the first one and gone with the last.
+cursor_overlay::NoteStage g_notes;
+std::map<std::string, Node> g_slips;  // by note id
+bool g_notesMoved = false;            // their items may be somewhere else now
+std::set<std::string> g_noteSprings;  // items whose outline has just sprung on
+double g_noteTop = 0;                 // what the notes at the ruler take of the top edge
+unsigned g_slipButtons = 0;           // held down on a note: REAPER hears nothing of them
+double g_slipHeldAt = 0;              // when they were last seen held
+double g_notesLaidAt = 0;             // when the notes were last laid out
+double g_noteScale = 0;               // and the scale they were drawn at
+bool g_overSlip = false;              // the pointer is on a note
+bool g_reaperDrags = false;           // the left button went down on what is REAPER's
 
 // Frames.
 UINT_PTR g_timer = 0;
@@ -1620,14 +1746,15 @@ Place placeOf(const Peer& p, const Geo& g, double t) {
   const double in = S(kStyle.edgeInset);
   const double half = S(kStyle.edgeHeight) / 2;
   const double side = S(40);
-  const double cy = yKnown ? std::clamp(y, in + half, std::max(in + half, g.H - in - half)) : g.H / 2;
+  const double top = in + g_noteTop;
+  const double cy = yKnown ? std::clamp(y, top + half, std::max(top + half, g.H - in - half)) : g.H / 2;
   const double cx = std::clamp(x, in + side, std::max(in + side, g.W - in - side));
   if (!xIn) {
     pl.side = x < 0 ? Side::Left : Side::Right;
     pl.p = {x < 0 ? in : g.W - in, cy};
   } else if (yKnown) {
     pl.side = y < 0 ? Side::Top : Side::Bottom;
-    pl.p = {cx, y < 0 ? in : g.H - in};
+    pl.p = {cx, y < 0 ? top : g.H - in};
   } else {
     // Hidden track, or one this project doesn't have: the time is known.
     pl.side = Side::Bottom;
@@ -1659,8 +1786,9 @@ Box clipToView(const Box& r, const Geo& g) {
   return {x0, y0, std::max(x1 - x0, 1.0), std::max(y1 - y0, 1.0)};
 }
 
-// Where an item is, and where it would land moved by `dt` and `dtr` tracks.
-bool itemRects(const std::string& item, double dt, int dtr, const Geo& g, Box* at, Box* to) {
+// Where an item is, and where it would land moved by `dt` and `dtr` tracks
+// (`land`: the same in arrange units, unrounded).
+bool itemRects(const std::string& item, double dt, int dtr, const Geo& g, Box* at, Box* to, note_slips::Rect* land) {
   double t0 = 0, t1 = 0, y = 0, h = 0, ty = 0, th = 0;
   std::string track, dest;
   if (!g.ok || !g_host.itemSpan || !g_host.itemSpan(item.c_str(), &t0, &t1, &y, &h, &track)) return false;
@@ -1674,6 +1802,8 @@ bool itemRects(const std::string& item, double dt, int dtr, const Geo& g, Box* a
     if (trackSpanPx(dest.c_str(), &dy0, &dh) && dh > 0) dy = dy0 - ty;
   }
   *to = {std::round(at->x + dt / g.spp), std::round(y + dy), at->w, at->h};
+  const double spp = g.spp * g_d;
+  *land = {(t0 + dt - g.t0) / spp, (y + dy) / g_d, (t1 - t0) / spp, h / g_d};
   return true;
 }
 
@@ -1700,15 +1830,21 @@ void layoutDrag(Peer& p, const Geo& g, bool net) {
       d.ghost = makeNode(g_markN);
     }
     Box at, to;
-    if (!itemRects(item, p.drag.dt, p.drag.dtr, g, &at, &to)) continue;
+    note_slips::Rect land;
+    if (!itemRects(item, p.drag.dt, p.drag.dtr, g, &at, &to, &land)) continue;
+    if (!p.drag.copy) p.outlines[item] = land;
     const Box a = clipToView(at, g), b = clipToView(to, g);
     drawBox(d.origin, a.w, a.h, dimFill(), rgba(c), kStyle.markLine, false);
     setPos(d.origin, {a.x, a.y});
     // A copy leaves the originals where they are, as they are.
     setOpacityNow(d.origin, p.drag.copy ? 0 : 1);
     drawBox(d.ghost, b.w, b.h, rgba(c, kStyle.dragFill), rgba(c), kStyle.dragLine, true);
-    if (net && d.shown && !g_reduceMotion) springTo(d.ghost, {d.ghostRect.x, d.ghostRect.y}, {b.x, b.y}, kStyle.springStiffness);
-    else setPos(d.ghost, {b.x, b.y});
+    if (net && d.shown && !g_reduceMotion) {
+      springTo(d.ghost, {d.ghostRect.x, d.ghostRect.y}, {b.x, b.y}, kStyle.springStiffness);
+      if (!g_notes.empty() && !p.drag.copy) g_noteSprings.insert(item);
+    } else {
+      setPos(d.ghost, {b.x, b.y});
+    }
     d.ghostRect = b;
     d.shown = true;
   }
@@ -1897,6 +2033,9 @@ void layoutGestures(Peer& p, const Geo& g, double t) {
   std::vector<cursor_preview::Prim> prims;
   if (g.ok) cursor_preview::layout(p.gest, g_host, viewOf(g), t, t - p.lastMsg <= kStyle.staleAfter, &prims);
   syncPrims(p.prims, prims, g, [&](const std::string&) { return p.color; });
+  for (const auto& e : p.gest.trim.items)
+    for (const auto& pr : prims)
+      if (pr.key == e.item + "/ghost") p.outlines[e.item] = {pr.r.x, pr.r.y, pr.r.w, pr.r.h};
 }
 
 // Everyone's recordings.
@@ -1921,8 +2060,12 @@ void layoutPeer(Peer& p, const Geo& g, double t) {
   const bool net = p.pendingSpring;
   p.pendingSpring = false;
   if (!p.drag.items.empty() && t - p.lastMsg > kStyle.staleAfter) p.drag = {};
+  // The notes of what they drag go along.
+  if (!p.outlines.empty()) g_notesMoved = true;
+  p.outlines.clear();
   layoutDrag(p, g, net);
   layoutGestures(p, g, t);
+  if (!p.outlines.empty()) g_notesMoved = true;
 
   if (pl.kind == Place::Pointer) {
     const Pt tagAt{pl.p.x + std::round(S(p.tagOffX)), pl.p.y + std::round(S(p.tagOffY))};
@@ -1984,6 +2127,7 @@ void layoutPeer(Peer& p, const Geo& g, double t) {
 
 void layoutMarks(const Geo& g);
 void layoutFollow();
+void layoutNotes(const Geo& g, double t, bool viewMoved);
 
 // REAPER's UI scale or the X pixels per SWELL unit changed: everything is
 // drawn again at the new scale (the look keys carry it) and laid out again.
@@ -2003,37 +2147,45 @@ void checkScale() {
     p.pendingSpring = true;
   }
   g_marksDirty = true;
+  g_notesMoved = true;
   if (g_hover) g_hover->look.clear();
   layoutFollow();
 }
 
-// Whether nothing on screen can have moved since the last full pass: no
-// update waiting and the view (time axis, size, track rows) unchanged. Most
-// passes change nothing. REAPER's own numbers can trail a change by a pass,
-// so after one the full pass keeps running for a moment.
+// Whether the view (time axis, size, track rows) has just changed. REAPER's
+// own numbers can trail a change by a pass, so after one this stays true for a
+// moment.
 double g_viewKey[5] = {};
 unsigned long long g_viewStamp = 0;
 double g_viewSettleUntil = 0;
 
-bool quiet(const Geo& g, double t) {
+bool viewMoved(const Geo& g, double t) {
   const unsigned long long stamp = g.ok && g_host.rowsStamp ? g_host.rowsStamp() : 0;
   const double key[5] = {g.t0, g.spp, g.W, g.H, g.ok ? 1.0 : 0.0};
   if (stamp != g_viewStamp || !std::equal(key, key + 5, g_viewKey)) {
     g_viewStamp = stamp;
     std::copy(key, key + 5, g_viewKey);
     g_viewSettleUntil = t + 0.15;
-    return false;
   }
-  if (t < g_viewSettleUntil || g_marksDirty || t < g_marksSettleUntil) return false;
+  return t < g_viewSettleUntil;
+}
+
+// Whether, with the view unchanged, no cursor or mark can have moved since the
+// last full pass either: most passes change nothing.
+bool quiet(double t) {
+  if (g_marksDirty || t < g_marksSettleUntil) return false;
   for (const auto& [id, p] : g_peers)
     if (p.pendingSpring || p.pendingClick) return false;
   return true;
 }
 
+// Whether there is a note, or one still to be taken off the screen.
+bool notesUp() { return !g_notes.empty() || !g_slips.empty(); }
+
 void syncWindow();
 
-// The glue pass: every peer to its current pixel (`onlyPending`: just the
-// peers with a network update waiting).
+// The glue pass: every peer and note to its current pixel (`onlyPending`: just
+// the ones with news).
 void glue(bool onlyPending = false) {
   if (!g_attached) return;
   syncWindow();
@@ -2043,7 +2195,7 @@ void glue(bool onlyPending = false) {
     layoutFollow();
   }
   checkScale();
-  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeNodes.empty()) return;
+  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeNodes.empty() && !notesUp()) return;
   const double t = now();
   const Geo g = readGeo();
   // The project can't be read right now (a remote apply, a project opening):
@@ -2051,18 +2203,21 @@ void glue(bool onlyPending = false) {
   if (!g.ok) return;
   // A take being recorded grows on every pass.
   layoutTakes(g, t);
-  if (!onlyPending && quiet(g, t)) return;
-  if (!onlyPending) layoutMarks(g);
-  for (auto& [id, p] : g_peers)
-    if (!onlyPending || p.pendingSpring || p.pendingClick) layoutPeer(p, g, t);
+  const bool moved = !onlyPending && viewMoved(g, t);
+  if (onlyPending || moved || !quiet(t)) {
+    if (!onlyPending) layoutMarks(g);
+    for (auto& [id, p] : g_peers)
+      if (!onlyPending || p.pendingSpring || p.pendingClick) layoutPeer(p, g, t);
+  }
+  if (notesUp()) layoutNotes(g, t, moved);
 }
 
 // ---------- item marks ----------
 
 // Where an item is in the view now; false when it is not visible.
-bool markRect(const MarkState& ms, const Geo& g, Box* out) {
+bool visibleRect(const std::string& item, const Geo& g, Box* out) {
   double t0 = 0, t1 = 0, y = 0, h = 0;
-  if (!g.ok || !g_host.itemSpan || !g_host.itemSpan(ms.m.item.c_str(), &t0, &t1, &y, &h, nullptr)) return false;
+  if (!g.ok || !g_host.itemSpan || !g_host.itemSpan(item.c_str(), &t0, &t1, &y, &h, nullptr)) return false;
   y *= g_d;
   h *= g_d;
   if (!(h > 0) || !(t1 > t0)) return false;
@@ -2123,7 +2278,7 @@ void layoutMarks(const Geo& g) {
   std::copy(key, key + 5, g_markKey);
   for (auto& [id, ms] : g_marks) {
     Box r;
-    if (markRect(ms, g, &r)) {
+    if (visibleRect(ms.m.item, g, &r)) {
       const Box c = clipToView(r, g);
       drawMark(ms, c);
       setPos(ms.box, {c.x, c.y});
@@ -2151,7 +2306,7 @@ void layoutFollow() {
     setPos(g_followEdge[i], {b.x, b.y});
   }
   const double tw = drawPill(g_followTag, g_followName, g_followColor, kStyle.tagFont, kStyle.tagHeight, kStyle.tagPadX);
-  setPos(g_followTag, {std::round(W - S(kStyle.followTagInset) - S(tw)), std::round(S(kStyle.followTagInset))});
+  setPos(g_followTag, {std::round(W - S(kStyle.followTagInset) - S(tw)), std::round(S(kStyle.followTagInset) + g_noteTop)});
 }
 
 // ---------- the local pointer ----------
@@ -2172,6 +2327,7 @@ struct PointerState {
 };
 PointerState g_pointer;
 double g_pointerAt = -1;
+constexpr unsigned kAnyButton = Button1Mask | Button2Mask | Button3Mask;
 
 PointerState queryPointer() {
   const double t = now();
@@ -2187,6 +2343,545 @@ PointerState queryPointer() {
   }
   g_pointer = p;
   return p;
+}
+
+// Whether the pointer is over the arrange, and where (pixels). A floating
+// window (REAPER's or another application's) covers it; a note's text field
+// does not.
+bool pointerOver(Pt* at) {
+  const PointerState p = queryPointer();
+  *at = {static_cast<double>(p.x - g_winX), static_cast<double>(p.y - g_winY)};
+  return p.ok && p.child && (p.child == g_frame || p.child == g_fieldX) && g_mainViewable && sw::IsWindowVisible(g_tv) &&
+         at->x >= 0 && at->y >= 0 && at->x < g_viewW && at->y < g_viewH;
+}
+
+// ---------- notes ----------
+//
+// NoteStage says where which slip is; here each one gets a node, which is
+// drawn again only when what it shows changes.
+
+Pt g_notePoint;             // where the pointer moved last, arrange units
+Node g_noteDrop = nullptr;  // the item a held note would go to
+
+Rgba noteInk(double alpha) { return {28 / 255.0, 28 / 255.0, 32 / 255.0, alpha}; }
+
+struct NoteFont {
+  double size;
+  int weight;
+};
+constexpr NoteFont kNoteText{note_slips::kTextSize, kPangoWeightMedium};
+constexpr NoteFont kNoteSmall{note_slips::kSmallSize, kPangoWeightSemibold};
+
+// A text as the notes show it, `width` DIP wide (0: one line).
+PLayout* noteLayout(cairo_t* cr, std::string text, double width, const NoteFont& f) {
+  if (!A.wraps) std::replace(text.begin(), text.end(), '\n', ' ');
+  PLayout* l = layoutOf(cr, text, f.size, f.weight);
+  if (l && A.wraps && width > 0) {
+    // A hair of room, or a text exactly as wide as its box could break.
+    A.pango_layout_set_width(l, static_cast<int>(std::ceil(width * kPangoScale)) + 1);
+    A.pango_layout_set_wrap(l, kPangoWrapWordChar);
+  }
+  return l;
+}
+
+note_slips::Extent measureNote(const std::string& text, double width, bool smallFont) {
+  // Measured at the drawing scale, so it breaks the way it is drawn.
+  A.cairo_identity_matrix(g_measureCr);
+  A.cairo_scale(g_measureCr, g_scale, g_scale);
+  PLayout* l = noteLayout(g_measureCr, text, width / g_ui, smallFont ? kNoteSmall : kNoteText);
+  if (!l) return {};
+  PRect ink{}, logical{};
+  A.pango_layout_get_extents(l, &ink, &logical);
+  note_slips::Extent e;
+  e.w = static_cast<double>(logical.width) / kPangoScale * g_ui;
+  if (A.wraps) e.lines = std::max(A.pango_layout_get_line_count(l), 1);
+  A.g_object_unref(l);
+  return e;
+}
+
+// `text` in `box` (DIP), wrapped at `wrap`; one with more than `lines` lines
+// ends with an ellipsis.
+void drawNoteText(cairo_t* cr, const std::string& text, const NoteFont& f, double alpha, const note_slips::Rect& box,
+                  double wrap, int lines) {
+  if (text.empty() || box.w <= 0) return;
+  PLayout* l = noteLayout(cr, text, wrap, f);
+  if (!l) return;
+  A.cairo_save(cr);
+  A.cairo_rectangle(cr, box.x, box.y - note_slips::kPadTop, box.w, box.h + note_slips::kPadTop + note_slips::kPadBottom);
+  A.cairo_clip(cr);
+  setSource(cr, noteInk(alpha));
+  // As in the pills, the capitals are centred: a text in a slip of one line,
+  // the small ones in their line.
+  const double off = f.size == kNoteText.size ? note_slips::kPadBottom - note_slips::kPadTop : 0;
+  const auto baseline = [&](int row) {
+    return std::round((box.y + row * note_slips::kLine + (note_slips::kLine + off + g_capPerEm * f.size) / 2) * g_scale) / g_scale;
+  };
+  if (!A.wraps) {
+    A.cairo_move_to(cr, box.x, baseline(0) - static_cast<double>(A.pango_layout_get_baseline(l)) / kPangoScale);
+    A.pango_cairo_show_layout(cr, l);
+  } else {
+    const int n = A.pango_layout_get_line_count(l), whole = n > lines ? lines - 1 : n;
+    for (int i = 0; i < whole; ++i) {
+      A.cairo_move_to(cr, box.x, baseline(i));
+      A.pango_cairo_show_layout_line(cr, A.pango_layout_get_line_readonly(l, i));
+    }
+    if (n > lines) {
+      // The last one takes as much of the rest as fits.
+      std::string rest = text.substr(static_cast<size_t>(A.pango_layout_get_line_readonly(l, whole)->start));
+      std::replace(rest.begin(), rest.end(), '\n', ' ');
+      if (PLayout* last = noteLayout(cr, rest, wrap, f)) {
+        A.pango_layout_set_ellipsize(last, kPangoEllipsizeEnd);
+        A.cairo_move_to(cr, box.x, baseline(whole));
+        A.pango_cairo_show_layout_line(cr, A.pango_layout_get_line_readonly(last, 0));
+        A.g_object_unref(last);
+      }
+    }
+  }
+  A.cairo_restore(cr);
+  A.g_object_unref(l);
+}
+
+// The paper: it hangs from an edge, so only its lower corners are round. A
+// held one hangs from nothing.
+void paperPath(cairo_t* cr, double w, double h, bool held) {
+  const double r = std::min(kStyle.noteRadius, h * 0.4);
+  if (held) return roundedRect(cr, 0, 0, w, h, r);
+  A.cairo_new_sub_path(cr);
+  A.cairo_move_to(cr, 0, 0);
+  A.cairo_line_to(cr, w, 0);
+  A.cairo_arc(cr, w - r, h - r, r, 0, kPi / 2);
+  A.cairo_arc(cr, r, h - r, r, kPi / 2, kPi);
+  A.cairo_close_path(cr);
+}
+
+void drawSlip(Node n, const note_slips::Slip& s, const cursor_overlay::Note& note) {
+  using note_slips::Form;
+  if (!n) return;
+  const double wPx = std::round(s.r.w * g_d), hPx = std::round(s.r.h * g_d);
+  // The field shows the text of the one that is edited.
+  const std::string text = s.form == Form::Edit ? "" : s.text;
+  const std::string name = s.nameBox.w > 0 ? note.name : "";
+  const bool pale = g_notes.pale(s.id);
+  const double words = pale ? kStyle.notePending : 1;
+  char key[96];
+  snprintf(key, sizeof key, "slip%d|%.0fx%.0f|%.3f|%d|%d%d%d|", static_cast<int>(s.form), wPx, hPx, s.wrap, s.lines,
+           s.filled ? 1 : 0, s.held ? 1 : 0, pale ? 1 : 0);
+  const std::string look = key + note.color + "|" + s.number + "|" + name + "\n" + text + scaleKey();
+  if (n->look == look) return;
+  const double w = wPx / g_scale, h = hPx / g_scale;
+  const double blur = s.held ? kStyle.noteHeldShadowRadius : kStyle.noteShadowRadius;
+  const double down = s.held ? kStyle.noteHeldShadowOffsetY : kStyle.noteShadowOffsetY;
+  cairo_t* cr = beginDraw(n, w, h, 1.5 * blur + down);
+  if (!cr) return;
+  const auto paper = [&](cairo_t* c) { paperPath(c, w, h, s.held); };
+  drawShadow(n, cr, paper, kStyle.noteShadowOpacity, blur, down);
+  A.cairo_new_path(cr);
+  paper(cr);
+  const Rgb c = parseColor(note.color);
+  const auto light = [](double v) { return v + (1 - v) * kStyle.notePaper; };
+  A.cairo_set_source_rgba(cr, light(c.r), light(c.g), light(c.b), 1);
+  A.cairo_fill(cr);
+
+  // Where a part of the slip is on its paper, in DIP.
+  const auto on = [&](const note_slips::Rect& r) {
+    return note_slips::Rect{(r.x - s.r.x) / g_ui, (r.y - s.r.y) / g_ui, r.w / g_ui, r.h / g_ui};
+  };
+  drawNoteText(cr, text, kNoteText, s.filled ? kStyle.noteTicked : words, on(s.textBox), s.wrap / g_ui, s.lines);
+  if (!s.number.empty()) {
+    note_slips::Rect r = on(s.numberBox);
+    if (s.form == Form::Flap) {
+      // The flap is the number's box: in its middle.
+      const double wide = measureNote(s.number, 0, true).w / g_ui;
+      r = {(w - wide) / 2, (h - note_slips::kLine) / 2, std::ceil(wide), note_slips::kLine};
+    } else {
+      const double out = note_slips::kNumberGap / 1.5;
+      roundedRect(cr, r.x - out, r.y, r.x + r.w + out, r.y + r.h, r.h / 2);
+      setSource(cr, noteInk(kStyle.noteNumber));
+      A.cairo_fill(cr);
+    }
+    drawNoteText(cr, s.number, kNoteSmall, words, r, 0, 1);
+  }
+  const note_slips::Rect foot = on(s.nameBox);
+  drawNoteText(cr, name, kNoteSmall, kStyle.noteFoot * words, foot, foot.w, 1);
+  if (s.circle.w > 0) {
+    const note_slips::Rect r = on(s.circle);
+    const double d = r.w;
+    A.cairo_new_sub_path(cr);
+    A.cairo_arc(cr, r.x + d / 2, r.y + d / 2, (d - kStyle.noteCircleLine) / 2, 0, 2 * kPi);
+    setSource(cr, noteInk(s.filled ? 1 : 0.5));
+    if (s.filled) A.cairo_fill_preserve(cr);
+    A.cairo_set_line_width(cr, kStyle.noteCircleLine);
+    A.cairo_stroke(cr);
+    if (s.filled) {
+      A.cairo_move_to(cr, r.x + d * 0.29, r.y + d * 0.53);
+      A.cairo_line_to(cr, r.x + d * 0.44, r.y + d * 0.68);
+      A.cairo_line_to(cr, r.x + d * 0.72, r.y + d * 0.35);
+      A.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+      A.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+      A.cairo_set_line_width(cr, kStyle.noteCheckLine);
+      A.cairo_set_source_rgba(cr, 1, 1, 1, 1);
+      A.cairo_stroke(cr);
+    }
+  }
+  endDraw(n, cr);
+  n->look = look;
+}
+
+// The item a held note would be stuck on.
+void placeDrop(const Geo& g) {
+  std::string item;
+  Box r;
+  const bool on = !g_notes.board.held().empty() && g_host.itemAt &&
+                  g_host.itemAt(g_notePoint.x, g_notePoint.y, &item) && visibleRect(item, g, &r);
+  if (on && !g_noteDrop) g_noteDrop = makeNode(g_noteN, Z::Bottom);
+  setOpacityNow(g_noteDrop, on ? 1 : 0);
+  if (!on) return;
+  const Box b = clipToView(r, g);
+  drawBox(g_noteDrop, b.w, b.h, {1, 1, 1, kStyle.noteDropFill}, {1, 1, 1, 1}, kStyle.noteDropLine, false);
+  setPos(g_noteDrop, {b.x, b.y});
+}
+
+// ---------- writing on one ----------
+//
+// SWELL's multi-line edit control in a window without a frame, which SWELL
+// makes override-redirect like its menus. The control draws itself in the
+// colours of REAPER's theme, so the window is as large as the text only and
+// cuts the control's border off: around it the paper stays.
+
+HWND g_fieldWin = nullptr, g_field = nullptr;
+WNDPROC g_fieldPrev = nullptr;   // the edit control's own procedure
+HFONT g_fieldFont = nullptr;
+double g_fieldScale = 0;         // the UI scale the font was made for
+std::string g_fieldNote;         // the note the field is on, "" while it is closed
+std::string g_fieldText;         // what is in it, with the control's line ends
+RECT g_fieldAt{};                // SWELL's screen units
+bool g_fieldShown = false;
+bool g_fieldFilling = false;     // the change is ours
+bool g_fieldFailed = false;      // SWELL made no window: not tried again
+
+bool reaperActive() {
+  Trap trap;
+  return reaperFocused();
+}
+
+std::string fieldText() {
+  std::vector<char> b(static_cast<size_t>(std::max(sw::GetWindowTextLength(g_field), 0)) * 4 + 16);
+  sw::GetDlgItemText(g_field, 0, b.data(), static_cast<int>(b.size()));
+  return b.data();
+}
+
+// Called after every change that is not ours. What was typed or pasted beyond
+// the limit is taken out again, at the end of what came in.
+void fieldChanged() {
+  std::string text = fieldText();
+  const auto inside = [&](size_t i) { return (text[i] & 0xC0) == 0x80; };  // not where a character begins
+  const auto chars = [&](size_t end) {
+    size_t n = 0;
+    for (size_t i = 0; i < end; ++i) n += !inside(i);
+    return n;
+  };
+  const long ends = std::count(text.begin(), text.end(), '\r');
+  long over = static_cast<long>(chars(text.size())) - ends - note_slips::kNoteChars;
+  if (over > 0) {
+    size_t from = 0, to = text.size(), old = g_fieldText.size();
+    while (from < to && from < old && text[from] == g_fieldText[from]) ++from;
+    while (to > from && old > from && text[to - 1] == g_fieldText[old - 1]) --to, --old;
+    while (from > 0 && inside(from)) --from;
+    while (to < text.size() && inside(to)) ++to;
+    size_t at = to;
+    while (at > from && over > 0) {
+      do --at;
+      while (at > from && inside(at));
+      if (text[at] != '\r') --over;
+    }
+    if (at > from && text[at - 1] == '\r') --at;
+    g_fieldFilling = true;
+    sw::SendMessage(g_field, EM_SETSEL, static_cast<WPARAM>(chars(at)), static_cast<LPARAM>(chars(to)));
+    sw::SendMessage(g_field, WM_KEYDOWN, VK_BACK, FVIRTKEY);
+    g_fieldFilling = false;
+    text = fieldText();
+  }
+  g_fieldText = text;
+  text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+  g_notes.typed(std::move(text));
+}
+
+void restack(bool cuts = true);
+
+void hideField() {
+  if (!g_fieldShown) return;
+  g_fieldShown = false;
+  // SWELL hands the keyboard to nobody.
+  if (sw::GetFocus() == g_field && sw::IsWindow(g_tv) && reaperActive()) sw::SetFocus(g_tv);
+  g_fieldX = 0;
+  sw::ShowWindow(g_fieldWin, SW_HIDE);
+  // Its place on the paper is the layer's again, with the next frame.
+  if (g_xwayland) {
+    Trap trap;
+    restack();
+  }
+}
+
+// The field is gone as soon as nothing is edited, or something else is.
+void syncField() {
+  if (g_fieldNote.empty() || g_fieldNote == g_notes.board.editing()) return;
+  g_fieldNote.clear();
+  hideField();
+}
+
+void render();
+void scheduleFrames();
+
+// The keys that are not the control's: Enter keeps what is written, Esc drops
+// it. Shift+Enter breaks the line there.
+bool fieldKey(WPARAM key, LPARAM flags) {
+  const bool enter = key == VK_RETURN && !(flags & FSHIFT);
+  if (g_fieldNote.empty() || (!enter && key != VK_ESCAPE)) return false;
+  g_notes.finish(g_host, enter, true);
+  syncField();
+  scheduleFrames();
+  return true;
+}
+
+LRESULT fieldProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_KEYDOWN && fieldKey(wp, lp)) return 0;
+  // Scrolling and zooming go on.
+  if (msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL) return sw::SendMessage(g_tv, msg, wp, lp);
+  return g_fieldPrev(h, msg, wp, lp);
+}
+
+INT_PTR fieldWindowProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE) {
+    if (g_fieldFilling || g_fieldNote.empty()) return 0;
+    fieldChanged();
+    // Right away: next SWELL scrolls to the cursor, by the size the field has
+    // then, and a new line must not push the first one out.
+    g_notesLaidAt = 0;
+    glue();
+    render();
+    scheduleFrames();
+    return 0;
+  }
+  if (msg == WM_DESTROY) {
+    g_fieldWin = g_field = nullptr;
+    g_fieldX = 0;
+    g_fieldNote.clear();
+    g_fieldShown = false;
+  }
+  return sw::DefWindowProc(h, msg, wp, lp);
+}
+
+void destroyField() {
+  if (g_fieldWin) sw::DestroyWindow(g_fieldWin);
+  if (g_fieldFont) sw::DeleteObject(g_fieldFont);
+  g_fieldFont = nullptr;
+  g_fieldScale = 0;
+}
+
+bool makeField() {
+  if (g_field) return true;
+  if (!g_swellNotes || g_fieldFailed) return false;
+  // SWELL's id for a window without a resource; the style is the one of its
+  // menus.
+  // looks made up, isn't
+  g_fieldWin = sw::SWELL_CreateDialog(nullptr, reinterpret_cast<const char*>(static_cast<INT_PTR>(0x400002)), g_main,
+                                      fieldWindowProc, 0);
+  if (g_fieldWin) {
+    sw::SetWindowLong(g_fieldWin, GWL_STYLE, WS_CHILD);
+    sw::SWELL_MakeSetCurParms(1, 1, 0, 0, g_fieldWin, false, false);
+    g_field = sw::SWELL_MakeEditField(1, 0, 0, 10, 10, ES_MULTILINE | ES_WANTRETURN);
+    g_fieldPrev = g_field ? reinterpret_cast<WNDPROC>(sw::GetWindowLong(g_field, GWL_WNDPROC)) : nullptr;
+    if (g_fieldPrev) {
+      sw::SetWindowLong(g_field, GWL_WNDPROC, reinterpret_cast<LONG_PTR>(&fieldProc));
+      return true;
+    }
+    destroyField();
+  }
+  trace("SWELL made no text field");
+  g_fieldFailed = true;
+  return false;
+}
+
+// The field's lines are as high as the drawn ones, its text as large, unless
+// this font needs more room for that.
+void setFieldFont() {
+  if (g_fieldScale == g_ui) return;
+  g_fieldScale = g_ui;
+  PRect ink{}, logical{};
+  if (PLayout* l = layoutOf(g_measureCr, "x", 100, kNoteText.weight)) {
+    A.pango_layout_get_extents(l, &ink, &logical);
+    A.g_object_unref(l);
+  }
+  const bool fits = logical.height / 100.0 / kPangoScale * kNoteText.size <= note_slips::kLine;
+  const HFONT f = sw::CreateFont(static_cast<int>(std::lround((fits ? -kNoteText.size : note_slips::kLine) * g_ui)), 0, 0,
+                                 0, FW_MEDIUM, 0, 0, 0, 0, 0, 0, 0, 0, g_fontName.c_str());
+  if (!f) return;
+  sw::SendMessage(g_field, WM_SETFONT, reinterpret_cast<WPARAM>(f), 1);
+  if (g_fieldFont) sw::DeleteObject(g_fieldFont);
+  g_fieldFont = f;
+}
+
+// Keeps the field on the slip that is edited, opening it first; hidden like
+// the layer. False when there can be none.
+bool placeField(const note_slips::Slip& s) {
+  if (!makeField()) return false;
+  if (!g_mapped) {
+    hideField();
+    return true;
+  }
+  const bool other = g_fieldNote != s.id;
+  if (other) {
+    g_fieldNote = s.id;
+    g_fieldFilling = true;
+    sw::SetDlgItemText(g_field, 0, g_notes.draft().c_str());  // the cursor goes to the end
+    g_fieldFilling = false;
+    g_fieldText = fieldText();
+  }
+  setFieldFont();
+  const int x = static_cast<int>(std::lround(s.textBox.x)), y = static_cast<int>(std::lround(s.textBox.y));
+  const int w = static_cast<int>(std::lround(s.textBox.w)), h = static_cast<int>(std::lround(s.textBox.h));
+  POINT o{x - 1, y - 1};
+  sw::ClientToScreen(g_tv, &o);
+  const RECT at{o.x, o.y, o.x + w + 4, o.y + h + 2};
+  const bool moved = at.left != g_fieldAt.left || at.top != g_fieldAt.top || at.right != g_fieldAt.right ||
+                     at.bottom != g_fieldAt.bottom;
+  const bool resized = at.right - at.left != g_fieldAt.right - g_fieldAt.left ||
+                       at.bottom - at.top != g_fieldAt.bottom - g_fieldAt.top;
+  if (moved || !g_fieldShown) {
+    g_fieldAt = at;
+    const int cw = at.right - at.left, ch = at.bottom - at.top;
+    sw::SetWindowPos(g_fieldWin, nullptr, at.left, at.top, cw, ch, SWP_NOZORDER | SWP_NOACTIVATE);
+    // Its text begins 2 units inside its border and wraps before a scrollbar,
+    // which lies outside too.
+    sw::SetWindowPos(g_field, nullptr, -1, -1, cw - 4 + sw::GetSystemMetrics(SM_CXVSCROLL), ch + 2,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+    g_cutsAt = -1;
+  }
+  if (other || resized) {
+    // SWELL scrolls down to the cursor and never back up, not even for a new
+    // text: what is above comes back here.
+    sw::SendMessage(g_field, EM_SCROLL, SB_TOP, 0);
+    const auto end = std::count_if(g_fieldText.begin(), g_fieldText.end(), [](char c) { return (c & 0xC0) != 0x80; });
+    if (other) sw::SendMessage(g_field, EM_SETSEL, static_cast<WPARAM>(end), static_cast<LPARAM>(end));
+  }
+  if (!g_fieldShown) {
+    sw::ShowWindow(g_fieldWin, SW_SHOWNA);
+    g_fieldShown = true;
+    if (void* gw = sw::SWELL_GetOSWindow(g_fieldWin, "GdkWindow")) g_fieldX = A.gdk_x11_window_get_xid(gw);
+    if (reaperActive()) sw::SetFocus(g_field);
+  }
+  return true;
+}
+
+// An open field has the keyboard while REAPER has it: SWELL and the window
+// manager know nothing of the two windows belonging together. Another window
+// of REAPER's getting it closes the field.
+void watchField() {
+  if (!g_fieldShown || (queryPointer().mask & kAnyButton)) return;
+  const HWND f = sw::GetFocus();
+  if (!f || f == g_field || !reaperActive()) return;
+  if (f == g_main || sw::IsChild(g_main, f)) sw::SetFocus(g_field);
+  else g_notes.finish(g_host, true, false);
+}
+
+// ---------- the notes' pass ----------
+
+// Where somebody else's drag puts an item right now.
+bool noteOutline(const std::string& item, note_slips::Rect* r) {
+  for (const auto& [id, p] : g_peers)
+    if (const auto o = p.outlines.find(item); o != p.outlines.end()) {
+      *r = o->second;
+      return true;
+    }
+  return false;
+}
+
+// The notes take part of the top edge: what else is there moves down.
+void setNoteTop(double top) {
+  if (top == g_noteTop) return;
+  g_noteTop = top;
+  layoutFollow();
+  g_viewSettleUntil = std::max(g_viewSettleUntil, now() + 0.1);
+}
+
+// Every note to where its item is now, at most 120 times a second. In between
+// a few comparisons.
+void layoutNotes(const Geo& g, double t, bool viewMoved) {
+  g_notes.tick(t);
+  g_notes.deliver(g_host);
+  syncField();
+  if (t - g_notesLaidAt < 1.0 / 120 && g_noteSprings.empty()) return;
+  // While REAPER drags an item it moves without any other sign of it.
+  if (g_reaperDrags) g_reaperDrags = (queryPointer().mask & Button1Mask) != 0;
+  if (!viewMoved && !g_notesMoved && !g_reaperDrags && g_noteSprings.empty() && !g_notes.dirty()) return;
+  g_notesLaidAt = t;
+  g_notesMoved = false;
+
+  static const note_slips::Measure measure = measureNote;
+  static const cursor_overlay::NoteStage::Outline outline = noteOutline;
+  const auto& slips = g_notes.pass(g_host, g.t0, g.spp * g_d, {g.W / g_d, g.H / g_d, g_ui}, measure, outline);
+  // The field goes along with REAPER's window, and what is below a held one
+  // can move away.
+  const bool busy = !g_notes.board.editing().empty() || !g_notes.board.held().empty();
+  if (!g_notes.changed() && !busy && g_noteSprings.empty() && g_scale == g_noteScale) return;
+  g_noteScale = g_scale;
+  std::map<std::string, Node> gone;
+  gone.swap(g_slips);
+  bool typing = true;
+  for (const note_slips::Slip& s : slips) {
+    const cursor_overlay::Note* note = g_notes.find(s.id);
+    if (!note) continue;
+    Node n = nullptr;
+    if (const auto it = gone.find(s.id); it != gone.end()) {
+      n = it->second;
+      gone.erase(it);
+    }
+    // A held one above the arrange already hangs from the ruler.
+    const double y = s.held && g_notePoint.y < 0 ? 0 : s.r.y;
+    const Pt at{std::round(s.r.x * g_d), std::round(y * g_d)};
+    if (!n) {
+      n = makeNode(g_noteN);
+      setPos(n, at);
+    } else if (!g_reduceMotion && g_noteSprings.count(note->item)) {
+      springTo(n, {n->ox, n->oy}, at, kStyle.springStiffness);
+    } else {
+      setPos(n, at);
+    }
+    g_slips[s.id] = n;
+    raise(n);
+    drawSlip(n, s, *note);
+    setOpacityNow(n, s.held ? kStyle.noteHeld : 1);
+    if (s.form == note_slips::Form::Edit) typing = placeField(s);
+  }
+  for (auto& [id, n] : gone) removeNode(n);
+  placeDrop(g);
+  g_noteSprings.clear();
+  setNoteTop(g_notes.topRow() * g_d);
+  if (!typing) {
+    // Nothing to type with here: it stays open to be read.
+    const std::string id = g_notes.board.editing();
+    g_notes.finish(g_host, true, false);
+    g_notes.board.open(id);
+  }
+}
+
+// What the track view hears nothing of: the pointer leaving it, a click
+// beside it, and a release that got lost.
+void watchPointer() {
+  note_slips::Board& board = g_notes.board;
+  if (!g_overSlip && !g_slipButtons && board.opened().empty() && board.editing().empty()) return;
+  Pt at;
+  const bool over = pointerOver(&at), held = (queryPointer().mask & kAnyButton) != 0;
+  if (g_slipButtons) {
+    if (held) g_slipHeldAt = now();
+    else if (now() - g_slipHeldAt > 1) sw::ReleaseCapture();
+    return;
+  }
+  if (over) return;
+  board.leave();
+  g_overSlip = false;
+  // Text can be selected with the pointer far outside the field.
+  if (held && queryPointer().child == g_frame && sw::GetCapture() != g_field) board.press(-1e6, -1e6, false);
 }
 
 // ---------- the X window: geometry, visibility, stacking ----------
@@ -2263,18 +2958,20 @@ bool ewmhHidden() {
          (desk & 0xffffffffL) != 0xffffffffL && desk != current;
 }
 
-// Restacks the layer directly above REAPER's main frame (if it isn't there
-// already) and, under XWayland, cuts every window above that frame out of its
-// bounding shape (`cuts`: look at those windows again).
-void restack(bool cuts = true) {
+// Restacks the layer directly above REAPER's main frame and an open text field
+// directly above the layer (if they aren't there already) and, under XWayland,
+// cuts every window above that frame out of the layer's bounding shape
+// (`cuts`: look at those windows again).
+void restack(bool cuts) {
   if (!g_win || !g_frame) return;
   Window root = 0, parent = 0, *kids = nullptr;
   unsigned n = 0;
   if (!A.XQueryTree(g_dpy, g_rootW, &root, &parent, &kids, &n)) return;
-  int fi = -1, oi = -1;
+  int fi = -1, oi = -1, ti = -1;
   for (unsigned i = 0; i < n; ++i) {
     if (kids[i] == g_frame) fi = static_cast<int>(i);
     if (kids[i] == g_win) oi = static_cast<int>(i);
+    if (kids[i] == g_fieldX) ti = static_cast<int>(i);
   }
   if (fi >= 0 && oi != fi + 1) {
     XWindowChanges c{};
@@ -2282,6 +2979,12 @@ void restack(bool cuts = true) {
     c.stack_mode = Above;
     A.XConfigureWindow(g_dpy, g_win, CWSibling | CWStackMode, &c);
     DEBUGF("restacked above frame 0x%lx (was at %d, frame at %d)", g_frame, oi, fi);
+  }
+  if (ti >= 0 && fi >= 0 && (oi != fi + 1 || ti != oi + 1)) {
+    XWindowChanges c{};
+    c.sibling = g_win;
+    c.stack_mode = Above;
+    A.XConfigureWindow(g_dpy, g_fieldX, CWSibling | CWStackMode, &c);
   }
   if (g_xwayland && fi >= 0 && cuts) {
     std::vector<XRectangle> cut;
@@ -2314,6 +3017,7 @@ void restack(bool cuts = true) {
         A.XFixesDestroyRegion(g_dpy, r);
       }
       DEBUGF("bounding shape: %zu windows cut out", cut.size());
+      g_uncut.insert(g_uncut.end(), g_cuts.begin(), g_cuts.end());
       g_cuts = std::move(cut);
       g_cutsSet = true;
     }
@@ -2422,67 +3126,156 @@ void syncWindow() {
   }
 }
 
-// ---------- presses on the track view ----------
+// ---------- window procedures ----------
 //
-// A press is caught where REAPER gets it, in the track view's window
-// procedure, subclassed through SWELL as on Windows: sampling the button
-// would miss a click shorter than a frame. Unhooked on detach unless someone
-// hooked in after us; then the procedure stays in their chain and only passes
-// messages on.
+// Two of REAPER's windows are subclassed through SWELL as on Windows. They are
+// unhooked on detach unless someone hooked in after us; then our procedure
+// stays in their chain and only passes messages on.
 
-WNDPROC g_prevProc = nullptr;  // set while our procedure is in the chain
-HWND g_hookedTv = nullptr;
-bool g_hookActive = false;
-bool g_clickPending = false;
-Pt g_clickPoint;  // arrange units
+struct Hook {
+  WNDPROC ours;
+  WNDPROC prev = nullptr;  // set while ours is in the chain
+  HWND h = nullptr;
+  bool active = false;
+};
 
-LRESULT trackViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-  const WNDPROC prev = g_prevProc;
-  if (g_hookActive && h == g_hookedTv) {
-    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
-      g_clickPending = true;
-      g_clickPoint = {static_cast<double>(GET_X_LPARAM(lp)), static_cast<double>(GET_Y_LPARAM(lp))};
-    } else if (msg == WM_DESTROY) {
-      teardown();
-    }
+WNDPROC procOf(HWND h) { return reinterpret_cast<WNDPROC>(sw::GetWindowLong(h, GWL_WNDPROC)); }
+
+void hookInto(Hook& k, HWND h) {
+  if (!sw::GetWindowLong || !sw::SetWindowLong) return;
+  if (!k.prev) {
+    const WNDPROC cur = procOf(h);
+    if (!cur) return;
+    k.prev = cur;
+    k.h = h;
+    sw::SetWindowLong(h, GWL_WNDPROC, reinterpret_cast<LONG_PTR>(k.ours));
+    if (procOf(h) != k.ours) k.prev = nullptr;
+  }
+  // Or still in the chain from an earlier attach: just listen again.
+  k.active = k.prev && k.h == h;
+}
+
+void unhook(Hook& k) {
+  k.active = false;
+  if (!k.prev) return;
+  if (sw::IsWindow(k.h)) {
+    if (procOf(k.h) != k.ours) return;
+    sw::SetWindowLong(k.h, GWL_WNDPROC, reinterpret_cast<LONG_PTR>(k.prev));
+  }
+  k.prev = nullptr;
+}
+
+// The main window's: a close from the window manager is this message and no
+// action the extension could see. What is being written and what was ticked
+// off has to be in the project before REAPER asks whether to save it.
+LRESULT mainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
+Hook g_mainHook{mainProc};
+
+LRESULT mainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  const WNDPROC prev = g_mainHook.prev;
+  if (msg == WM_CLOSE && g_mainHook.active) {
+    cursor_overlay::endNote(true);
+    cursor_overlay::settleNotes();
   }
   return prev ? prev(h, msg, wp, lp) : 0;
 }
 
-WNDPROC procOf(HWND h) { return reinterpret_cast<WNDPROC>(sw::GetWindowLong(h, GWL_WNDPROC)); }
+// The track view's. A press is caught where REAPER gets it: sampling the
+// button would miss a click shorter than a frame. The same procedure keeps
+// from REAPER what happens on a note.
+LRESULT trackViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
+Hook g_tvHook{trackViewProc};
+bool g_clickPending = false;
+Pt g_clickPoint;  // arrange units
 
-void hookTrackView(HWND tv) {
-  if (!sw::GetWindowLong || !sw::SetWindowLong) return;
-  if (g_prevProc) {
-    // Still in the chain from an earlier attach: just listen again.
-    g_hookActive = g_hookedTv == tv;
-    return;
+// The notes' share of a mouse message; whether REAPER must not see it.
+bool noteMouse(UINT msg, LPARAM lp) {
+  using note_slips::Owner;
+  static bool lastOnSlip = false;  // the left button's last press
+  note_slips::Board& board = g_notes.board;
+  const Pt p{static_cast<double>(GET_X_LPARAM(lp)), static_cast<double>(GET_Y_LPARAM(lp))};
+  unsigned button = 0;
+  bool ours = false;
+  switch (msg) {
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_LBUTTONUP: button = Button1Mask; break;
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+    case WM_MBUTTONUP: button = Button2Mask; break;
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK:
+    case WM_RBUTTONUP: button = Button3Mask; break;
+    default: break;
   }
-  const WNDPROC cur = procOf(tv);
-  if (!cur) return;
-  g_prevProc = cur;
-  g_hookedTv = tv;
-  sw::SetWindowLong(tv, GWL_WNDPROC, reinterpret_cast<LONG_PTR>(&trackViewProc));
-  if (procOf(tv) != &trackViewProc) {
-    g_prevProc = nullptr;
-    g_hookedTv = nullptr;
-    return;
+  switch (msg) {
+    case WM_LBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK: {
+      const bool left = msg == WM_LBUTTONDOWN;
+      const bool plain = left && !(queryPointer().mask & (ShiftMask | ControlMask | Mod1Mask | Mod4Mask));
+      ours = board.press(p.x, p.y, plain) != Owner::Reaper;
+      if (left) lastOnSlip = ours;
+      if (left) g_reaperDrags = !ours;
+      g_overSlip = ours;  // the note may have gone from under the pointer
+      break;
+    }
+    case WM_LBUTTONDBLCLK:
+      // SWELL sent the second click with its release before this one: the note
+      // has had both.
+      ours = lastOnSlip;
+      break;
+    case WM_LBUTTONUP: board.release(p.x, p.y, now()); [[fallthrough]];
+    case WM_MBUTTONUP:
+    case WM_RBUTTONUP:
+      if (!(g_slipButtons & button)) break;
+      if (g_slipButtons == button) sw::ReleaseCapture();
+      g_slipButtons &= ~button;
+      ours = true;
+      break;
+    case WM_MOUSEMOVE:
+      // The X server's buttons are ahead of this message: a press on a note
+      // lasts until its release gets here.
+      ours = board.move(p.x, p.y, g_slipButtons || (queryPointer().mask & kAnyButton), now()) != Owner::Reaper || g_slipButtons;
+      g_overSlip = ours;
+      break;
+    case WM_CAPTURECHANGED:
+      // Our own release, or somebody took the mouse away.
+      if (!g_slipButtons) return false;
+      board.cancel();
+      g_slipButtons = 0;
+      return true;
+    case WM_SETCURSOR:
+      if (!g_overSlip && !g_slipButtons) return false;
+      sw::SWELL_SetCursor(sw::SWELL_LoadCursor(IDC_ARROW));
+      return true;
+    default: return false;
   }
-  g_hookActive = true;
+  g_notePoint = p;
+  if (ours && button && msg != WM_LBUTTONUP && msg != WM_MBUTTONUP && msg != WM_RBUTTONUP) {
+    g_slipButtons |= button;
+    g_slipHeldAt = now();
+    sw::SetCapture(g_tv);
+  }
+  g_notes.deliver(g_host);
+  syncField();
+  scheduleFrames();
+  return ours;
 }
 
-void unhookTrackView() {
-  g_hookActive = false;
-  g_clickPending = false;
-  if (!g_prevProc) return;
-  if (!g_hookedTv || !sw::IsWindow(g_hookedTv)) {
-    g_prevProc = nullptr;
-    g_hookedTv = nullptr;
-  } else if (procOf(g_hookedTv) == &trackViewProc) {
-    sw::SetWindowLong(g_hookedTv, GWL_WNDPROC, reinterpret_cast<LONG_PTR>(g_prevProc));
-    g_prevProc = nullptr;
-    g_hookedTv = nullptr;
+LRESULT trackViewProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+  const WNDPROC prev = g_tvHook.prev;
+  if (g_tvHook.active) {
+    if (msg == WM_DESTROY) teardown();
+    else if (g_swellNotes && (!g_notes.empty() || g_slipButtons) && noteMouse(msg, lp)) return msg == WM_SETCURSOR ? 1 : 0;
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+      g_clickPending = true;
+      g_clickPoint = {static_cast<double>(GET_X_LPARAM(lp)), static_cast<double>(GET_Y_LPARAM(lp))};
+    }
   }
+  return prev ? prev(h, msg, wp, lp) : 0;
 }
 
 bool openWindow(HWND main) {
@@ -2749,9 +3542,12 @@ void render() {
       prev.erase(it);
     }
     for (const auto& [id, p] : prev) dirty.push_back(p->bb);
+    for (const XRectangle& r : g_uncut)
+      dirty.push_back({static_cast<double>(r.x), static_cast<double>(r.y), static_cast<double>(r.width), static_cast<double>(r.height)});
   }
   g_prevOps = ops;
   g_fullDirty = false;
+  g_uncut.clear();
   // Merge what touches; past a few dozen pieces one box is cheaper.
   for (bool merged = true; merged;) {
     merged = false;
@@ -2811,6 +3607,7 @@ bool wantFrames(double t) {
   if (!g_mapped && !(g_dumpPath && *g_dumpPath)) return false;
   if (g_animating || t < g_viewSettleUntil || t < g_marksSettleUntil || t < g_geomSettleUntil) return true;
   if (t - g_newsAt < 0.4) return true;
+  if (notesUp() && (g_notes.dirty() || g_slipButtons || g_reaperDrags)) return true;
   for (const auto& [id, p] : g_peers)
     if (p.pendingSpring || p.pendingClick || t < p.morph.start + p.morph.dur + 0.1) return true;
   return false;
@@ -2878,6 +3675,7 @@ void frame() {
 void buildScene() {
   g_scene = std::make_unique<SNode>();
   g_scene->id = g_nextNodeId++;
+  g_noteN = makeNode(g_scene.get());
   g_markN = makeNode(g_scene.get());
   // The follow frame sits above the marks and below every cursor.
   g_follow = makeNode(g_scene.get());
@@ -2890,7 +3688,8 @@ void releaseScene() {
   g_hover = nullptr;
   g_follow = g_followTag = nullptr;
   for (Node& e : g_followEdge) e = nullptr;
-  g_markN = nullptr;
+  g_markN = g_noteN = g_noteDrop = nullptr;
+  g_slips.clear();
   g_scene.reset();
   g_prevOps.clear();
 }
@@ -2899,7 +3698,20 @@ void releaseScene() {
 // attach again; detach() clears it.
 void teardown() {
   if (!g_attached) return;
+  // What was written or ticked off goes out before the notes do.
+  g_notes.finish(g_host, true, false);
+  g_notes.settle(g_host, now());
+  g_notes.board.cancel();
+  g_notes.board.close();
+  g_notes.board.leave();
+  if (g_slipButtons) sw::ReleaseCapture();
   g_attached = false;
+  syncField();
+  destroyField();
+  g_slipButtons = 0;
+  g_overSlip = g_reaperDrags = false;
+  g_noteSprings.clear();
+  g_noteTop = 0;
   stopFrames();
   g_peers.clear();
   g_marks.clear();
@@ -2913,7 +3725,9 @@ void teardown() {
   g_followName.clear();
   g_followColor.clear();
   g_followId.clear();
-  unhookTrackView();
+  unhook(g_tvHook);
+  unhook(g_mainHook);
+  g_clickPending = false;
   releaseScene();
   closeWindow();
   g_tv = nullptr;
@@ -2973,8 +3787,9 @@ bool attach(void* mainWindow, const Host& host) {
   g_fullDirty = true;
   g_reduceMotionChecked = 0;
   buildScene();
-  hookTrackView(tv);
-  DEBUGF("track view %s", g_hookActive ? "subclassed" : "not subclassed: presses are sampled");
+  hookInto(g_tvHook, tv);
+  hookInto(g_mainHook, main);
+  DEBUGF("track view %s", g_tvHook.active ? "subclassed" : "not subclassed: presses are sampled");
   g_attached = true;
   checkWindows();
   if (!g_attached) return false;
@@ -2989,6 +3804,7 @@ void detach() {
   g_main = nullptr;
   g_attachRetryAt = 0;
   teardown();
+  g_notes = {};
 }
 
 bool draws() { return g_attached; }
@@ -3147,9 +3963,15 @@ void tick() {
   checkWindows();
   if (!g_attached) return;
   // Network updates that arrived through the extension's timer rather than
-  // this layer's pump land here.
+  // this layer's pump land here. Other people's edits, and some of REAPER's
+  // own, move items without any sign of it: the notes always look again.
+  g_notesMoved = true;
   glue(true);
   if (!g_attached) return;
+  if (!g_notes.empty() || g_slipButtons) {
+    watchPointer();
+    watchField();
+  }
   sweepDoomed(g_scene.get(), t);
   for (auto it = g_peers.begin(); it != g_peers.end();) {
     Peer& p = it->second;
@@ -3378,13 +4200,12 @@ bool sampleLocal(Local* out) {
   *out = Local{};
   const Geo g = readGeo();
   if (!g.ok) return true;
-  // Only when the track view itself is under the pointer: a floating window
-  // (REAPER's or another application's) over the arrange covers it.
   const PointerState ptr = queryPointer();
-  const Pt vp{static_cast<double>(ptr.x - g_winX), static_cast<double>(ptr.y - g_winY)};
-  const bool over = ptr.ok && ptr.child && ptr.child == g_frame && g_mainViewable && sw::IsWindowVisible(g_tv) &&
-                    vp.x >= 0 && vp.y >= 0 && vp.x < g_viewW && vp.y < g_viewH;
-  const bool down = ptr.ok && (ptr.mask & Button1Mask) != 0;
+  Pt vp;
+  const bool over = pointerOver(&vp);
+  // What a note takes is nobody else's business.
+  const bool onNote = g_overSlip || g_slipButtons || (over && ptr.child == g_fieldX);
+  const bool down = ptr.ok && !onNote && (ptr.mask & Button1Mask) != 0;
   const bool pressed = down && !g_localDown;
   g_localDown = down;
   // Hovering a marked item shows who is editing it.
@@ -3403,7 +4224,7 @@ bool sampleLocal(Local* out) {
     return true;
   }
   Pt at = vp;
-  if (g_hookActive) {
+  if (g_tvHook.active) {
     if (g_clickPending) {
       at = {g_clickPoint.x * g_d, g_clickPoint.y * g_d};
       out->click = true;
@@ -3416,10 +4237,103 @@ bool sampleLocal(Local* out) {
   out->down = out->in && down;
   out->px = at.x / g_d;
   out->py = at.y / g_d;
-  if (out->in) out->tool = currentCursorKey();
+  if (out->in && !onNote) out->tool = currentCursorKey();
   out->mods = ((ptr.mask & ShiftMask) ? 1 : 0) | ((ptr.mask & ControlMask) ? 2 : 0) | ((ptr.mask & Mod1Mask) ? 4 : 0);
   return true;
 }
+
+// ---------- notes ----------
+
+void setNotes(const std::vector<Note>& notes, bool show) {
+  // While REAPER's windows are away tick() attaches again: they are kept.
+  if (!g_main) return;
+  g_notes.set(notes, show);
+  if (!g_attached) return;
+  if (g_notes.empty()) {
+    // Nothing left to read or draw: the board forgets what it held.
+    g_notes.board.layout({}, {}, measureNote);
+    for (auto& [id, n] : g_slips) removeNode(n);
+    g_slips.clear();
+    setOpacityNow(g_noteDrop, 0);
+    setNoteTop(0);
+    g_overSlip = false;
+  }
+  scheduleFrames();
+}
+
+void openNote(const std::string& id) {
+  if (!g_attached || (id.empty() && !g_notes.board.editing().empty())) return;
+  g_notes.board.open(id);
+  g_notes.deliver(g_host);
+  syncField();
+  scheduleFrames();
+}
+
+std::string openedNote() { return g_notes.board.opened(); }
+
+bool editNote(const std::string& id) {
+  if (!g_attached || !makeField()) return false;
+  const bool on = g_notes.edit(g_host, id);
+  syncField();
+  scheduleFrames();
+  return on;
+}
+
+std::string editedNote() { return g_notes.board.editing(); }
+
+void endNote(bool keep) {
+  if (!g_attached) return;
+  g_notes.finish(g_host, keep, false);
+  syncField();
+  scheduleFrames();
+}
+
+void settleNotes() {
+  if (!g_attached) return;
+  g_notes.settle(g_host, now());
+  scheduleFrames();
+}
+
+bool noteInUse() { return g_notes.board.inUse(); }
+
+NoteSupport noteSupport() {
+  return {g_attached, g_attached && g_swellNotes && !g_fieldFailed};
+}
+
+int noteKey(void* msg) {
+  const MSG& m = *static_cast<const MSG*>(msg);
+  const bool down = m.message == WM_KEYDOWN, field = isNoteField(m.hwnd);
+  // An older SWELL cannot give the X focus to a window like the field's: its
+  // keys come in at the main window.
+  const bool astray = !field && g_fieldShown && sw::GetFocus() == g_field &&
+                      (m.hwnd == g_main || sw::IsChild(g_main, m.hwnd));
+  // A key that has done something to a note stays away from REAPER until it is
+  // up, however often it repeats. That it is up can go unnoticed.
+  static WPARAM spent = 0;
+  static double spentAt = 0;
+  if (now() - spentAt > 1) spent = 0;
+  if (down && m.wParam != spent) {
+    if (m.wParam == VK_ESCAPE && g_slipButtons) {  // back with a held one
+      g_notes.board.cancel();
+      scheduleFrames();
+      spent = m.wParam;
+    } else if ((field || astray) && fieldKey(m.wParam, m.lParam)) {
+      spent = m.wParam;
+    }
+  }
+  if (spent && m.wParam == spent) {
+    spentAt = now();
+    if (!down) spent = 0;
+    return 1;
+  }
+  if (astray) sw::SendMessage(g_field, m.message, m.wParam, m.lParam);
+  // -1 hands a key to the field without REAPER looking at it.
+  return astray ? 1 : field ? -1 : 0;
+}
+
+bool isNoteField(void* hwnd) { return hwnd && hwnd == g_field && !g_fieldNote.empty(); }
+
+void* swellFunc(const char* name) { return g_swellGet ? g_swellGet(name) : nullptr; }
 
 }  // namespace cursor_overlay
 

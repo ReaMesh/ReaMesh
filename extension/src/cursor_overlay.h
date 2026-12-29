@@ -1,16 +1,17 @@
-// Peer cursors and edit marks drawn inside REAPER's arrange view.
+// Peer cursors, edit marks and notes drawn inside REAPER's arrange view.
 //
-// Other people's mouse cursors, and an outline around the items someone else
-// is editing, are drawn as compositor layers on top of REAPER's track view,
-// inside REAPER's own process: Core Animation on macOS
+// Other people's mouse cursors, an outline around the items someone else is
+// editing and the project's notes are drawn as compositor layers on top of
+// REAPER's track view, inside REAPER's own process: Core Animation on macOS
 // (cursor_overlay_mac.mm), DirectComposition on Windows
 // (cursor_overlay_win.cpp), and on Linux a transparent X window of its own
 // laid over the track view and drawn with cairo (cursor_overlay_linux.cpp).
 // Where attach() fails (no track view, no composition device, no compositing
 // manager), the extension keeps marking locked items with its colour tint and
 // cursors are neither drawn nor sent (cursor_overlay_stub.cpp is that case for
-// a platform without a layer). The layer is display-only and click-through;
-// it never takes input.
+// a platform without a layer). Cursors and marks are display-only and
+// click-through. A note takes the mouse over its own slip, and the keyboard
+// while its text field is open.
 //
 // Positions travel semantically ({project seconds, track GUID, 0..1 within the
 // track}), so every peer sees a cursor at the same musical spot whatever their
@@ -25,6 +26,11 @@
 #include <limits>
 #include <string>
 #include <vector>
+
+namespace note_slips {
+struct Note;
+struct Rect;
+}
 
 namespace cursor_overlay {
 
@@ -68,10 +74,33 @@ inline double fadeGain(int shape, double curve, double x) {
   return g;
 }
 
+// ---------- notes ----------
+
+// An open note of the project, drawn as a sticky (note_slips.h). One that is
+// being written for the first time is in the set too, with an empty text.
+struct Note {
+  std::string id, text;
+  std::string name, color;  // who wrote it; color "#rrggbb"
+  std::string item;         // item GUID, "" hangs from the ruler
+  bool mine = false;
+  bool pending = false;  // not confirmed by the host yet (NoteStage::pale)
+};
+
+struct NoteEvent {
+  enum Kind {
+    Save,    // the field was closed and `text` is kept (may be empty or unchanged)
+    Cancel,  // the field was closed with Esc
+    Done,    // ticked off
+    Drop,    // dragged and let go at x, y (arrange units)
+  } kind = Save;
+  std::string id, text;
+  double x = 0, y = 0;
+  bool back = false;  // the keyboard goes back to the arrange
+};
+
 // Arrange geometry, answered by the extension from the REAPER API.
 struct Host {
-  // false while the project must not be read (opening, applying remote state,
-  // not in a session).
+  // false while the project must not be read (opening, applying remote state).
   bool (*ready)();
   // Project seconds at the arrange's left edge and seconds per pixel.
   bool (*timeAxis)(double* t0, double* spp);
@@ -103,12 +132,24 @@ struct Host {
   // Whether a take someone recorded on this track from t0 to t1 has arrived
   // here: an item starting near t0. Until then their recording box stays.
   bool (*recordingLanded)(const char* track, double t0, double t1);
+  // Fills in where each note is (note_slips::Note from `x` on; id, text and
+  // mine are set). `t0` and `spp` are this pass's axis. Reads REAPER's live
+  // values, so a note follows its item while it is being dragged here.
+  void (*noteSpots)(double t0, double spp, std::vector<note_slips::Note>* notes);
+  // The buttons REAPER draws over its items (mute, FX, ...) that begin within
+  // `h` below the ruler, in a view `w` wide. Notes there make room for them.
+  void (*noteButtons)(double t0, double spp, double w, double h, std::vector<note_slips::Rect>* out);
+  void (*noteEvent)(const NoteEvent& e);
+  // The item at a point of the arrange, locked ones included: what a dragged
+  // note would be dropped on.
+  bool (*itemAt)(double x, double y, std::string* guid);
 };
 
 // Attach to the arrange of REAPER's main window (an NSView* / HWND). Returns
 // false where the platform has no layer yet; every other call is then a no-op.
 bool attach(void* mainWindow, const Host& host);
-// Remove the layer and forget every peer.
+// Remove the layer and forget every peer. An open text field is closed with
+// its text kept, and what was ticked off is handed over (Host::noteEvent).
 void detach();
 // Whether this platform draws (cursors and item marks). false where attach
 // only samples the local pointer.
@@ -225,5 +266,47 @@ double pixelScale();
 
 // Whether the left mouse button is held anywhere.
 bool mouseHeld();
+
+// ---------- notes ----------
+
+// The complete set of open notes; `show` false hides all but an opened one.
+void setNotes(const std::vector<Note>& notes, bool show);
+
+// Opens a note and keeps it open until the next click elsewhere; "" closes it.
+void openNote(const std::string& id);
+std::string openedNote();
+
+// Opens the text field on a note of the set. False when there can be none.
+bool editNote(const std::string& id);
+std::string editedNote();
+// Closes the field if it is open; `keep` hands its text over (NoteEvent::Save,
+// before this returns).
+void endNote(bool keep);
+// Hands over now what was ticked off in the last two seconds, in which it could
+// still be taken back (NoteEvent::Done, before this returns): for when the
+// project or the session of the notes goes. detach() does it too.
+void settleNotes();
+// Whether a note is opened, written on, held or ticked off just now: then the
+// layer is needed even with notes hidden.
+bool noteInUse();
+
+// What works here: stickies are drawn, one can type on them. Without a layer
+// nothing does.
+struct NoteSupport {
+  bool draw = false, type = false;
+};
+NoteSupport noteSupport();
+
+// For REAPER's accelerator hook (`msg` is a MSG*): what to return for a key
+// while the field has the keyboard or a note hangs on the pointer, else 0.
+int noteKey(void* msg);
+// For the hwnd_info hook: whether this window is the text field.
+bool isNoteField(void* hwnd);
+
+#ifdef __linux__
+// A function of SWELL by name, nullptr when there is none: SWELL hands them to
+// SWELL_dllMain, which is the layer's.
+void* swellFunc(const char* name);
+#endif
 
 }  // namespace cursor_overlay
