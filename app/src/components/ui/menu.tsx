@@ -1,17 +1,33 @@
 import * as React from "react"
+import { Ellipsis } from "lucide-react"
 import { DropdownMenu as MenuPrimitive } from "radix-ui"
 import { LayoutGroup, motion, useReducedMotion } from "motion/react"
 
 import { PopSurface, popPanel } from "@/components/ui/pop"
-import { cn } from "@/lib/utils"
+import { cn, focusRing } from "@/lib/utils"
 
-// Small action menu (the roster's "⋯"). Same surface as dialogs and popovers.
+// Small action menu (the "⋯" of a row). Same surface as dialogs and popovers.
 
 // The highlight glides from row to row instead of jumping.
 const HIGHLIGHT = { type: "spring", stiffness: 360, damping: 32, mass: 0.6 } as const
 
 const Menu = MenuPrimitive.Root
 const MenuTrigger = MenuPrimitive.Trigger
+
+/** The "⋯" at the end of a row. */
+function MenuButton({ label }: { label: string }) {
+  return (
+    <MenuPrimitive.Trigger
+      aria-label={label}
+      className={cn(
+        "grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/[0.07] hover:text-foreground data-[state=open]:bg-white/[0.07]",
+        focusRing
+      )}
+    >
+      <Ellipsis className="size-4" aria-hidden="true" />
+    </MenuPrimitive.Trigger>
+  )
+}
 
 function MenuContent({
   className,
@@ -82,4 +98,4 @@ function MenuSeparator() {
   return <MenuPrimitive.Separator className="mx-1 my-1 h-px bg-white/[0.07]" />
 }
 
-export { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger }
+export { Menu, MenuButton, MenuContent, MenuItem, MenuSeparator, MenuTrigger }

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
-import { Ban, Copy, Ellipsis, Eye, LocateFixed, Upload, UserX } from "lucide-react";
+import { Ban, Copy, Eye, LocateFixed, Upload, UserX } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import {
@@ -11,7 +11,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { Menu, MenuButton, MenuContent, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { BanList } from "@/components/BanList";
 import { FadeScroll } from "@/components/FadeScroll";
 import { BottomBar, Group, ScreenTitle } from "@/components/Group";
@@ -271,18 +271,7 @@ function PeerRow({
             </button>
           </Hint>
           <Menu>
-            <MenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={t("actionsFor", { name })}
-                className={cn(
-                  "grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/[0.07] hover:text-foreground data-[state=open]:bg-white/[0.07]",
-                  focusRing,
-                )}
-              >
-                <Ellipsis className="size-4" aria-hidden="true" />
-              </button>
-            </MenuTrigger>
+            <MenuButton label={t("actionsFor", { name })} />
             <MenuContent>
               <MenuItem disabled={!onTrack} onSelect={reveal}>
                 <LocateFixed />

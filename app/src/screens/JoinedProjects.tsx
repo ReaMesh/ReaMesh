@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { AppWindow, FolderDown, LoaderCircle, Pin, Trash2, Unlink } from "lucide-react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { FolderDown, FolderOpen, LoaderCircle, Pin, PinOff, Trash2, Unlink } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Menu, MenuButton, MenuContent, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { BackHeader } from "@/components/BackHeader";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
@@ -29,7 +30,7 @@ import {
   useLinkedCopies,
   useRunningCopy,
 } from "@/lib/savedCopies";
-import { cn, focusRing } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 
 // The downloaded copies of joined sessions (one folder each under REAPER's
 // resource dir), with their size, so a big one can go to the Trash before the
@@ -37,7 +38,7 @@ import { cn, focusRing } from "@/lib/utils";
 // somewhere for good. A saved one is listed above them: it is linked to its project
 // from then on, and being the user's own folder it can be unlinked but never
 // trashed. A kept one is linked just the same and stays in this list, where the
-// same button lets it go again. Reached from Settings.
+// same menu lets it go again. Reached from Settings.
 
 export interface JoinedProject {
   dir: string;
@@ -54,12 +55,11 @@ export interface JoinedProject {
   file?: string | null;
 }
 
-/** "Open in REAPER" for one copy: opens its project in a tab of the REAPER this
- *  window talks to and brings REAPER to the front. Not during a session, where
- *  another open project would become the shared one. */
-function OpenInReaper({ file, name }: { file?: string | null; name: string }) {
+/** Opens a copy's project in a tab of the REAPER this window talks to and brings
+ *  REAPER to the front. Not during a session, where another open project would
+ *  become the shared one. */
+function OpenInReaper({ file, name }: { file: string; name: string }) {
   const instance = useActiveInstance();
-  if (!file) return null;
   const mode = instance?.state?.mode;
   const busy = mode === "hosting" || mode === "client" || mode === "downloading";
   const reason = !instance?.state ? t("openInReaperNoReaper") : busy ? t("openInReaperInSession") : null;
@@ -68,20 +68,62 @@ function OpenInReaper({ file, name }: { file?: string | null; name: string }) {
       {/* A span keeps the hint working on a disabled button. */}
       <span className="shrink-0">
         <Button
-          variant="ghost"
+          variant="secondary"
           size="sm"
           aria-label={`${t("openInReaper")}: ${name}`}
           disabled={!!reason}
-          className="size-8 p-0 text-muted-foreground hover:text-foreground"
           onClick={() => {
             send({ cmd: "open_project", path: file }, instance?.port);
             invoke("focus_reaper", { pid: instance?.pid ?? 0 }).catch(() => {});
           }}
         >
-          <AppWindow className="size-4" aria-hidden="true" />
+          {t("openCopy")}
         </Button>
       </span>
     </Hint>
+  );
+}
+
+/** One copy: its name, what there is to know about it, `state` or the button that
+ *  opens it, and the rest behind the "⋯". */
+function CopyRow({
+  name,
+  path,
+  file,
+  facts,
+  state,
+  children,
+}: {
+  name: string;
+  path: string;
+  file?: string | null;
+  facts: ReactNode;
+  /** What is going on with it, in place of the button. */
+  state?: ReactNode;
+  /** The menu below "Show in Finder". */
+  children: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-14 items-center gap-1.5 py-2 pr-1.5 pl-3">
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-[13px] leading-5 font-medium">{name}</p>
+        {/* Side by side, each its own fact. */}
+        <p className="flex gap-3 text-[12px] leading-4 whitespace-nowrap text-muted-foreground tabular-nums">
+          {facts}
+        </p>
+      </div>
+      {state ?? (file && <OpenInReaper file={file} name={name} />)}
+      <Menu>
+        <MenuButton label={t("actionsFor", { name })} />
+        <MenuContent>
+          <MenuItem onSelect={() => void revealItemInDir(path).catch(() => {})}>
+            <FolderOpen />
+            {t(revealLabel)}
+          </MenuItem>
+          {children}
+        </MenuContent>
+      </Menu>
+    </div>
   );
 }
 
@@ -215,38 +257,24 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
               {saved.map((copy, i) => (
                 <div key={copy.path} className="flex flex-col">
                   {i > 0 && <Divider inset={false} />}
-                  <div className="flex min-h-11 items-center gap-2 pr-2">
-                    <Hint label={t(revealLabel)} slow>
-                      <button
-                        type="button"
-                        onClick={() => revealItemInDir(copy.path).catch(() => {})}
-                        className={cn(
-                          "min-w-0 flex-1 px-3 py-2 text-left transition-colors hover:bg-white/[0.03]",
-                          focusRing,
-                        )}
-                      >
-                        <p className="truncate text-[13px]">{copy.name}</p>
-                        <p className="flex gap-3 truncate text-[12px] text-muted-foreground tabular-nums">
-                          {date(copy.modified ?? 0) && (
-                            <span className="shrink-0">{date(copy.modified ?? 0)}</span>
-                          )}
+                  <CopyRow
+                    name={copy.name}
+                    path={copy.path}
+                    file={copy.file}
+                    facts={
+                      <>
+                        {date(copy.modified ?? 0) && <span>{date(copy.modified ?? 0)}</span>}
+                        <Hint label={copy.path}>
                           <span className="truncate">{copy.path}</span>
-                        </p>
-                      </button>
-                    </Hint>
-                    <OpenInReaper file={copy.file} name={copy.name} />
-                    <Hint label={t("unlink")}>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`${t("unlink")}: ${copy.name}`}
-                        className="size-8 shrink-0 p-0 text-muted-foreground hover:text-foreground"
-                        onClick={() => unlinkCopy(copy.path).catch((e) => toast.error(String(e)))}
-                      >
-                        <Unlink className="size-4" aria-hidden="true" />
-                      </Button>
-                    </Hint>
-                  </div>
+                        </Hint>
+                      </>
+                    }
+                  >
+                    <MenuItem onSelect={() => void unlinkCopy(copy.path).catch((e) => toast.error(String(e)))}>
+                      <Unlink />
+                      {t("unlink")}
+                    </MenuItem>
+                  </CopyRow>
                 </div>
               ))}
             </Group>
@@ -268,96 +296,63 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
                 const copying = running?.dir === p.dir ? running : null;
                 const savedCopy = savedTo(p);
                 const left = daysLeft(p, used);
+                const live = inSession(p);
                 return (
                   <div key={p.dir} className="flex flex-col">
                     {i > 0 && <Divider inset={false} />}
-                    <div className="flex min-h-11 items-center gap-2 pr-2">
-                      <Hint label={t(revealLabel)} slow>
-                        <button
-                          type="button"
-                          onClick={() => revealItemInDir(p.path).catch(() => {})}
-                          className={cn(
-                            "min-w-0 flex-1 px-3 py-2 text-left transition-colors hover:bg-white/[0.03]",
-                            focusRing,
+                    <CopyRow
+                      name={p.name}
+                      path={p.path}
+                      file={live ? null : p.file}
+                      facts={
+                        <>
+                          <span>{formatBytes(p.bytes)}</span>
+                          {p.kept ? (
+                            <span className="truncate">{t("keptCopy")}</span>
+                          ) : savedCopy ? (
+                            <Hint label={savedCopy.path}>
+                              <span className="truncate">{t("savedElsewhere")}</span>
+                            </Hint>
+                          ) : (
+                            !left && date(p.modified) && <span className="truncate">{date(p.modified)}</span>
                           )}
-                        >
-                          <p className="truncate text-[13px]">{p.name}</p>
-                          {/* Size and date side by side, each its own fact. */}
-                          <p className="flex gap-3 truncate text-[12px] text-muted-foreground tabular-nums">
-                            <span>{formatBytes(p.bytes)}</span>
-                            {p.kept ? (
-                              <span className="truncate">{t("keptCopy")}</span>
-                            ) : savedCopy ? (
-                              <Hint label={savedCopy.path}>
-                                <span className="truncate">{t("savedElsewhere")}</span>
-                              </Hint>
-                            ) : (
-                              date(p.modified) && <span className="truncate">{date(p.modified)}</span>
-                            )}
-                            {left && <span className="shrink-0">{left}</span>}
-                          </p>
-                        </button>
-                      </Hint>
-                      {!used && !inSession(p) && <OpenInReaper file={p.file} name={p.name} />}
-                      <Hint label={t(p.kept ? "stopKeeping" : "keepCopy")}>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          aria-label={`${t("keepCopy")}: ${p.name}`}
-                          aria-pressed={!!p.kept}
-                          disabled={downloadingInto(p)}
-                          className={cn(
-                            "size-8 shrink-0 p-0 hover:text-foreground",
-                            p.kept ? "text-foreground" : "text-muted-foreground",
-                          )}
-                          onClick={() => toggleKept(p)}
-                        >
-                          <Pin className={cn("size-4", p.kept && "fill-current")} aria-hidden="true" />
-                        </Button>
-                      </Hint>
-                      {copying ? (
-                        <span
-                          role="status"
-                          className="flex shrink-0 items-center gap-1.5 px-1.5 text-[12px] text-muted-foreground tabular-nums"
-                        >
-                          <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
-                          {copyPercent(copying)}%
-                        </span>
-                      ) : (
-                        !inSession(p) && (
-                          <Hint label={t("saveCopyAs")}>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`${t("saveCopyAs")}: ${p.name}`}
-                              disabled={!!running}
-                              className="size-8 shrink-0 p-0 text-muted-foreground hover:text-foreground"
-                              onClick={() => void saveCopyAs(p.dir)}
-                            >
-                              <FolderDown className="size-4" aria-hidden="true" />
-                            </Button>
-                          </Hint>
-                        )
-                      )}
-                      {used ? (
-                        <span className="shrink-0 px-1.5 text-[12px] text-muted-foreground">
-                          {t("joinedInUse")}
-                        </span>
-                      ) : (
-                        <Hint label={trashLabel}>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            aria-label={`${trashLabel}: ${p.name}`}
-                            disabled={!!copying}
-                            className="size-8 shrink-0 p-0 text-muted-foreground hover:text-destructive"
-                            onClick={() => setTarget(p)}
+                          {left && <span className="truncate">{left}</span>}
+                        </>
+                      }
+                      state={
+                        copying ? (
+                          <span
+                            role="status"
+                            className="flex shrink-0 items-center gap-1.5 px-1.5 text-[12px] text-muted-foreground tabular-nums"
                           >
-                            <Trash2 className="size-4" aria-hidden="true" />
-                          </Button>
-                        </Hint>
+                            <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                            {copyPercent(copying)}%
+                          </span>
+                        ) : used ? (
+                          <span className="shrink-0 px-1.5 text-[12px] text-muted-foreground">{t("joinedInUse")}</span>
+                        ) : undefined
+                      }
+                    >
+                      <MenuItem disabled={downloadingInto(p)} onSelect={() => toggleKept(p)}>
+                        {p.kept ? <PinOff /> : <Pin />}
+                        {t(p.kept ? "stopKeeping" : "keepCopy")}
+                      </MenuItem>
+                      {!live && (
+                        <MenuItem disabled={!!running} onSelect={() => void saveCopyAs(p.dir)}>
+                          <FolderDown />
+                          {t("saveCopyAs")}
+                        </MenuItem>
                       )}
-                    </div>
+                      {!used && (
+                        <>
+                          <MenuSeparator />
+                          <MenuItem destructive disabled={!!copying} onSelect={() => setTarget(p)}>
+                            <Trash2 />
+                            {trashLabel}
+                          </MenuItem>
+                        </>
+                      )}
+                    </CopyRow>
                   </div>
                 );
               })

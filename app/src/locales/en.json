@@ -527,6 +527,7 @@
   "trashedToast": "Moved to the Trash",
   "trashedToastWin": "Moved to the Recycle Bin",
   "showInFinder": "Show in Finder",
+  "openCopy": "Open",
   "openInReaper": "Open in REAPER",
   "openInReaperInSession": "Leave the session to open another project",
   "openInReaperNoReaper": "REAPER isn't running",
