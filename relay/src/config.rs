@@ -521,20 +521,51 @@ pub fn load_identity(dir: &Path) -> anyhow::Result<Keypair> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| io_problem("write", path, &e))?;
+    let mut id = [0u8; 8];
+    getrandom::fill(&mut id).expect("OS random number generator");
+    let tmp = path.with_extension(format!("{}.tmp", hex::encode(id)));
+    // `sudo reamesh-relay key add` must not leave a root-owned config the
+    // service user can't read: keep the owner of the file it replaces.
+    let owner =
+        fs::symlink_metadata(path).or_else(|_| fs::metadata(path.parent().unwrap_or(path)));
+    write_new(&tmp, bytes, 0o600, owner.ok().as_ref())
+        .and_then(|()| {
+            fs::rename(&tmp, path).inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            })
+        })
+        .map_err(|e| io_problem("write", path, &e))
+}
+
+/// Writes a file that must not exist yet, with this mode and the owner `owner`
+/// has. Root may be the one writing, into a folder the service user owns: a
+/// file or link already at `path` is refused, never followed, and mode and
+/// owner are set on the open file, not on whatever the name means by then.
+pub(crate) fn write_new(
+    path: &Path,
+    bytes: &[u8],
+    _mode: u32,
+    _owner: Option<&fs::Metadata>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     #[cfg(unix)]
     {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        // `sudo reamesh-relay key add` must not leave a root-owned config the
-        // service user can't read: keep the owner of the file it replaces.
-        let owner = fs::metadata(path).or_else(|_| fs::metadata(path.parent().unwrap_or(path)));
-        if let Ok(m) = owner {
-            let _ = std::os::unix::fs::chown(&tmp, Some(m.uid()), Some(m.gid()));
+        let _ = file.set_permissions(fs::Permissions::from_mode(_mode));
+        if let Some(m) = _owner {
+            let _ = std::os::unix::fs::fchown(&file, Some(m.uid()), Some(m.gid()));
         }
     }
-    fs::rename(&tmp, path).map_err(|e| io_problem("write", path, &e))
+    drop(file);
+    written.inspect_err(|_| {
+        let _ = fs::remove_file(path);
+    })
 }
 
 fn restrict_dir(_dir: &Path) {

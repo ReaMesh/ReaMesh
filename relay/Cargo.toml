@@ -41,6 +41,10 @@ toml_edit = "0.25"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
+[target.'cfg(unix)'.dependencies]
+# Flags and the user id for writing safely into a folder another user owns.
+libc = "0.2"
+
 [dev-dependencies]
 tempfile = "3"
 

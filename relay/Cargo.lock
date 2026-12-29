@@ -2718,6 +2718,7 @@ dependencies = [
  "hex",
  "if-addrs",
  "jiff",
+ "libc",
  "libp2p",
  "minisign-verify",
  "reamesh-relay-proto",

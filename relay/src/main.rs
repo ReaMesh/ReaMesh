@@ -472,14 +472,23 @@ fn list(dir: &Path, state: Option<ListState>) -> anyhow::Result<()> {
 }
 
 fn run(dir: PathBuf, format: LogFormat) -> anyhow::Result<()> {
+    let result = run_relay(&dir, format);
+    if result.is_err() {
+        // A mistake in the config, a port in use: not the new version's fault.
+        update::confirm_started(&dir);
+    }
+    result
+}
+
+fn run_relay(dir: &Path, format: LogFormat) -> anyhow::Result<()> {
     init_logging(format);
     // A newer downloaded copy takes over from here. Only `run` does this: the
     // other commands may run as root, and the copy is the service user's file.
-    update::start_staged(&dir);
+    update::start_staged(dir);
     let rt = tokio::runtime::Runtime::new()?;
     let stopped = rt.block_on(async {
-        let first_start = config::init(&dir)?;
-        let mut opts = Options::new(&dir);
+        let first_start = config::init(dir)?;
+        let mut opts = Options::new(dir);
         opts.first_start = first_start;
         // JSON logs are for machines; the banner would only get in the way.
         opts.banner = format == LogFormat::Plain;
@@ -496,7 +505,7 @@ fn run(dir: PathBuf, format: LogFormat) -> anyhow::Result<()> {
     drop(rt);
     if stopped == Stopped::ForUpdate {
         std::thread::sleep(Duration::from_millis(500));
-        update::start_staged(&dir);
+        update::start_staged(dir);
         // Still here: no copy to start after all. Let the supervisor restart us.
         return Err(term::problem("Could not start the new version.", ""));
     }

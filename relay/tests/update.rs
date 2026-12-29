@@ -166,6 +166,36 @@ fn a_running_relay_hands_over_to_a_downloaded_build_and_falls_back_if_it_fails()
     stop(relay);
 }
 
+/// A config mistake says nothing about the version that was being tried.
+#[test]
+fn an_ordinary_startup_error_does_not_count_against_a_new_version() {
+    let env = Env::new(SIGNATURE);
+    std::fs::create_dir(env.update_dir()).unwrap();
+    // As the installed binary leaves it when it starts the copy.
+    let trying = env.update_dir().join("trying");
+    std::fs::write(&trying, "99.0.0").unwrap();
+    let config = env.data.path().join(reamesh_relay::config::CONFIG_FILE);
+    std::fs::write(config, "tcp_port = nonsense").unwrap();
+    assert!(!env.relay(&["run"]).status().unwrap().success());
+    assert!(!trying.exists());
+}
+
+/// Whoever owns the data dir can put links in it, and root must not follow them.
+#[test]
+fn links_in_the_data_dir_are_not_followed() {
+    let env = Env::new(SIGNATURE);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("target");
+    std::fs::write(&target, "untouched").unwrap();
+    std::os::unix::fs::symlink(&target, env.data.path().join("config.tmp")).unwrap();
+    assert!(env.relay(&["key", "add", "lena"]).status().unwrap().success());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+
+    std::os::unix::fs::symlink(elsewhere.path(), env.update_dir()).unwrap();
+    assert!(!env.relay(&["update"]).status().unwrap().success());
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn a_build_with_a_wrong_signature_is_refused() {
     // Valid form, signed for other bytes.
