@@ -473,7 +473,7 @@ struct SessionInfo {
     open_secret: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct StatusState {
     /// "hosting" | "browsing" | "connecting" | "downloading" | "ready" |
     /// "failed" | "ended" (the owner stopped the session)
@@ -3638,10 +3638,16 @@ fn skip_in_manifest(name: &str) -> bool {
 /// saved into a busy folder (the desktop, the home folder) shares it with
 /// folders the user may not even be allowed to open, and none of those hold
 /// anything the project uses that the project could still load.
+///
+/// Links are followed (a sample folder linked from another drive), except one
+/// that leads back to a folder the walk came through, and only until
+/// `WALK_BUDGET` entries were seen behind links: one can point at a whole drive.
 fn build_manifest(dir: &Path) -> anyhow::Result<Vec<FileMeta>> {
     let mut out = Vec::new();
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
+    // Each folder with the real locations of the links it was reached through.
+    let mut stack: Vec<(PathBuf, Vec<PathBuf>)> = vec![(PathBuf::new(), Vec::new())];
+    let mut link_budget = WALK_BUDGET;
+    while let Some((rel, links)) = stack.pop() {
         let entries = match fs::read_dir(dir.join(&rel)) {
             Ok(rd) => rd,
             Err(e) if rel.as_os_str().is_empty() => return Err(e.into()),
@@ -3654,9 +3660,30 @@ fn build_manifest(dir: &Path) -> anyhow::Result<Vec<FileMeta>> {
                 continue;
             }
             let rel_child = rel.join(&name);
-            let Ok(meta) = entry.metadata() else { continue };
+            let Ok(mut meta) = entry.metadata() else { continue };
+            let mut links = links.clone();
+            if !links.is_empty() || meta.is_symlink() {
+                if link_budget == 0 {
+                    continue;
+                }
+                link_budget -= 1;
+            }
+            if meta.is_symlink() {
+                let full = dir.join(&rel_child);
+                let Ok(target) = fs::metadata(&full) else { continue };
+                if target.is_dir() {
+                    let (Ok(real), Ok(here)) = (fs::canonicalize(&full), fs::canonicalize(dir.join(&rel))) else {
+                        continue;
+                    };
+                    if here.starts_with(&real) || links.contains(&real) {
+                        continue; // a cycle
+                    }
+                    links.push(real);
+                }
+                meta = target;
+            }
             if meta.is_dir() {
-                stack.push(rel_child);
+                stack.push((rel_child, links));
             } else if meta.is_file() {
                 let path = rel_child
                     .components()
@@ -4001,10 +4028,18 @@ fn manifest_worker(
 /// blake3 of a file's contents as a hex string, streamed so large media never
 /// loads fully into memory.
 fn blake3_file(path: &Path) -> std::io::Result<String> {
+    blake3_file_until(path, &AtomicBool::new(false))
+}
+
+/// `blake3_file` that gives up with an error once `cancel` is set.
+fn blake3_file_until(path: &Path, cancel: &AtomicBool) -> std::io::Result<String> {
     let mut f = fs::File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("cancelled"));
+        }
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
@@ -4722,7 +4757,45 @@ struct Download {
     media_released: bool,
     /// Progressive join: `ready` was already reported with media outstanding.
     early_ready: bool,
+    /// The plan is being built on a blocking task (see `plan_download`).
+    planning: Option<PlanGuard>,
 }
+
+/// Names the running plan of a download, and stops it when the download goes
+/// away (left, failed, replaced by another join).
+struct PlanGuard(Arc<AtomicBool>);
+
+impl Drop for PlanGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What `plan_download` worked out, for `Download::adopt`. Dropped without
+/// being adopted (cancelled, failed half way), it takes its temp files along.
+#[derive(Default)]
+struct DownloadPlan {
+    files: Vec<FileDl>,
+    queue: VecDeque<Piece>,
+    media: Vec<Piece>,
+    total: u64,
+    done: u64,
+}
+
+impl Drop for DownloadPlan {
+    fn drop(&mut self) {
+        for f in self.files.drain(..) {
+            if f.tmp != f.dest {
+                let _ = fs::remove_file(&f.tmp);
+            }
+        }
+    }
+}
+
+/// A finished plan on its way back to the event loop, with the flag of the
+/// `PlanGuard` it belongs to.
+type PlanResult = (Arc<AtomicBool>, std::io::Result<DownloadPlan>);
+type PlanTx = tokio::sync::mpsc::UnboundedSender<PlanResult>;
 
 /// Chunk offsets for a file of `size` bytes.
 fn file_pieces(file: usize, size: u64) -> Vec<Piece> {
@@ -5580,6 +5653,34 @@ fn publish_session(
         .is_ok()
 }
 
+/// Whether `publish_session` could ever send this message: one over the size
+/// limits fails every time, and queued it would hold up what waits behind it.
+fn session_msg_fits(tagged: &[u8]) -> bool {
+    // What sealing adds: tag, nonce, authentication tag.
+    const SEAL_OVERHEAD: usize = 1 + SEAL_NONCE_LEN + 16;
+    tagged.len() <= MAX_INFLATED_GOSSIP
+        && compress_session_msg(tagged).len() + SEAL_OVERHEAD <= MAX_GOSSIP_MESSAGE
+}
+
+/// Publish what is queued, oldest first; what fails again stays queued.
+/// Proposals never overtake each other: the owner refuses one that is older
+/// than the last it admitted (see `admit_proposal`).
+fn flush_retries(
+    swarm: &mut Swarm<Behaviour>,
+    shared: &Shared,
+    topic: &gossipsub::IdentTopic,
+    retry_pubs: &mut Vec<Vec<u8>>,
+) {
+    let mut held = false;
+    for data in std::mem::take(retry_pubs) {
+        let proposal = data.first() == Some(&TAG_PROPOSAL);
+        if (proposal && held) || !publish_session(swarm, shared, topic, &data) {
+            held |= proposal;
+            retry_pubs.push(data);
+        }
+    }
+}
+
 /// The 'B' ban-table message for `live` (peer id strings), stamped with the
 /// owner's control sequence `seq`.
 fn ban_table_msg(live: &HashSet<String>, seq: u64) -> Vec<u8> {
@@ -6354,6 +6455,7 @@ fn start_join(
         media: Vec::new(),
         media_released: false,
         early_ready: false,
+        planning: None,
     })
 }
 
@@ -6621,6 +6723,8 @@ async fn run_network(
     // Results of off-loop blake3 verification of completed download files.
     let (verify_tx, mut verify_rx) =
         tokio::sync::mpsc::unbounded_channel::<(PathBuf, bool)>();
+    // Download plans built off the loop.
+    let (plan_tx, mut plan_rx) = tokio::sync::mpsc::unbounded_channel::<PlanResult>();
 
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -6648,6 +6752,9 @@ async fn run_network(
             Some((tmp, ok)) = verify_rx.recv() => {
                 handle_verify_result(&mut swarm, &shared, &mut download, tmp, ok);
             }
+            Some((id, plan)) = plan_rx.recv() => {
+                handle_download_plan(&mut swarm, &shared, &mut download, id, plan);
+            }
             cmd = cmd_rx.recv() => match cmd {
                 Some(Command::PublishAuthoritative(update)) => {
                     let mut data = vec![TAG_AUTHORITATIVE];
@@ -6665,9 +6772,16 @@ async fn run_network(
                     data.extend_from_slice(&payload);
                     match sess_topic.clone() {
                         Some(t) => {
-                            if !publish_session(&mut swarm, &shared, &t, &data)
-                                && retry_pubs.len() < 256 {
+                            // Behind any that still wait, never past them.
+                            let waiting = retry_pubs.iter().any(|d| d.first() == Some(&TAG_PROPOSAL));
+                            if (waiting || !publish_session(&mut swarm, &shared, &t, &data))
+                                && retry_pubs.len() < 256
+                                && session_msg_fits(&data)
+                            {
                                 retry_pubs.push(data);
+                                if waiting {
+                                    flush_retries(&mut swarm, &shared, &t, &mut retry_pubs);
+                                }
                             }
                         }
                         None => eprintln!("[reamesh] dropped proposal: not in a session"),
@@ -7233,12 +7347,7 @@ async fn run_network(
                 // mesh was up).
                 if !retry_pubs.is_empty() {
                     if let Some(t) = sess_topic.clone() {
-                        let queued = std::mem::take(&mut retry_pubs);
-                        for data in queued {
-                            if !publish_session(&mut swarm, &shared, &t, &data) {
-                                retry_pubs.push(data);
-                            }
-                        }
+                        flush_retries(&mut swarm, &shared, &t, &mut retry_pubs);
                     }
                 }
                 // Nudge stalled mid-session file fetches.
@@ -7292,6 +7401,14 @@ async fn run_network(
                         }
                     }
                     shared.listen_addrs.lock().unwrap().push(address);
+                }
+                // Gone with its interface (another Wi-Fi, a VPN that dropped):
+                // the invite link must not name it any more.
+                SwarmEvent::ExpiredListenAddr { address, .. } => {
+                    eprintln!("[reamesh] no longer listening on {address}");
+                    let mut addrs = shared.listen_addrs.lock().unwrap();
+                    addrs.retain(|a| *a != address);
+                    local_ips = addrs.iter().filter_map(addr_ip).collect();
                 }
                 SwarmEvent::ConnectionEstablished { peer_id, endpoint, connection_id, .. } => {
                     eprintln!("[reamesh] connection established with {peer_id} via {endpoint:?}");
@@ -8127,7 +8244,7 @@ async fn run_network(
                                     // the pre-join idle time must not count.
                                     last_owner_seen = Instant::now();
                                 }
-                                handle_download_manifest(&mut swarm, &shared, &mut download, response);
+                                handle_download_manifest(&shared, &mut download, &plan_tx, response);
                             } else if download.as_ref().is_some_and(|dl| dl.inflight.contains_key(&request_id)) {
                                 handle_download_piece(&mut swarm, &shared, &mut download, &verify_tx, request_id, Some((peer, response)));
                             } else if let Some(rel) = fetch_reqs.remove(&request_id) {
@@ -8173,6 +8290,14 @@ impl Download {
         self.next_peer = self.next_peer.wrapping_add(1);
         Some(p)
     }
+
+    fn adopt(&mut self, mut plan: DownloadPlan) {
+        self.files = std::mem::take(&mut plan.files);
+        self.queue = std::mem::take(&mut plan.queue);
+        self.media = std::mem::take(&mut plan.media);
+        self.total = plan.total;
+        self.done = plan.done;
+    }
 }
 
 /// Existing files under the staging root, indexed by size (cheap: no
@@ -8203,13 +8328,13 @@ fn files_done(dl: &Download) -> u64 {
 /// are empty only while the owner's first hashing pass is still running, or for
 /// a file that changed under the walk; the dedup path below already refuses to
 /// reuse bytes on an empty hash for the same reason.)
-fn file_matches(path: &Path, meta: &FileMeta) -> bool {
+fn file_matches(path: &Path, meta: &FileMeta, cancel: &AtomicBool) -> bool {
     if meta.hash.is_empty() {
         return false;
     }
     match fs::metadata(path) {
         Ok(m) if m.is_file() && m.len() == meta.size => {
-            blake3_file(path).ok().as_deref() == Some(meta.hash.as_str())
+            blake3_file_until(path, cancel).ok().as_deref() == Some(meta.hash.as_str())
         }
         _ => false,
     }
@@ -8224,8 +8349,21 @@ fn file_matches(path: &Path, meta: &FileMeta) -> bool {
 /// repeated one is skipped, a file over `MAX_FILE_BYTES` or a project over
 /// `MAX_PROJECT_BYTES` fails the join (`TOO_LARGE_MESSAGE`), and so does a
 /// project whose missing files won't fit on the disk (`DISK_SPACE_MESSAGE`).
-fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()> {
-    let staged = dl.dest.is_some();
+///
+/// Hashes and copies whole files, so it runs on a blocking task. `staged`: `dir`
+/// is a linked folder (`Download::dest`). Stops with an error once `cancel` is
+/// set.
+fn plan_download(
+    dir: &Path,
+    staged: bool,
+    reuse_root: &Path,
+    files: Vec<FileMeta>,
+    cancel: &AtomicBool,
+) -> std::io::Result<DownloadPlan> {
+    let stopped = || {
+        if cancel.load(Ordering::Relaxed) { Err(std::io::Error::other("cancelled")) } else { Ok(()) }
+    };
+    let mut out = DownloadPlan::default();
     let mut seen: HashSet<String> = HashSet::new();
     let mut plan: Vec<(FileMeta, PathBuf, bool)> = Vec::new();
     let mut total: u64 = 0;
@@ -8249,15 +8387,16 @@ fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()
             .checked_add(meta.size)
             .filter(|&t| meta.size <= MAX_FILE_BYTES && t <= MAX_PROJECT_BYTES)
             .ok_or_else(|| std::io::Error::other(TOO_LARGE_MESSAGE))?;
-        let dest = dl.dir.join(&rel);
+        let dest = dir.join(&rel);
         // Already on disk (a prior attempt)?
-        let present = file_matches(&dest, &meta);
+        let present = file_matches(&dest, &meta, cancel);
+        stopped()?;
         if !present {
             needed += meta.size; // bounded by `total`
         }
         plan.push((meta, dest, present));
     }
-    if !space_for(&dl.dir, needed) {
+    if !space_for(dir, needed) {
         return Err(std::io::Error::other(DISK_SPACE_MESSAGE));
     }
     if staged {
@@ -8268,10 +8407,11 @@ fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()
         }
     }
 
-    let reuse = build_reuse_index(&dl.reuse_root);
+    let reuse = build_reuse_index(reuse_root);
     for (meta, dest, present) in plan {
-        let idx = dl.files.len();
-        dl.total += meta.size;
+        stopped()?;
+        let idx = out.files.len();
+        out.total += meta.size;
         let tmp = dest.with_file_name(format!(
             ".reamesh-part-{}",
             dest.file_name().unwrap_or_default().to_string_lossy()
@@ -8286,7 +8426,7 @@ fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()
                     .and_then(|cands| {
                         cands.iter().find(|p| {
                             p.as_path() != dest
-                                && blake3_file(p).ok().as_deref() == Some(meta.hash.as_str())
+                                && blake3_file_until(p, cancel).ok().as_deref() == Some(meta.hash.as_str())
                         })
                     })
                     .map(|src| {
@@ -8295,12 +8435,13 @@ fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()
                             && fs::copy(src, to).is_ok()
                     })
                     .unwrap_or(false));
+        stopped()?;
         let media = is_media_path(&meta.path);
         if reused {
-            dl.done += meta.size;
+            out.done += meta.size;
             // A copy for a linked folder still has to take its place.
             let tmp = if staged && !present { tmp } else { dest.clone() };
-            dl.files.push(FileDl { meta, tmp, dest, file: None, remaining: 0, tries: 0, owner_only: false, complete: true, media });
+            out.files.push(FileDl { meta, tmp, dest, file: None, remaining: 0, tries: 0, owner_only: false, complete: true, media });
             continue;
         }
 
@@ -8322,7 +8463,7 @@ fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()
             if !staged {
                 fs::rename(&tmp, &dest)?;
             }
-            dl.files.push(FileDl { meta, tmp, dest, file: None, remaining: 0, tries: 0, owner_only: false, complete: true, media });
+            out.files.push(FileDl { meta, tmp, dest, file: None, remaining: 0, tries: 0, owner_only: false, complete: true, media });
             continue;
         }
         // Media waits for the project file (release_media orders it by
@@ -8330,16 +8471,24 @@ fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()
         // open as soon as the small stuff is here.
         for p in pieces {
             if media {
-                dl.media.push(p);
+                out.media.push(p);
             } else {
-                dl.queue.push_back(p);
+                out.queue.push_back(p);
             }
         }
         // Without the host's hash nothing could catch another peer's wrong
         // bytes: such a file comes from the owner alone.
         let owner_only = meta.hash.is_empty();
-        dl.files.push(FileDl { meta, tmp, dest, file: Some(f), remaining, tries: 0, owner_only, complete: false, media });
+        out.files.push(FileDl { meta, tmp, dest, file: Some(f), remaining, tries: 0, owner_only, complete: false, media });
     }
+    Ok(out)
+}
+
+/// `plan_download` and `adopt` in one step.
+#[cfg(test)]
+fn download_build(dl: &mut Download, files: Vec<FileMeta>) -> std::io::Result<()> {
+    let plan = plan_download(&dl.dir, dl.dest.is_some(), &dl.reuse_root, files, &AtomicBool::new(false))?;
+    dl.adopt(plan);
     Ok(())
 }
 
@@ -8479,6 +8628,7 @@ mod transfer_safety_tests {
             media: Vec::new(),
             media_released: false,
             early_ready: false,
+            planning: None,
         }
     }
 
@@ -8661,6 +8811,59 @@ mod transfer_safety_tests {
             assert!(hidden.split('/').any(skip_in_manifest), "{hidden}");
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn linked_folders_are_in_the_manifest_and_cycles_end() {
+        let root = std::env::temp_dir().join(format!("reamesh-linked-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (dir, samples) = (root.join("Song"), root.join("Samples"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(samples.join("Drums")).unwrap();
+        fs::write(samples.join("Drums/kick.wav"), b"kick").unwrap();
+        #[cfg(unix)]
+        let link = |target: &Path, at: PathBuf| std::os::unix::fs::symlink(target, at).unwrap();
+        // A junction needs no privilege, unlike a symlink.
+        #[cfg(windows)]
+        let link = |target: &Path, at: PathBuf| {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(at).arg(target).output();
+            assert!(made.unwrap().status.success());
+        };
+        link(&samples, dir.join("Media"));
+        link(&samples, dir.join("Audio"));
+        link(&samples, samples.join("Again"));
+        link(&dir, samples.join("Back"));
+        let listed: Vec<String> = build_manifest(&dir).unwrap().into_iter().map(|f| f.path).collect();
+        assert_eq!(listed, ["Audio/Drums/kick.wav", "Media/Drums/kick.wav"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancelled_or_dropped_plan_leaves_no_temp_files() {
+        let root = std::env::temp_dir().join(format!("reamesh-cancel-{}", std::process::id()));
+        let dir = root.join("Song-0123456789abcdef");
+        fs::create_dir_all(&dir).unwrap();
+        let part = dir.join(".reamesh-part-a.wav");
+        let files = || vec![meta("a.wav", 5, "h")];
+        assert!(plan_download(&dir, false, &root, files(), &AtomicBool::new(true)).is_err());
+        assert!(!part.exists());
+        let plan = plan_download(&dir, false, &root, files(), &AtomicBool::new(false)).unwrap();
+        assert!(part.exists());
+        drop(plan);
+        assert!(!part.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Once the project is open, a download that breaks off ends the loading
+    /// phase, not the session.
+    #[test]
+    fn a_failed_background_download_keeps_the_session_ready() {
+        let mut s = StatusState { state: "ready".into(), background: true, ..Default::default() };
+        note_download_failed(&mut s, true, "the download stalled".into());
+        assert_eq!((s.state.as_str(), s.background), ("ready", false));
+        let mut s = StatusState { state: "downloading".into(), ..Default::default() };
+        note_download_failed(&mut s, false, "the download stalled".into());
+        assert_eq!((s.state.as_str(), s.message.as_deref()), ("failed", Some("the download stalled")));
     }
 
     /// A folder the user can't open (on a desktop the project shares with
@@ -8938,12 +9141,23 @@ fn download_cleanup(download: &mut Option<Download>) {
 
 fn download_fail(download: &mut Option<Download>, shared: &Shared, msg: String) {
     eprintln!("[reamesh] download failed: {msg}");
+    let opened = download.as_ref().is_some_and(|dl| dl.early_ready);
     download_cleanup(download);
-    set_status(shared, |s| {
-        s.state = "failed".into();
-        s.message = Some(msg);
-        s.current_file = String::new();
-    });
+    set_status(shared, |s| note_download_failed(s, opened, msg));
+}
+
+/// `opened`: a progressive join already opened the project.
+fn note_download_failed(s: &mut StatusState, opened: bool, msg: String) {
+    s.current_file = String::new();
+    if opened {
+        // The session runs on, only its background download is over: what is
+        // still missing is fetched file by file as the extension asks for it,
+        // and reported there if it never comes.
+        s.background = false;
+        return;
+    }
+    s.state = "failed".into();
+    s.message = Some(msg);
 }
 
 fn download_finalize(shared: &Shared, download: &mut Option<Download>) {
@@ -9185,6 +9399,9 @@ fn download_tick(swarm: &mut Swarm<Behaviour>, shared: &Shared, download: &mut O
         }
         return;
     }
+    if dl.planning.is_some() {
+        return;
+    }
     // Forward-progress watchdog: requeue-and-retry must not loop forever
     // against peers that accept requests but never deliver.
     if dl.last_progress.elapsed() > DOWNLOAD_STALL_TIMEOUT {
@@ -9197,114 +9414,142 @@ fn download_tick(swarm: &mut Swarm<Behaviour>, shared: &Shared, download: &mut O
     download_pump(swarm, dl);
 }
 
-/// Client-side: the manifest arrived. Plan the download and start pumping.
+/// Client-side: the manifest arrived. Plan the download off the event loop;
+/// `handle_download_plan` starts it.
 fn handle_download_manifest(
+    shared: &Shared,
+    download: &mut Option<Download>,
+    plan_tx: &PlanTx,
+    response: XferResponse,
+) {
+    let Some(dl) = download.as_mut() else { return };
+    dl.manifest_req = None;
+    dl.last_activity = Instant::now();
+    match response {
+        XferResponse::Manifest { files, project_file, meta, .. } => {
+            if dl.got_manifest {
+                return; // duplicate (a retry raced the response)
+            }
+            // The owner-supplied project file name is later joined onto the
+            // staging dir and handed to Main_openProject; validate it like
+            // every other manifest path so a malicious owner can't point the
+            // open outside the staging directory.
+            if safe_relative_path(&project_file).is_none() || project_file.split('/').any(skip_in_manifest) {
+                return download_fail(
+                    download,
+                    shared,
+                    format!("unsafe project file in manifest: {project_file}"),
+                );
+            }
+            let project = project_id_of(&meta);
+            if let Some(dest) = dl.dest.as_mut() {
+                match check_dest(&dl.dir, dest.overwrite, project.as_deref(), &dl.owner, &project_file, &files) {
+                    Ok(base) => dest.base = base,
+                    Err(message) => return download_fail(download, shared, message),
+                }
+                // Still hashing (it has just started hosting): ask again.
+                // `download_tick` does, while `manifest_req` is empty.
+                if files.iter().any(|f| f.hash.is_empty()) && dl.started.elapsed() < DEST_HASH_WAIT {
+                    return;
+                }
+            }
+            // Remember what the host *claimed* the project loads; the
+            // extension checks the received .rpp against this before
+            // Main_openProject (a dishonest list must not survive).
+            *shared.session_meta.lock().unwrap() = meta;
+            if let Err(e) = fs::create_dir_all(&dl.dir) {
+                return download_fail(download, shared, format!("create staging dir: {e}"));
+            }
+            dl.got_manifest = true;
+            dl.last_progress = Instant::now();
+            dl.link = project.map(|project| CopyLink {
+                project,
+                owner: dl.owner.to_string(),
+                project_file: project_file.clone(),
+                name: dl.session_name.clone(),
+                hash: files
+                    .iter()
+                    .find(|f| f.path == project_file)
+                    .map(|f| f.hash.clone())
+                    .unwrap_or_default(),
+            });
+            // A staging folder gets its link now. A linked folder keeps the
+            // one it has until the new project file is in place, so a broken
+            // off update still reads as an update.
+            if dl.dest.is_none()
+                && let Some(link) = &dl.link
+                && let Err(e) = write_link(&dl.dir, link)
+            {
+                eprintln!("[reamesh] couldn't write {LINK_FILE}: {e}");
+            }
+            dl.project_file = project_file;
+            let id = Arc::new(AtomicBool::new(false));
+            dl.planning = Some(PlanGuard(id.clone()));
+            let (dir, staged, reuse_root) = (dl.dir.clone(), dl.dest.is_some(), dl.reuse_root.clone());
+            let tx = plan_tx.clone();
+            tokio::task::spawn_blocking(move || {
+                // One at a time: a cancelled plan takes its temp files along, and
+                // a rejoin into the same folder uses the same names.
+                static PLANNING: Mutex<()> = Mutex::new(());
+                let _planning = PLANNING.lock().unwrap_or_else(|e| e.into_inner());
+                let plan = plan_download(&dir, staged, &reuse_root, files, &id);
+                if !id.load(Ordering::Relaxed) {
+                    let _ = tx.send((id, plan));
+                }
+            });
+        }
+        XferResponse::Error { message } => {
+            download_fail(download, shared, format!("owner refused: {message}"));
+        }
+        _ => {}
+    }
+}
+
+/// Client-side: the download plan is ready (see `plan_download`). `id` tells
+/// whether it is still this download's; a stale one is dropped, temp files and
+/// all.
+fn handle_download_plan(
     swarm: &mut Swarm<Behaviour>,
     shared: &Shared,
     download: &mut Option<Download>,
-    response: XferResponse,
+    id: Arc<AtomicBool>,
+    plan: std::io::Result<DownloadPlan>,
 ) {
-    {
-        let Some(dl) = download.as_mut() else { return };
-        dl.manifest_req = None;
-        dl.last_activity = Instant::now();
-        match response {
-            XferResponse::Manifest { files, project_file, meta, .. } => {
-                if dl.got_manifest {
-                    return; // duplicate (a retry raced the response)
-                }
-                // The owner-supplied project file name is later joined onto the
-                // staging dir and handed to Main_openProject; validate it like
-                // every other manifest path so a malicious owner can't point the
-                // open outside the staging directory.
-                if safe_relative_path(&project_file).is_none() || project_file.split('/').any(skip_in_manifest) {
-                    return download_fail(
-                        download,
-                        shared,
-                        format!("unsafe project file in manifest: {project_file}"),
-                    );
-                }
-                let project = project_id_of(&meta);
-                if let Some(dest) = dl.dest.as_mut() {
-                    match check_dest(&dl.dir, dest.overwrite, project.as_deref(), &dl.owner, &project_file, &files) {
-                        Ok(base) => dest.base = base,
-                        Err(message) => return download_fail(download, shared, message),
-                    }
-                    // Still hashing (it has just started hosting): ask again.
-                    // `download_tick` does, while `manifest_req` is empty.
-                    if files.iter().any(|f| f.hash.is_empty()) && dl.started.elapsed() < DEST_HASH_WAIT {
-                        return;
-                    }
-                }
-                // Remember what the host *claimed* the project loads; the
-                // extension checks the received .rpp against this before
-                // Main_openProject (a dishonest list must not survive).
-                *shared.session_meta.lock().unwrap() = meta;
-                if let Err(e) = fs::create_dir_all(&dl.dir) {
-                    return download_fail(download, shared, format!("create staging dir: {e}"));
-                }
-                dl.got_manifest = true;
-                dl.last_progress = Instant::now();
-                dl.link = project.map(|project| CopyLink {
-                    project,
-                    owner: dl.owner.to_string(),
-                    project_file: project_file.clone(),
-                    name: dl.session_name.clone(),
-                    hash: files
-                        .iter()
-                        .find(|f| f.path == project_file)
-                        .map(|f| f.hash.clone())
-                        .unwrap_or_default(),
-                });
-                // A staging folder gets its link now. A linked folder keeps the
-                // one it has until the new project file is in place, so a broken
-                // off update still reads as an update.
-                if dl.dest.is_none()
-                    && let Some(link) = &dl.link
-                    && let Err(e) = write_link(&dl.dir, link)
-                {
-                    eprintln!("[reamesh] couldn't write {LINK_FILE}: {e}");
-                }
-                dl.project_file = project_file;
-                if let Err(e) = download_build(dl, files) {
-                    return download_fail(download, shared, e.to_string());
-                }
-                // This copy may serve exactly these files to later joiners.
-                shared.servable.lock().unwrap().extend(dl.files.iter().map(|f| path_key(&f.meta.path)));
-                eprintln!(
-                    "[reamesh] downloading into {} ({} of {} bytes already present)",
-                    dl.dir.display(),
-                    dl.done,
-                    dl.total
-                );
-                let progress = if dl.total == 0 { 1.0 } else { dl.done as f64 / dl.total as f64 };
-                let (done, total) = (dl.done, dl.total);
-                let (fdone, ftotal) = (files_done(dl), dl.files.len() as u64);
-                set_status(shared, |s| {
-                    s.state = "downloading".into();
-                    s.progress = progress;
-                    s.done_bytes = done;
-                    s.total_bytes = total;
-                    s.files_done = fdone;
-                    s.files_total = ftotal;
-                });
-                download_pump(swarm, dl);
-            }
-            XferResponse::Error { message } => {
-                return download_fail(download, shared, format!("owner refused: {message}"));
-            }
-            _ => {}
-        }
+    let Some(dl) = download.as_mut() else { return };
+    if !dl.planning.as_ref().is_some_and(|p| Arc::ptr_eq(&p.0, &id)) {
+        return;
     }
+    dl.planning = None;
+    dl.last_activity = Instant::now();
+    dl.last_progress = Instant::now();
+    match plan {
+        Ok(plan) => dl.adopt(plan),
+        Err(e) => return download_fail(download, shared, e.to_string()),
+    }
+    // This copy may serve exactly these files to later joiners.
+    shared.servable.lock().unwrap().extend(dl.files.iter().map(|f| path_key(&f.meta.path)));
+    eprintln!(
+        "[reamesh] downloading into {} ({} of {} bytes already present)",
+        dl.dir.display(),
+        dl.done,
+        dl.total
+    );
+    let progress = if dl.total == 0 { 1.0 } else { dl.done as f64 / dl.total as f64 };
+    let (done, total) = (dl.done, dl.total);
+    let (fdone, ftotal) = (files_done(dl), dl.files.len() as u64);
+    set_status(shared, |s| {
+        s.state = "downloading".into();
+        s.progress = progress;
+        s.done_bytes = done;
+        s.total_bytes = total;
+        s.files_done = fdone;
+        s.files_total = ftotal;
+    });
     // Everything may already have been present locally.
-    if let Some(dl) = download.as_mut() {
-        if dl.got_manifest {
-            download_progress_check(shared, dl);
-            download_pump(swarm, dl);
-            if download_idle(dl) {
-                download_finalize(shared, download);
-            }
-        }
+    download_progress_check(shared, dl);
+    download_pump(swarm, dl);
+    if download_idle(dl) {
+        download_finalize(shared, download);
     }
 }
 

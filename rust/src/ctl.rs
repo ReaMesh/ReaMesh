@@ -526,13 +526,17 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<CtlShared>) 
             let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(OUTBOUND_CAP);
             let _ = tx.try_send(hello);
             {
+                // Under the client list's lock, which every broadcast takes
+                // after storing its state: a frame published right now is
+                // either in `last_state` already or reaches this client too.
+                let mut clients = shared.clients.lock().unwrap();
                 let last = shared.last_state.lock().unwrap().clone();
                 if !last.is_empty() {
                     let _ = tx.try_send(last);
                 }
                 let _ = tx.try_send(crate::relay::ctl_message().1);
+                clients.push(tx);
             }
-            shared.clients.lock().unwrap().push(tx);
             loop {
                 tokio::select! {
                     out = rx.recv() => match out {
