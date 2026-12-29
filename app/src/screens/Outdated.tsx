@@ -1,5 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Button } from "@/components/ui/button";
+import { ExternalLink } from "lucide-react";
+import { PicturePage } from "@/components/PicturePage";
 import { t } from "@/lib/i18n";
 import type { ExtState } from "@/lib/types";
 
@@ -8,22 +9,20 @@ import type { ExtState } from "@/lib/types";
 // user updates REAPER and starts it again.
 export function Outdated({ info }: { info: NonNullable<ExtState["unsupported"]> }) {
   return (
-    <div className="flex flex-1 flex-col items-center [justify-content:safe_center] overflow-y-auto gap-6 px-10 text-center">
-      <div className="space-y-1.5">
-        <h2 className="text-[15px] font-semibold">{t("reaperOutdatedTitle")}</h2>
-        <p className="text-[13px] leading-relaxed text-balance text-muted-foreground">
-          {info.version
-            ? t("reaperOutdatedBody", { min: info.min, version: info.version })
-            : t("reaperOutdatedBodyUnknown", { min: info.min })}
-        </p>
-      </div>
-
-      <Button
-        className="w-full max-w-[240px]"
-        onClick={() => openUrl("https://www.reaper.fm/download.php")}
-      >
-        {t("getReaperUpdate")}
-      </Button>
-    </div>
+    <PicturePage
+      phase="restart"
+      warn
+      title={t("reaperOutdatedTitle")}
+      body={
+        info.version
+          ? t("reaperOutdatedBody", { min: info.min, version: info.version })
+          : t("reaperOutdatedBodyUnknown", { min: info.min })
+      }
+      action={{
+        label: t("getReaperUpdate"),
+        icon: <ExternalLink className="size-3.5" aria-hidden="true" />,
+        act: () => openUrl("https://www.reaper.fm/download.php"),
+      }}
+    />
   );
 }

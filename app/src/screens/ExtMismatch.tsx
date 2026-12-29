@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Button } from "@/components/ui/button";
+import { PicturePage } from "@/components/PicturePage";
 import { t } from "@/lib/i18n";
 import { installExtension, refreshStatus, useReaperStatus } from "@/lib/install";
+import { showReaper } from "@/lib/reaper";
 import { checkForUpdate, restartToUpdate, useUpdate } from "@/lib/updater";
 
 // The REAPER that answered runs an extension from another build (its `proto`
@@ -21,101 +22,97 @@ export function ExtMismatch({
   skew: "newer" | "older";
   reaperLoadedInstalled: boolean;
 }) {
-  const update = useUpdate();
+  return skew === "older" ? <OldExtension reaperLoadedInstalled={reaperLoadedInstalled} /> : <OldApp />;
+}
+
+function OldExtension({ reaperLoadedInstalled }: { reaperLoadedInstalled: boolean }) {
   const status = useReaperStatus();
   const [installing, setInstalling] = useState(false);
   const [error, setError] = useState("");
-  // The outcome line only answers a check made here, not one from launch.
-  const [checked, setChecked] = useState(false);
-  if (skew === "older") {
-    // The app installs its copy at launch; if that didn't land (an unusual
-    // REAPER folder, permissions), a restart alone would load the old one.
-    const notInstalled = !!status && !status.upToDate;
-    const bundledOld = !!status?.upToDate && reaperLoadedInstalled;
-    if (bundledOld) {
-      return (
-        <div className="flex flex-1 flex-col items-center [justify-content:safe_center] gap-6 overflow-y-auto px-10 text-center">
-          <div className="space-y-1.5">
-            <h2 className="text-[15px] font-semibold">{t("extBundledOldTitle")}</h2>
-            <p className="text-[13px] leading-relaxed text-balance text-muted-foreground">
-              {import.meta.env.DEV ? t("extBundledOldDevBody") : t("extBundledOldBody")}
-            </p>
-          </div>
-        </div>
-      );
-    }
+  if (status?.upToDate && reaperLoadedInstalled) {
     return (
-      <div className="flex flex-1 flex-col items-center [justify-content:safe_center] gap-6 overflow-y-auto px-10 text-center">
-        <div className="space-y-1.5">
-          <h2 className="text-[15px] font-semibold">
-            {notInstalled ? t("installExtTitle") : t("extOldTitle")}
-          </h2>
-          <p className="text-[13px] leading-relaxed text-balance text-muted-foreground">
-            {notInstalled ? t("extOldInstallBody") : t("extOldBody")}
-          </p>
-          {error && <p className="text-[12px] text-destructive">{error}</p>}
-        </div>
-        {notInstalled && (
-          <Button
-            className="w-full max-w-[240px]"
-            disabled={installing}
-            onClick={() => {
-              setInstalling(true);
-              setError("");
-              installExtension()
-                .catch((e) => setError(String(e)))
-                .finally(() => {
-                  setInstalling(false);
-                  refreshStatus();
-                });
-            }}
-          >
-            {installing ? t("installing") : t("installExtension")}
-          </Button>
-        )}
-      </div>
+      <PicturePage
+        phase="restart"
+        warn
+        title={t("extBundledOldTitle")}
+        body={import.meta.env.DEV ? t("extBundledOldDevBody") : t("extBundledOldBody")}
+      />
     );
   }
+  // The app installs its copy at launch; if that didn't land (an unusual
+  // REAPER folder, permissions), a restart alone would load the old one.
+  if (status && !status.upToDate) {
+    return (
+      <PicturePage
+        phase="install"
+        title={t("installExtTitle")}
+        body={t("extOldInstallBody")}
+        note={error && <span className="text-destructive">{error}</span>}
+        action={{
+          label: installing ? t("installing") : t("installExtension"),
+          disabled: installing,
+          act: () => {
+            setInstalling(true);
+            setError("");
+            installExtension()
+              .catch((e) => setError(String(e)))
+              .finally(() => {
+                setInstalling(false);
+                refreshStatus();
+              });
+          },
+        }}
+      />
+    );
+  }
+  // Closing REAPER leads to the waiting screen, which can open it again.
+  return (
+    <PicturePage
+      phase="restart"
+      warn
+      title={t("restartReaperStep")}
+      body={t("extOldBody")}
+      action={{ label: t("reaperBusyShow"), act: showReaper }}
+    />
+  );
+}
+
+function OldApp() {
+  const update = useUpdate();
+  // The outcome line only answers a check made here, not one from launch.
+  const [checked, setChecked] = useState(false);
   const ready = update.phase === "ready" && update.can_restart;
   return (
-    <div className="flex flex-1 flex-col items-center [justify-content:safe_center] gap-6 overflow-y-auto px-10 text-center">
-      <div className="space-y-1.5">
-        <h2 className="text-[15px] font-semibold">{t("appOldTitle")}</h2>
-        <p className="text-[13px] leading-relaxed text-balance text-muted-foreground">
-          {t("appOldBody")}
-        </p>
-      </div>
-      <Button
-        className="w-full max-w-[240px]"
-        disabled={update.phase === "checking" || update.phase === "downloading"}
-        onClick={() => {
+    <PicturePage
+      phase="install"
+      title={t("appOldTitle")}
+      body={t("appOldBody")}
+      note={
+        checked &&
+        (update.phase === "failed" ? (
+          <span className="text-amber-500">{t("updateCheckFailed")}</span>
+        ) : (
+          update.phase === "current" && <span className="text-muted-foreground">{t("appOldCurrent")}</span>
+        ))
+      }
+      action={{
+        label: ready
+          ? t("restartNow")
+          : update.phase === "downloading"
+            ? t("updateDownloading", { version: update.version })
+            : update.phase === "checking"
+              ? t("updateChecking")
+              : t("appOldCheck"),
+        disabled: update.phase === "checking" || update.phase === "downloading",
+        act: () => {
           if (ready) {
             restartToUpdate().catch(() => {});
             return;
           }
           setChecked(true);
           checkForUpdate();
-        }}
-      >
-        {ready
-          ? t("restartNow")
-          : update.phase === "downloading"
-            ? t("updateDownloading", { version: update.version })
-            : update.phase === "checking"
-              ? t("updateChecking")
-              : t("appOldCheck")}
-      </Button>
-      {checked && (update.phase === "current" || update.phase === "failed") && (
-        <p
-          className={
-            update.phase === "failed"
-              ? "-mt-3 text-[12px] text-amber-500"
-              : "-mt-3 text-[12px] text-muted-foreground"
-          }
-        >
-          {update.phase === "failed" ? t("updateCheckFailed") : t("appOldCurrent")}
-        </p>
-      )}
-    </div>
+        },
+      }}
+    />
   );
 }
