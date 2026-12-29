@@ -495,7 +495,7 @@ other there.
 
 ### Other changes
 
-- Marker and region ruler lanes are synced on REAPER 7.19 and later.
+- Marker and region ruler lanes are synced on REAPER 7.72 and later.
 - Edits in large projects go out faster, and big updates are compressed.
 - Settings has a new Joined projects list with the copies of projects you joined,
   their size and when you last used them. You can open a copy's folder or move it

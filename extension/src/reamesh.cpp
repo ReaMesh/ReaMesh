@@ -2512,7 +2512,7 @@ static void applyTempo(const std::string& s) {
 // -1. Lane visibility (RULER_LANE_HIDDEN) is per-user view state, like a
 // track's TCP/MCP visibility, and never synced.
 static constexpr int kMaxRulerLanes = 256;
-static constexpr const char* kMinRulerLaneVersion = "7.19";
+static constexpr const char* kMinRulerLaneVersion = "7.72";
 
 static int (*g_GetNumRegionsOrMarkers)(ReaProject*) = nullptr;
 static ProjectMarker* (*g_GetRegionOrMarker)(ReaProject*, int, const char*) = nullptr;
