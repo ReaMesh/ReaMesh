@@ -317,6 +317,11 @@ const OWNER_GONE_TIMEOUT: Duration = Duration::from_secs(12);
 /// used for OWNER_GONE_TIMEOUT after our own network changed or the machine
 /// slept: then the sockets died on our side and the host is likely still up.
 const OWNER_UNREACHABLE_TIMEOUT: Duration = Duration::from_secs(5);
+/// A host whose machine slept or lost its network never closes its connection, and
+/// gossipsub lists it for as long as that stands: nothing heard from it for this
+/// long (it beacons every second) and the connection is dropped, which starts the
+/// redials and the fallbacks above.
+const OWNER_SILENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a client redials an owner it has no connection to.
 const OWNER_REDIAL: Duration = Duration::from_secs(1);
 /// A tick this late (they come every 500ms) means the machine slept.
@@ -471,6 +476,9 @@ struct SessionInfo {
     /// of the empty passphrase, so a stranger who reaches the host through the
     /// relay needs the link, while LAN peers still join without typing.
     open_secret: String,
+    /// Known only from the host's direct answer to a ticket or relay join, never
+    /// heard on the LAN lobby: not a session of this network.
+    direct: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -506,6 +514,9 @@ struct StatusState {
     /// The folder a join downloads into (set when it starts), so the app
     /// can tell that copy is in use before the project is open.
     dir: Option<String>,
+    /// Where in that folder this join put the project file the user had there, when
+    /// it held changes the session doesn't have.
+    kept_copy: Option<String>,
     session_id: Option<String>,
     session_name: Option<String>,
     message: Option<String>,
@@ -521,6 +532,7 @@ impl StatusState {
         reverted: Vec<JsonValue>,
         probe: JsonValue,
         fetch: (u64, u64),
+        sending: usize,
     ) -> String {
         json!({
             "state": self.state,
@@ -536,10 +548,13 @@ impl StatusState {
             // FetchProgress): bytes so far and bytes expected, 0 when idle.
             "fetch_done": fetch.0,
             "fetch_total": fetch.1,
+            // Files of this guest's that the host doesn't have yet.
+            "sending": sending,
             "project_path": self.project_path,
             "commit_pending": self.commit_pending,
             "verify_path": self.verify_path,
             "dir": self.dir,
+            "kept_copy": self.kept_copy,
             "session_id": self.session_id,
             "session_name": self.session_name,
             "message": self.message,
@@ -571,7 +586,20 @@ struct DocState {
     /// Client only: (section, id, field) -> (proposed value, when proposed).
     /// Proposed value, when it was sent, and how often it has been re-sent.
     pending: HashMap<FieldKey, (JsonValue, Instant, u8)>,
+    /// Client only: an edit of this session never reached the owner, so only this
+    /// copy of the project has it.
+    unsent: bool,
 }
+
+/// A file this guest brought into the session and the host doesn't have yet.
+struct Outgoing {
+    /// When it was last proposed or asked for: a host that has the file already, or
+    /// refused the item, never asks.
+    touched: Instant,
+    /// Pieces of it on their way to the host right now.
+    sending: usize,
+}
+const OUTGOING_GRACE: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug)]
 struct Lock {
@@ -685,6 +713,8 @@ struct Shared {
     /// linked folder, as `path_key`s: all that folder serves beyond the session's
     /// own files.
     own_media: Mutex<HashSet<String>>,
+    /// Client only: by `path_key`, what leaving now would take from the host.
+    outgoing: Mutex<HashMap<String, Outgoing>>,
     /// What the mid-session fetches add up to, for the status.
     fetch_progress: Mutex<FetchProgress>,
     /// Peer ids currently subscribed to the session topic (fetch candidates;
@@ -2096,7 +2126,8 @@ fn addr_ip(addr: &Multiaddr) -> Option<std::net::IpAddr> {
 enum Command {
     PublishAuthoritative(Vec<u8>),
     PublishProposal(Vec<u8>),
-    JoinSession { session_id: String, passphrase: String },
+    /// `owner`: the peer id that has to be hosting it, "" for whoever announced it.
+    JoinSession { session_id: String, owner: String, passphrase: String },
     /// Join (or, with `probe_only`, just passphrase-check) a session reached
     /// through a pasted ticket instead of LAN discovery: dial the ticket's
     /// addresses, wait for the pinned owner's announce, then proceed exactly
@@ -2260,6 +2291,7 @@ impl Reamesh {
             verify_path: None,
             project_path: None,
             dir: None,
+            kept_copy: None,
             session_id: Some(session_id),
             session_name: Some(session_name.to_string()),
             message: None,
@@ -2326,6 +2358,7 @@ impl Reamesh {
             verify_path: None,
             project_path: None,
             dir: None,
+            kept_copy: None,
             session_id: None,
             session_name: None,
             message: None,
@@ -2362,6 +2395,7 @@ impl Reamesh {
                 last_state: StateMap::new(),
                 locks: HashMap::new(),
                 pending: HashMap::new(),
+                unsent: false,
             }),
             inbound: Mutex::new(Vec::new()),
             dirty: AtomicBool::new(false),
@@ -2373,6 +2407,7 @@ impl Reamesh {
             held_commit: Mutex::new(None),
             dest_join: AtomicBool::new(false),
             own_media: Mutex::new(HashSet::new()),
+            outgoing: Mutex::new(HashMap::new()),
             fetch_progress: Mutex::new(FetchProgress::default()),
             session_peers: Mutex::new(Vec::new()),
             auth_token: Mutex::new(String::new()),
@@ -2545,9 +2580,7 @@ impl Reamesh {
                 if !SECTIONS.iter().any(|s| parsed.get(s).is_some()) {
                     return;
                 }
-                if self.shared.dest_join.load(Ordering::Relaxed) {
-                    note_own_media(&self.shared, &ds.doc, &parsed);
-                }
+                note_own_media(&self.shared, &ds.doc, &parsed);
                 for section in SECTIONS {
                     let Some(entities) = parsed.get(section).and_then(|t| t.as_object()) else {
                         continue;
@@ -2694,6 +2727,7 @@ impl Reamesh {
         let locks_at = *self.shared.peer_locks_at.lock().unwrap();
         let pending = &mut ds.pending;
         let mut resend = JsonMap::new();
+        let mut lost = false;
         pending.retain(|(section, id, field), (proposed, when, retries)| {
             let doc_val = new_state
                 .get(section)
@@ -2730,6 +2764,8 @@ impl Reamesh {
                     *when = now;
                     put(&mut resend, section, id, field, proposed.clone());
                     return true;
+                } else {
+                    lost = true;
                 }
                 false
             } else {
@@ -2739,6 +2775,7 @@ impl Reamesh {
             }
         });
         drop(locks);
+        ds.unsent |= lost;
         if !resend.is_empty() {
             self.publish_proposal(&JsonValue::Object(resend));
         }
@@ -2782,6 +2819,7 @@ impl Reamesh {
                     "contested": s.contested,
                     "proto": s.proto,
                     "version": s.version,
+                    "direct": s.direct,
                 })
             })
             .collect();
@@ -2813,6 +2851,14 @@ impl Reamesh {
         if self.role != Role::Client {
             return;
         }
+        {
+            // Edits only this copy has: the link keeps the older state, and the next
+            // join sees that the file isn't the session's.
+            let ds = self.shared.doc.lock().unwrap();
+            if ds.unsent || !ds.pending.is_empty() {
+                return;
+            }
+        }
         let Some(dir) = self.shared.serve_dir.lock().unwrap().clone() else { return };
         let Some(mut link) = read_link(&dir) else { return };
         let Some(rel) = safe_relative_path(&link.project_file) else { return };
@@ -2830,6 +2876,12 @@ impl Reamesh {
     /// Join an announced session (client only): subscribe to its topic and
     /// download the project files. Progress is reported via `status_json`.
     pub fn join_session(&self, session_id: &str, passphrase: &str) -> bool {
+        self.join_session_of(session_id, "", passphrase)
+    }
+
+    /// `join_session`, but only while `owner` (a peer id; "" for anyone) is the one
+    /// hosting it: a session id is public, so any peer can announce it.
+    pub fn join_session_of(&self, session_id: &str, owner: &str, passphrase: &str) -> bool {
         if self.role != Role::Client {
             return false;
         }
@@ -2838,13 +2890,15 @@ impl Reamesh {
             .sessions
             .lock()
             .unwrap()
-            .contains_key(session_id);
+            .get(session_id)
+            .is_some_and(|s| owner.is_empty() || s.owner == owner);
         if !known {
             return false;
         }
         self.cmd_tx
             .send(Command::JoinSession {
                 session_id: session_id.to_string(),
+                owner: owner.to_string(),
                 passphrase: passphrase.to_string(),
             })
             .is_ok()
@@ -3107,11 +3161,16 @@ impl Reamesh {
             let p = self.shared.fetch_progress.lock().unwrap();
             (p.done, p.total)
         };
+        let sending = {
+            let mut outgoing = self.shared.outgoing.lock().unwrap();
+            outgoing.retain(|_, o| o.sending > 0 || o.touched.elapsed() < OUTGOING_GRACE);
+            outgoing.len()
+        };
         self.shared
             .status
             .lock()
             .unwrap()
-            .to_json(reverts, reverted, probe, fetch)
+            .to_json(reverts, reverted, probe, fetch, sending)
     }
 
     /// Full current doc state in changeset shape. For tests and debugging.
@@ -3879,9 +3938,10 @@ fn doc_media_keys(doc: &Doc) -> HashSet<String> {
     keys
 }
 
-/// Remember the media an outgoing changeset brings into the session. What the doc
-/// already names is left out: that came from someone else, and moving an item
-/// around must not open up a file of the user's that an item merely named.
+/// Remember the media an outgoing changeset brings into the session: what a linked
+/// folder may serve, and what the host still has to fetch. What the doc already
+/// names is left out: that came from someone else, and moving an item around must
+/// not open up a file of the user's that an item merely named.
 fn note_own_media(shared: &Shared, doc: &Doc, changeset: &JsonValue) {
     let Some(items) = changeset.get(ITEMS_ROOT).and_then(|v| v.as_object()) else { return };
     let mut named = HashSet::new();
@@ -3890,11 +3950,37 @@ fn note_own_media(shared: &Shared, doc: &Doc, changeset: &JsonValue) {
             chunk_media_keys(chunk, &mut named);
         }
     }
+    let linked = shared.dest_join.load(Ordering::Relaxed);
+    if !linked {
+        // Spares an ordinary edit the walk over the doc.
+        let servable = shared.servable.lock().unwrap();
+        named.retain(|k| !servable.contains(k));
+    }
     if named.is_empty() {
         return;
     }
     let known = doc_media_keys(doc);
-    shared.own_media.lock().unwrap().extend(named.into_iter().filter(|k| !known.contains(k)));
+    named.retain(|k| !known.contains(k));
+    if linked {
+        shared.own_media.lock().unwrap().extend(named.iter().cloned());
+    }
+    let servable = shared.servable.lock().unwrap();
+    let mut outgoing = shared.outgoing.lock().unwrap();
+    for key in named.into_iter().filter(|k| !servable.contains(k)) {
+        outgoing.entry(key).or_insert(Outgoing { touched: Instant::now(), sending: 0 }).touched = Instant::now();
+    }
+}
+
+/// A piece of a guest's file is through to the host, or its request died.
+/// `complete`: the last piece, and it got there.
+fn outgoing_piece_done(shared: &Shared, key: &str, complete: bool) {
+    let mut outgoing = shared.outgoing.lock().unwrap();
+    if complete {
+        outgoing.remove(key);
+    } else if let Some(o) = outgoing.get_mut(key) {
+        o.sending = o.sending.saturating_sub(1);
+        o.touched = Instant::now();
+    }
 }
 
 /// `doc_references`, plus the item chunks this peer has proposed and not yet
@@ -4317,6 +4403,33 @@ fn new_backup_root(dir: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("no free backup folder")))
+}
+
+/// Before a join into a staging folder replaces the project file in there: one with
+/// changes of the user's own (saved after the session, or edits that never reached
+/// the host) goes to the backup folder first. Returns where it went, relative to
+/// `dir`; `None` when the file is the session's.
+fn keep_own_version(dir: &Path, project_file: &str, files: &[FileMeta]) -> Result<Option<String>, String> {
+    let path = dir.join(project_file);
+    let base = read_link(dir).map(|l| l.hash).unwrap_or_default();
+    if !path.exists() || project_file_agrees(dir, project_file, &base, files) {
+        return Ok(None);
+    }
+    let moved = new_backup_root(dir).and_then(|root| {
+        let backup = root.join(project_file);
+        if let Some(parent) = backup.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        rename_patiently(&path, &backup)?;
+        Ok(root)
+    });
+    match moved {
+        Ok(root) => {
+            let stamp = root.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            Ok(Some(format!("{BACKUP_DIR}/{stamp}/{project_file}")))
+        }
+        Err(e) => Err(busy_message(&path, &e)),
+    }
 }
 
 /// Put a finished download into its linked folder. Everything so far went to
@@ -6332,7 +6445,8 @@ fn session_passphrase<'a>(info: &'a SessionInfo, typed: &'a str) -> &'a str {
 
 /// Begin joining an announced session: derive + remember the token, reset the
 /// per-session client state, and fire the manifest request. Returns the
-/// in-progress download, or None with status already set to "failed". Shared
+/// in-progress download, or None with status already set to "failed". A session
+/// hosted by anyone but `owner` ("" = anyone) counts as gone. Shared
 /// by discovered joins (Command::JoinSession) and ticket joins once the
 /// ticket's owner announce arrived.
 fn start_join(
@@ -6340,11 +6454,18 @@ fn start_join(
     shared: &Shared,
     staging_dir: Option<&Path>,
     session_id: &str,
+    owner: &str,
     passphrase: &str,
 ) -> Option<Download> {
     // For this join only, however it goes.
     let dest = shared.join_dest.lock().unwrap().take();
-    let info = shared.sessions.lock().unwrap().get(session_id).cloned();
+    let info = shared
+        .sessions
+        .lock()
+        .unwrap()
+        .get(session_id)
+        .filter(|i| owner.is_empty() || i.owner == owner)
+        .cloned();
     let Some(info) = info else {
         set_status(shared, |s| {
             s.state = "failed".into();
@@ -6392,6 +6513,7 @@ fn start_join(
     };
     shared.dest_join.store(dest.is_some(), Ordering::Relaxed);
     shared.own_media.lock().unwrap().clear();
+    shared.outgoing.lock().unwrap().clear();
     shared.servable.lock().unwrap().clear();
     let sid = session_id.to_string();
     let name = info.session_name.clone();
@@ -6400,6 +6522,7 @@ fn start_join(
         s.state = "connecting".into();
         s.progress = 0.0;
         s.dir = Some(dir_str);
+        s.kept_copy = None;
         s.session_id = Some(sid);
         s.session_name = Some(name);
         s.message = None;
@@ -6421,7 +6544,11 @@ fn start_join(
     // (e.g. before an auto-rejoin): their stale timestamps would
     // otherwise time out and surface as phantom snap-backs the
     // moment we reconnect.
-    shared.doc.lock().unwrap().pending.clear();
+    {
+        let mut ds = shared.doc.lock().unwrap();
+        ds.pending.clear();
+        ds.unsent = false;
+    }
     let me = *swarm.local_peer_id();
     let req = swarm.behaviour_mut().xfer.send_request(
         &owner,
@@ -6477,13 +6604,14 @@ fn announce_now(base: &JsonValue, hosting: Option<&Hosting>) -> JsonValue {
 }
 
 /// Take in one session announce (from the LAN lobby, or a ticket host's
-/// direct `Announce` answer): bound to its authenticated `signer`, validated,
+/// `direct` `Announce` answer): bound to its authenticated `signer`, validated,
 /// and folded into the session table under the first-seen-owner rule.
 fn ingest_announce(
     shared: &Shared,
     superseded: &mut HashMap<String, Instant>,
     data: &[u8],
     signer: Option<PeerId>,
+    direct: bool,
 ) {
     // Any LAN peer can publish here: an announce is a few
     // hundred bytes, so anything far larger isn't parsed
@@ -6543,6 +6671,7 @@ fn ingest_announce(
             open_secret: Some(get("open_secret"))
                 .filter(|x| valid_link_secret(x))
                 .unwrap_or_default(),
+            direct,
         };
         superseded.retain(|_, at| at.elapsed() < SESSION_STALE);
         if signer_is_owner
@@ -6606,6 +6735,7 @@ fn ingest_announce(
                     // seen stays sticky for the entry's life
                     // so the warning can't be raced away.
                     info.contested = existing.contested;
+                    info.direct = direct && existing.direct;
                     *existing = info;
                 }
                 None => {
@@ -6739,6 +6869,11 @@ async fn run_network(
     // Client: last time the session owner was seen on the session topic (for
     // the owner-vanished fallback below).
     let mut last_owner_seen = Instant::now();
+    // Client: the last sign of life from the owner itself.
+    let mut owner_heard = Instant::now();
+    // Client: pieces of this guest's files on their way to the owner, by request:
+    // the file's `path_key`, and whether it is the last piece.
+    let mut outgoing_replies: HashMap<request_response::InboundRequestId, (String, bool)> = HashMap::new();
     // Client: the last redial of an owner we lost every connection to, our
     // interface IPs and when they last changed (or the machine woke up), so a
     // socket that died on our side doesn't count as the host being gone.
@@ -6805,13 +6940,14 @@ async fn run_network(
                         }
                     }
                 }
-                Some(Command::JoinSession { session_id, passphrase }) => {
+                Some(Command::JoinSession { session_id, owner, passphrase }) => {
                     pending_join = None;
                     if let Some(dl) = start_join(
                         &mut swarm,
                         &shared,
                         cfg.staging_dir.as_deref(),
                         &session_id,
+                        &owner,
                         &passphrase,
                     ) {
                         download = Some(dl);
@@ -7107,6 +7243,7 @@ async fn run_network(
                             &shared,
                             cfg.staging_dir.as_deref(),
                             &pj.info.session_id,
+                            &pj.info.peer.to_string(),
                             &pj.passphrase,
                         ) {
                             download = Some(dl);
@@ -7266,6 +7403,20 @@ async fn run_network(
                         let _ = swarm.dial(DialOpts::peer_id(pid).allocate_new_port().build());
                     }
                     let net_settled = net_changed_at.is_none_or(|at| at.elapsed() > OWNER_GONE_TIMEOUT);
+                    // A transfer can fill a slow line for a while; it has its own watchdog.
+                    let silence = if download.is_some() || !fetches.is_empty() {
+                        DOWNLOAD_STALL_TIMEOUT
+                    } else {
+                        OWNER_SILENT_TIMEOUT
+                    };
+                    if owner_present
+                        && owner_heard.elapsed() > silence
+                        && let Some(pid) = owner_pid
+                    {
+                        eprintln!("[reamesh] nothing from the owner anymore; dropping the connection");
+                        owner_heard = Instant::now();
+                        let _ = swarm.disconnect_peer_id(pid);
+                    }
                     if owner_present {
                         last_owner_seen = Instant::now();
                         owner_last_dial = None;
@@ -7581,6 +7732,9 @@ async fn run_network(
                 SwarmEvent::Behaviour(BehaviourEvent::Ping(ping::Event { peer, result, .. })) => {
                     let sample_ms = match result {
                         Ok(rtt) => {
+                            if peer.to_string() == *shared.owner_peer.lock().unwrap() {
+                                owner_heard = Instant::now();
+                            }
                             for slot in relay_slots.iter_mut().filter(|s| s.peer() == peer) {
                                 slot.ping_misses = 0;
                             }
@@ -7679,7 +7833,7 @@ async fn run_network(
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Lobby(gossipsub::Event::Message { message, .. })) => {
                     if message.topic == lobby.hash() && cfg.role == Role::Client {
-                        ingest_announce(&shared, &mut superseded, &message.data, message.source);
+                        ingest_announce(&shared, &mut superseded, &message.data, message.source, false);
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Message { message, .. })) => {
@@ -7734,6 +7888,9 @@ async fn run_network(
                             );
                             continue;
                         };
+                        if src.to_string() == *shared.owner_peer.lock().unwrap() {
+                            owner_heard = Instant::now();
+                        }
                         match (plain.first(), cfg.role) {
                             (Some(&TAG_PRESENCE), _) => {
                                 // A beacon is at most a few KB (sel is capped);
@@ -8072,6 +8229,10 @@ async fn run_network(
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Xfer(request_response::Event::Message { peer, message, .. })) => {
+                    let from_owner = peer.to_string() == *shared.owner_peer.lock().unwrap();
+                    if from_owner {
+                        owner_heard = Instant::now();
+                    }
                     match message {
                         request_response::Message::Request { request: XferRequest::Announce, channel, .. } => {
                             // A ticket joiner asking what we host (see
@@ -8084,7 +8245,7 @@ async fn run_network(
                             };
                             let _ = swarm.behaviour_mut().xfer.send_response(channel, resp);
                         }
-                        request_response::Message::Request { request, channel, .. } => {
+                        request_response::Message::Request { request_id, request, channel } => {
                             let serve_dir = shared.serve_dir.lock().unwrap().clone();
                             let token = shared.auth_token.lock().unwrap().clone();
                             // The owner judges by the live table itself: its
@@ -8132,8 +8293,15 @@ async fn run_network(
                                 &may_serve,
                             );
                             // Remember an admitted path so its further pieces skip the doc scan.
-                            if let (XferRequest::File { path, .. }, XferResponse::FileChunk { .. }) = (&request, &resp) {
+                            if let (XferRequest::File { path, offset, .. }, XferResponse::FileChunk { size, .. }) = (&request, &resp) {
                                 let key = path_key(path);
+                                if from_owner
+                                    && let Some(o) = shared.outgoing.lock().unwrap().get_mut(&key)
+                                {
+                                    o.sending += 1;
+                                    let last = offset.saturating_add(CHUNK_SIZE) >= *size;
+                                    outgoing_replies.insert(request_id, (key.clone(), last));
+                                }
                                 match hosting.as_mut() {
                                     Some(h) if !h.ever_listed.contains(&key) => {
                                         h.doc_admitted.insert(key);
@@ -8152,7 +8320,7 @@ async fn run_network(
                             if cfg.role == Role::Client
                                 && pending_join.as_ref().is_some_and(|pj| pj.info.peer == peer)
                             {
-                                ingest_announce(&shared, &mut superseded, announce.as_bytes(), Some(peer));
+                                ingest_announce(&shared, &mut superseded, announce.as_bytes(), Some(peer), true);
                             }
                         }
                         request_response::Message::Response { request_id, response } => {
@@ -8243,6 +8411,7 @@ async fn run_network(
                                     // Fresh anchor for the owner-gone fallback;
                                     // the pre-join idle time must not count.
                                     last_owner_seen = Instant::now();
+                                    owner_heard = Instant::now();
                                 }
                                 handle_download_manifest(&shared, &mut download, &plan_tx, response);
                             } else if download.as_ref().is_some_and(|dl| dl.inflight.contains_key(&request_id)) {
@@ -8252,6 +8421,16 @@ async fn run_network(
                                 publish_fetch_progress(&shared, &fetches);
                             }
                         }
+                    }
+                }
+                SwarmEvent::Behaviour(BehaviourEvent::Xfer(request_response::Event::ResponseSent { request_id, .. })) => {
+                    if let Some((key, last)) = outgoing_replies.remove(&request_id) {
+                        outgoing_piece_done(&shared, &key, last);
+                    }
+                }
+                SwarmEvent::Behaviour(BehaviourEvent::Xfer(request_response::Event::InboundFailure { request_id, .. })) => {
+                    if let Some((key, _)) = outgoing_replies.remove(&request_id) {
+                        outgoing_piece_done(&shared, &key, false);
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Xfer(request_response::Event::OutboundFailure { peer, error, request_id, .. })) => {
@@ -9473,6 +9652,13 @@ fn handle_download_manifest(
                     .map(|f| f.hash.clone())
                     .unwrap_or_default(),
             });
+            if dl.dest.is_none() {
+                match keep_own_version(&dl.dir, &project_file, &files) {
+                    Ok(None) => {}
+                    Ok(kept) => set_status(shared, |s| s.kept_copy = kept),
+                    Err(message) => return download_fail(download, shared, message),
+                }
+            }
             // A staging folder gets its link now. A linked folder keeps the
             // one it has until the new project file is in place, so a broken
             // off update still reads as an update.
@@ -9958,7 +10144,8 @@ pub extern "C" fn reamesh_sessions(handle: *mut Reamesh) -> *mut c_char {
     into_c_string(out)
 }
 
-/// Join an announced session by id (client handles only). `passphrase` must
+/// Join an announced session by id (client handles only), but only from `owner`,
+/// the peer id that hosts it (empty/null: whoever announced it). `passphrase` must
 /// match the host's if the session is protected (empty/null otherwise).
 /// Returns true if the join was started; watch `reamesh_status` for progress
 /// and the final project path.
@@ -9966,14 +10153,16 @@ pub extern "C" fn reamesh_sessions(handle: *mut Reamesh) -> *mut c_char {
 pub extern "C" fn reamesh_join_session(
     handle: *mut Reamesh,
     session_id: *const c_char,
+    owner: *const c_char,
     passphrase: *const c_char,
 ) -> bool {
     let (false, Some(sid)) = (handle.is_null(), cstr_arg(session_id)) else {
         return false;
     };
+    let owner = cstr_arg(owner).unwrap_or_default();
     let pass = cstr_arg(passphrase).unwrap_or_default();
     let r = unsafe { &*handle };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.join_session(&sid, &pass)))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.join_session_of(&sid, &owner, &pass)))
         .unwrap_or(false)
 }
 
@@ -10593,6 +10782,7 @@ mod tests {
             last_state: StateMap::new(),
             locks: HashMap::new(),
             pending: HashMap::new(),
+            unsent: false,
         };
         apply_changeset_to_doc(
             &mut ds,

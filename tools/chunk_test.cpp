@@ -147,7 +147,21 @@ static double markerInfo(ReaProject*, ProjectMarker* pm, const char* parm) {
 static double setMarkerInfo(ReaProject*, ProjectMarker* pm, const char* parm, double v) {
   Marker* m = byId(pm);
   if (m && std::string(parm) == "I_LANENUMBER") m->lane = (int)v;
+  if (m && std::string(parm) == "I_CUSTOMCOLOR") m->color = (int)v;
   return v;
+}
+// Like REAPER: colour 0 leaves the colour, only flag 1 clears the name.
+static bool setMarker4(ReaProject*, int num, bool isrgn, double pos, double end, const char* name,
+                       int color, int flags) {
+  for (Marker& m : markers) {
+    if (m.num != num || m.isrgn != isrgn) continue;
+    m.pos = pos;
+    m.end = end;
+    if (*name || (flags & 1)) m.name = name;
+    if (color) m.color = color;
+    return true;
+  }
+  return false;
 }
 static bool laneAttr(const char* desc, std::string& attr, int& x) {
   const std::string d = desc;
@@ -209,6 +223,7 @@ static void install() {
   EnumProjectMarkers3 = enumMarkers;
   DeleteProjectMarkerByIndex = deleteMarker;
   AddProjectMarker2 = addMarker2;
+  SetProjectMarker4 = setMarker4;
   GetSetProjectInfo = projectInfo;
   GetSetProjectInfo_String = projectInfoString;
   ColorToNative = toNative;
@@ -1234,7 +1249,17 @@ int main() {
 
     // A list that knows no lanes (from a lane-blind peer): the lanes stay,
     // a known marker keeps its lane, a new one takes the default lane.
+    // The region is changed where it stands: a new one would come without its
+    // render matrix entries.
+    const auto verseId = [] {
+      for (const fake::Marker& m : fake::markers)
+        if (m.name == "Verse") return m.id;
+      return -1;
+    };
+    const int verse = verseId();
     applyMarkers("R\t1\t5\t9\t0\t-1\tVerse\nM\t42\t1\t0\t0\t-1\tNew\n", false);
+    assert(verse != -1 && verseId() == verse);
+    assert(captureMarkers().find("R\t1\t5\t9\t0\t1\tVerse\n") != std::string::npos);
     assert(fake::lanes.size() == 2 && fake::lanes[1].locked == 1);
     for (const fake::Marker& m : fake::markers) {
       if (m.name == "Verse") assert(m.lane == 1 && m.pos == 5);
@@ -1340,6 +1365,59 @@ int main() {
     assert(!o2["items"].contains("{I2}"));                  // subproject dropped
   }
 
+  // What an undo took back of other people's edits.
+  {
+    // REAPER rounds the numbers in its undo states.
+    assert(valueHash(0.1234567891234) == valueHash(0.12345678912));
+    assert(valueHash(0.5) != valueHash(0.25));
+    assert(valueHash("POSITION 1.00000000000001\nNAME a.b") == valueHash("POSITION 1.0\nNAME a.b"));
+    assert(valueHash("NAME a.b") != valueHash("NAME a.c"));
+
+    // Remote write 1 -> 2. Back to 1 is a rollback; the user's own 3, or an undo
+    // that ends at 2, is not.
+    RemoteEdit e{1.0, 2.0, {valueHash(3.0)}};
+    assert(undidRemoteEdit(e, 1.0, 2.0));
+    assert(!undidRemoteEdit(e, 3.0, 4.0));
+    assert(!undidRemoteEdit(e, 2.0, 3.0));
+
+    // On whole entities: a rolled-back fader, a deleted track of someone else's,
+    // one they removed that came back, and an own edit nobody else touched.
+    g_remoteEdits.clear();
+    g_snapshot = {};
+    g_snapshot.tracks["{A}"].vol = 0.5;
+    g_snapshot.tracks["{B}"].name = "Theirs";
+    g_remoteEdits["tracks/{A}"]["vol"] = {1.0, 0.5, {}};
+    g_remoteEdits["tracks/{B}"]["present"] = {false, true, {}};
+    g_remoteEdits["tracks/{C}"]["present"] = {true, false, {}};
+    const json back = othersEditsUndoneBy({{"tracks",
+                                            {{"{A}", {{"vol", 1.0}, {"pan", 0.3}}},
+                                             {"{B}", {{"present", false}}},
+                                             {"{C}", {{"present", true}, {"name", "Gone"}}},
+                                             {"{D}", {{"vol", 0.1}}}}}});
+    assert(back["tracks"].size() == 3);
+    assert(back["tracks"]["{A}"] == json({{"vol", 0.5}}));
+    assert(back["tracks"]["{B}"]["present"] == true && back["tracks"]["{B}"]["name"] == "Theirs");
+    assert(back["tracks"]["{C}"] == json({{"present", false}}));
+
+    // The user's own later value is theirs to come back to.
+    noteOwnEdits(R"({"tracks":{"{A}":{"vol":0.7},"{D}":{"vol":0.1}}})");
+    assert(othersEditsUndoneBy({{"tracks", {{"{A}", {{"vol", 0.7}}}}}}).empty());
+    g_remoteEdits.clear();
+    g_snapshot = {};
+  }
+
+  // A frozen track keeps its originals: nothing would ever fill stand-ins in there.
+  {
+    const std::string rpp =
+        "<REAPER_PROJECT 0.1\n<TRACK {T}\n<FREEZE 2 0 0\n<ITEM\nIGUID {F}\n<SOURCE WAVE\n"
+        "FILE \"Audio/frozen.wav\"\n>\n>\n>\n<ITEM\nIGUID {I}\n<SOURCE WAVE\n"
+        "FILE \"Audio/take.wav\"\n>\n>\n>\n>\n";
+    const BlankResult r = blankMissingSources(rpp, [](const std::string&) { return false; });
+    assert(r.text.find("Audio/frozen.wav") != std::string::npos);
+    assert(r.text.find("Audio/take.wav") == std::string::npos);
+    assert(r.guids == std::set<std::string>{"{I}"});
+  }
+
   // Parked items: giving up, what the app is told, the retry, the late file.
   {
     assert(pathBaseName("Audio/Take 7.wav") == "Take 7.wav");
@@ -1374,10 +1452,13 @@ int main() {
     for (DeferredItem& d : g_deferredItems)
       if (d.guid == "{GONE}") d.since = ago(91);
 
-    // Out of time: kept, reported once, no longer waiting.
+    // Out of time: shown without its media, kept, reported once, no longer waiting.
     const size_t logged = g_log.size();
-    assert(collectReadyItems().empty());
+    std::vector<DeferredItem> shown = collectReadyItems();
+    assert(shown.size() == 1 && shown[0].guid == "{GONE}" && !shown[0].applied);
+    assert(shown[0].missing.size() == 2);
     assert(g_deferredItems.size() == 2 && g_failedItems.size() == 1);
+    assert(g_failedItems[0].applied);
     assert(g_log.size() == logged + 1 && g_log.back()["code"] == "media_timeout");
     assert(g_log.back()["params"]["file"] == "Audio/a.wav");
     json report = missingMediaState(g_failedItems);
@@ -1390,10 +1471,12 @@ int main() {
     assert(collectReadyItems().empty());
     assert(g_failedItems.empty());
 
-    // Failed again. One of its two files lands: still missing, now named by the other.
+    // Failed again, and in the project already: only the other two are new there.
+    // One of its two files lands: still missing, now named by the other.
     for (DeferredItem& d : g_deferredItems) d.since = ago(91);
     g_lastFailedCheck = {};
-    assert(collectReadyItems().empty());
+    shown = collectReadyItems();
+    assert(shown.size() == 2 && shown[0].guid != "{GONE}" && shown[1].guid != "{GONE}");
     assert(g_deferredItems.empty() && g_failedItems.size() == 3);
     touch("Audio/a.wav");
     g_lastFailedCheck = {};
@@ -1407,12 +1490,15 @@ int main() {
     assert(collectReadyItems().empty());
     g_lastFailedCheck = {};
     std::vector<DeferredItem> ready = collectReadyItems();
-    assert(ready.size() == 1 && ready[0].guid == "{GONE}");
+    assert(ready.size() == 1 && ready[0].guid == "{GONE}" && ready[0].applied);
     assert(g_failedItems.size() == 2);
 
     // A pure move of a parked item rides along; anything else is not for here.
     g_failedItems[0].fields = {{"present", true}, {"track", "{T1}"}, {"chunk", "<ITEM\n>\n"}};
     const std::string parkedGuid = g_failedItems[0].guid;
+    // One that is in the project already is moved there.
+    assert(!mergeIntoParkedItem(parkedGuid, {{"track", "{T2}"}}));
+    g_failedItems[0].applied = false;
     assert(mergeIntoParkedItem(parkedGuid, {{"track", "{T2}"}}));
     assert(g_failedItems[0].fields["track"] == "{T2}");
     assert(g_failedItems[0].fields["chunk"] == "<ITEM\n>\n");
@@ -1428,24 +1514,23 @@ int main() {
   // ---- A guest's copy goes to disk at session end only when it is fit to ----
   {
     const std::string song = "/x/Song.rpp";
-    const auto savable = [&](Mode mode, bool unloading, bool noFx, bool placeholders, bool loading,
+    const auto savable = [&](Mode mode, bool unloading, bool noFx, bool loading,
                              const std::string& current, const std::string& session) {
-      return sessionCopySavable(mode, unloading, noFx, placeholders, loading, current, session);
+      return sessionCopySavable(mode, unloading, noFx, loading, current, session);
     };
-    assert(savable(Mode::ClientActive, false, false, false, false, song, song));
+    assert(savable(Mode::ClientActive, false, false, false, song, song));
     // Only a guest in a running session.
-    assert(!savable(Mode::Hosting, false, false, false, false, song, song));
-    assert(!savable(Mode::Downloading, false, false, false, false, song, song));
-    assert(!savable(Mode::Browsing, false, false, false, false, song, song));
-    // REAPER unloading us, a stripped copy, empty stand-ins for media.
-    assert(!savable(Mode::ClientActive, true, false, false, false, song, song));
-    assert(!savable(Mode::ClientActive, false, true, false, false, song, song));
-    assert(!savable(Mode::ClientActive, false, false, true, false, song, song));
-    assert(!savable(Mode::ClientActive, false, false, false, true, song, song));
+    assert(!savable(Mode::Hosting, false, false, false, song, song));
+    assert(!savable(Mode::Downloading, false, false, false, song, song));
+    assert(!savable(Mode::Browsing, false, false, false, song, song));
+    // REAPER unloading us, a stripped copy, a project still loading.
+    assert(!savable(Mode::ClientActive, true, false, false, song, song));
+    assert(!savable(Mode::ClientActive, false, true, false, song, song));
+    assert(!savable(Mode::ClientActive, false, false, true, song, song));
     // The user switched projects; an untitled one would get a Save As dialog.
-    assert(!savable(Mode::ClientActive, false, false, false, false, "/x/Other.rpp", song));
-    assert(!savable(Mode::ClientActive, false, false, false, false, "", song));
-    assert(!savable(Mode::ClientActive, false, false, false, false, "", ""));
+    assert(!savable(Mode::ClientActive, false, false, false, "/x/Other.rpp", song));
+    assert(!savable(Mode::ClientActive, false, false, false, "", song));
+    assert(!savable(Mode::ClientActive, false, false, false, "", ""));
 
     std::error_code ec;
     const fs::path dir = fs::temp_directory_path(ec) / "reamesh_chunk_test_rewritable";

@@ -898,11 +898,22 @@ fn mid_session_media_fetch() {
     client.push_local(
         r#"{"items":{"{VOX}":{"present":true,"track":"{T1}","chunk":"<ITEM\n  <SOURCE WAVE\n    FILE \"Audio/vox.wav\"\n  >\n>\n"}}}"#,
     );
+    let sending = || {
+        let status: Value = serde_json::from_str(&client.status_json()).unwrap();
+        status["sending"].as_u64().unwrap()
+    };
+    assert_eq!(sending(), 1, "leaving now would take the take along");
     let fetched_back = wait_until(Duration::from_secs(20), || {
         owner.fetch_file("Audio/vox.wav");
         project.join("Audio/vox.wav").exists()
     });
     assert!(fetched_back, "owner never fetched the client's file");
+    assert!(wait_until(Duration::from_secs(5), || sending() == 0), "the host has it by now");
+    // Moving an item of the session around sends nothing.
+    client.push_local(
+        r#"{"items":{"{SNARE}":{"chunk":"<ITEM\n  POSITION 2\n  <SOURCE WAVE\n    FILE \"Audio/snare.wav\"\n  >\n>\n"}}}"#,
+    );
+    assert_eq!(sending(), 0);
     assert_eq!(fs::read(project.join("Audio/vox.wav")).unwrap(), vox);
 
     // An item naming a file outside the project never enters the session.
@@ -1304,7 +1315,9 @@ fn moderation_kick_ends_client_and_allows_rejoin() {
     // A kick is not a ban (the table is process-global, so judge by our peer
     // id rather than expecting it empty): the same device rejoins at once.
     assert!(!reamesh::bans_json().contains(&victim));
-    assert!(client.join_session(&sid, ""), "rejoin refused");
+    // Only from the host it knows: the session id alone is public.
+    assert!(!client.join_session_of(&sid, &victim, ""), "joined someone else's session");
+    assert!(client.join_session_of(&sid, owner.local_peer_id(), ""), "rejoin refused");
     let back = wait_until(Duration::from_secs(30), || {
         let s: Value = serde_json::from_str(&client.status_json()).unwrap();
         assert_ne!(s["state"], "failed", "rejoin failed: {}", s["message"]);
@@ -1313,6 +1326,47 @@ fn moderation_kick_ends_client_and_allows_rejoin() {
     assert!(back, "kicked client could not rejoin: {}", client.status_json());
     let meshed = wait_until(Duration::from_secs(15), || owner.connected_peers() >= 1);
     assert!(meshed, "rejoined client never reached the session topic");
+
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+/// Going back into a session replaces the project file in the temporary copy. One
+/// the user changed on their own is kept beside it, one the session knows isn't.
+#[test]
+fn a_rejoin_keeps_what_only_the_guest_has() {
+    let project = temp_dir("proj-own");
+    let staging = temp_dir("staging-own");
+    make_project(&project);
+    let owner = host_linked(&project);
+    let (client, sid) = discover(&owner, &staging);
+    assert!(client.join_session(&sid, ""), "join_session refused");
+    assert!(wait_until(Duration::from_secs(30), || status_of(&client)["state"] == "ready"));
+    assert!(wait_until(Duration::from_secs(15), || owner.connected_peers() >= 1));
+    let file = PathBuf::from(status_of(&client)["project_path"].as_str().unwrap());
+    let rejoin = || {
+        assert!(owner.moderate(client.local_peer_id(), false));
+        assert!(wait_until(Duration::from_secs(10), || status_of(&client)["state"] == "ended"));
+        assert!(client.join_session(&sid, ""), "rejoin refused");
+        assert!(wait_until(Duration::from_secs(30), || status_of(&client)["state"] == "ready"));
+        assert!(wait_until(Duration::from_secs(15), || owner.connected_peers() >= 1));
+    };
+
+    // The copy as the session left it: replaced without a word.
+    fs::write(&file, b"<REAPER_PROJECT saved at the end\n>\n").unwrap();
+    client.note_local_project();
+    rejoin();
+    assert!(status_of(&client)["kept_copy"].is_null(), "{}", client.status_json());
+
+    // An edit the host never took: the file is the user's from then on.
+    fs::write(&file, b"<REAPER_PROJECT with a take of my own\n>\n").unwrap();
+    rejoin();
+    let kept = status_of(&client)["kept_copy"].as_str().expect("nothing kept").to_string();
+    let dir = file.parent().unwrap();
+    assert_eq!(fs::read(dir.join(&kept)).unwrap(), b"<REAPER_PROJECT with a take of my own\n>\n");
+    assert_eq!(fs::read(&file).unwrap(), fs::read(project.join("Song.rpp")).unwrap());
 
     drop(client);
     drop(owner);

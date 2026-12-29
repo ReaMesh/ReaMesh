@@ -58,13 +58,15 @@ struct ReameshHandle *reamesh_join(const char *staging_dir, const char *open_pro
 char *reamesh_sessions(struct ReameshHandle *handle);
 
 /**
- * Join an announced session by id (client handles only). `passphrase` must
+ * Join an announced session by id (client handles only), but only from `owner`,
+ * the peer id that hosts it (empty/null: whoever announced it). `passphrase` must
  * match the host's if the session is protected (empty/null otherwise).
  * Returns true if the join was started; watch `reamesh_status` for progress
  * and the final project path.
  */
 bool reamesh_join_session(struct ReameshHandle *handle,
                           const char *session_id,
+                          const char *owner,
                           const char *passphrase);
 
 /**

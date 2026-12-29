@@ -131,9 +131,8 @@ outline in their color (point at it to see who).
   <img alt="Lena is editing the Lead Vox item and its volume: on Ben's screen the item is dimmed with a pink outline and Lena's pointer is on it, and the overlay tells Ben that Lena is editing Lead Vox right now after his change snapped back" src="proprietary/screenshots/edit-lock-light.png">
 </picture>
 
-Remote edits don't create undo points. Undoing an earlier local action can still
-roll back received changes because REAPER uses snapshots for undo. That rollback
-syncs too.
+Remote edits don't create undo points. Undo takes back your own last edit and
+leaves what others have changed since.
 
 Large projects can open while media is still downloading. Missing items appear
 as placeholders, and the project stays view-only until loading finishes. When

@@ -104,6 +104,7 @@
 #define REAPERAPI_WANT_EnumProjectMarkers3
 #define REAPERAPI_WANT_AddProjectMarker2
 #define REAPERAPI_WANT_DeleteProjectMarkerByIndex
+#define REAPERAPI_WANT_SetProjectMarker4
 #define REAPERAPI_WANT_CountTempoTimeSigMarkers
 #define REAPERAPI_WANT_GetTempoTimeSigMarker
 #define REAPERAPI_WANT_SetTempoTimeSigMarker
@@ -228,6 +229,7 @@
 #include <unordered_set>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #include <shellapi.h>
@@ -400,13 +402,15 @@ struct Snapshot {
 };
 
 // An incoming item whose media files have not arrived yet. Re-checked every
-// tick; the fields are applied once every file exists. Past MEDIA_GIVE_UP it
-// moves to g_failedItems and waits for the user, or for the file to turn up.
+// tick; the fields are applied once every file exists. Past MEDIA_GIVE_UP they
+// are applied without, and the item moves to g_failedItems and waits for the
+// user, or for the file to turn up.
 struct DeferredItem {
   std::string guid;
   json fields;
   std::vector<std::string> missing;  // project-relative '/'-separated paths
   std::chrono::steady_clock::time_point since;
+  bool applied = false;  // in the project already, with the missing takes offline
 };
 
 // An incoming track's receives whose source track doesn't exist here yet.
@@ -492,8 +496,8 @@ static bool g_cursorShared = true;
 // like a log entry ({code, params, text}); JSON null when there is none.
 static json g_lastError;
 static std::vector<DeferredItem> g_deferredItems;
-// Parked items whose media never came. Not in the project here: the HUD says so
-// and offers a retry, and they still apply if their files turn up.
+// Items whose media never came. They are in the project with those takes offline:
+// the HUD says so and offers a retry, and the takes load if their files turn up.
 static std::vector<DeferredItem> g_failedItems;
 static std::chrono::steady_clock::time_point g_lastFailedCheck{};
 static constexpr std::chrono::seconds MEDIA_GIVE_UP{90};
@@ -641,6 +645,9 @@ static void finishDownload(std::string path);
 // the user hosts, joins or leaves something else.
 struct LastSession {
   std::string sessionId;
+  // The peer id that hosted it: a session id is public, so one announced by anyone
+  // else is not the session the user agreed to join.
+  std::string owner;
   std::string sessionName;
   std::string passphrase;
   // Invite ticket the session was joined through (empty for LAN-discovered
@@ -674,6 +681,8 @@ static std::string g_joinPassphrase;
 // Invite ticket the current session was joined with ("" = discovered on the
 // LAN), kept for auto-rejoin like the passphrase.
 static std::string g_joinTicket;
+// Peer id of the host an announced session was joined from, kept likewise.
+static std::string g_joinOwner;
 // The newest "save as" this REAPER has written its open edits out for.
 static double g_copyFlushed = 0;
 // Linked folder the current session was joined into ("" = a staging folder),
@@ -2090,7 +2099,11 @@ static BlankResult blankMissingSources(const std::string& text,
 
     if (opens) {
       const std::string tag(blockTag(t));
-      if (tag == "SOURCE" && itemDepth >= 0 && (int)stack.size() == itemDepth + 1) {
+      // The originals a frozen track keeps aside aren't items of the project: no
+      // sync would ever bring their sources back.
+      const bool frozen = std::any_of(stack.begin(), stack.end(),
+                                      [](const Open& o) { return o.tag == "FREEZE"; });
+      if (tag == "SOURCE" && !frozen && itemDepth >= 0 && (int)stack.size() == itemDepth + 1) {
         // Outermost source of a take (a SECTION source nests its inner WAVE
         // source, which the buffered walk below swallows along with it).
         sourceDepth = stack.size() + 1;
@@ -2696,9 +2709,22 @@ static void applyMarkers(const std::string& s, bool owner) {
     g_laneMemory = rememberLanes(want);
   }
 
-  // Rebuild only the *synced* markers: shared flag markers stay standing:
-  // each person keeps or deletes their own copy (capture filters them out, so
-  // the wire list never contains one to re-add either).
+  // Only the *synced* markers: shared flag markers stay standing: each person
+  // keeps or deletes their own copy (capture filters them out, so the wire list
+  // never contains one to re-add either).
+  // One whose number is unique on both sides is changed in place: deleting a
+  // region also drops its render matrix entries, which no peer could send back.
+  // The others are deleted and added again.
+  using MarkerKey = std::pair<bool, int>;  // region?, number
+  struct LiveMarker {
+    int idx, color;
+    double pos, rgnend;
+    std::string name;
+    bool shared;
+  };
+  std::multimap<MarkerKey, LiveMarker> live;
+  std::map<MarkerKey, int> wanted;
+  for (const MarkerLine& m : want.markers) ++wanted[{m.isrgn, m.num}];
   std::vector<int> doomed;
   std::set<std::string> liveActions;  // owner: action names live here right now
   {
@@ -2709,13 +2735,20 @@ static void applyMarkers(const std::string& s, bool owner) {
     int num = 0, color = 0;
     while ((next = EnumProjectMarkers3(nullptr, idx, &isrgn, &pos, &rgnend, &name, &num,
                                        &color)) != 0) {
-      if (!isSharedMarkerName(name)) {
-        doomed.push_back(idx);
-        if (owner && name && isActionMarkerName(name)) liveActions.insert(name);
-      }
+      const bool shared = isSharedMarkerName(name);
+      live.insert({{isrgn, num}, {idx, color, pos, rgnend, name ? name : "", shared}});
+      if (!shared && owner && name && isActionMarkerName(name)) liveActions.insert(name);
       idx = next;
     }
   }
+  const auto inPlace = [&](const MarkerKey& key) {
+    const auto w = wanted.find(key);
+    return w != wanted.end() && w->second == 1 && live.count(key) == 1 &&
+           !live.find(key)->second.shared;
+  };
+  for (const auto& [key, m] : live)
+    if (!m.shared && !inPlace(key)) doomed.push_back(m.idx);
+  std::sort(doomed.begin(), doomed.end());
   for (auto it = doomed.rbegin(); it != doomed.rend(); ++it)
     DeleteProjectMarkerByIndex(nullptr, *it);
 
@@ -2725,9 +2758,32 @@ static void applyMarkers(const std::string& s, bool owner) {
     for (const RulerLane& r : want.lanes) locks.push_back(r.locked);
   }
   const int laneCount = lanes ? rulerLaneCount() : 0;
+  std::map<MarkerKey, ProjectMarker*> handles;
+  for (int i = 0, n = lanes ? g_GetNumRegionsOrMarkers(nullptr) : 0; i < n; ++i)
+    if (ProjectMarker* pm = g_GetRegionOrMarker(nullptr, i, ""))
+      handles[{g_GetRegionOrMarkerInfo_Value(nullptr, pm, "B_ISREGION") != 0,
+               clampToInt(g_GetRegionOrMarkerInfo_Value(nullptr, pm, "I_NUMBER"), -1, 1 << 30,
+                          -1)}] = pm;
   for (const MarkerLine& m : want.markers) {
     const std::string name = markerNameForApply(m.name, owner ? &liveActions : nullptr);
     const int color = colorFromWire(m.color);
+    if (const MarkerKey key{m.isrgn, m.num}; inPlace(key)) {
+      const LiveMarker& cur = live.find(key)->second;
+      const auto handle = handles.find(key);
+      ProjectMarker* pm = handle == handles.end() ? nullptr : handle->second;
+      // Colour 0 means "leave it" to SetProjectMarker4.
+      const bool uncolor = color == 0 && colorToWire(cur.color) != 0;
+      if (uncolor && pm) g_SetRegionOrMarkerInfo_Value(nullptr, pm, "I_CUSTOMCOLOR", 0);
+      const int lane = m.lane >= 0 ? m.lane : recallLane(local, m);
+      if (pm && lane >= 0 && lane < laneCount &&
+          g_GetRegionOrMarkerInfo_Value(nullptr, pm, "I_LANENUMBER") != lane)
+        g_SetRegionOrMarkerInfo_Value(nullptr, pm, "I_LANENUMBER", lane);
+      if (cur.pos != m.pos || (m.isrgn && cur.rgnend != m.rgnend) || cur.name != name ||
+          colorToWire(cur.color) != m.color)
+        SetProjectMarker4(nullptr, m.num, m.isrgn, m.pos, m.rgnend, name.c_str(), color,
+                          name.empty() ? 1 : 0);
+      continue;
+    }
     if (!lanes) {
       AddProjectMarker2(nullptr, m.isrgn, m.pos, m.rgnend, name.c_str(), m.num, color);
       continue;
@@ -4034,6 +4090,170 @@ static void liveArrived(const std::string& trackGuid, const json& fields);
 static std::set<std::string> lockedItemsByOthers();
 // Defined below, after applyChangeset.
 static void revertWhileLoading(const json& changeset, const Snapshot& base);
+static void writeBack(const json& changeset);
+
+// ---------- undo and other people's edits ----------
+//
+// REAPER's undo puts a snapshot of the whole project back, and remote edits have
+// no undo point of their own: undoing your last action also takes back what
+// others changed since the one before it. So the last remote write to every field
+// is remembered, and what an undo or redo took back of it is written again before
+// the rest goes out as the user's own edit (see captureLocalChanges).
+struct RemoteEdit {
+  json before, value;       // the field around the remote write
+  std::vector<size_t> own;  // hashes of the user's own values since
+};
+// "tracks/<guid>", "items/<guid>" or "project/project" -> field -> its last remote write.
+static std::map<std::string, std::map<std::string, RemoteEdit>> g_remoteEdits;
+static bool g_undoPressed = false;  // Undo or Redo ran since the last capture
+static bool g_captureAll = false;   // the next capture reads everything
+
+// An entity of the baseline in changeset shape.
+static json snapshotEntity(const std::string& section, const std::string& id) {
+  if (section == "tracks") {
+    auto t = g_snapshot.tracks.find(id);
+    return t == g_snapshot.tracks.end() ? json{{"present", false}} : trackToJson(t->second);
+  }
+  if (section == "items") {
+    auto i = g_snapshot.items.find(id);
+    return i == g_snapshot.items.end()
+               ? json{{"present", false}}
+               : json{{"present", true}, {"track", i->second.track}, {"chunk", i->second.chunk}};
+  }
+  const ProjectState& p = g_snapshot.project;
+  return json{{"tempo", p.tempo},   {"markers", p.markers},       {"notes", p.notes},
+              {"title", p.title},   {"author", p.author},         {"groupnames", p.groupnames},
+              {"timebase", p.timebase}};
+}
+
+static json snapshotOf(const Written& w) {
+  json out = json::object();
+  for (const std::string& guid : w.tracks) out["tracks/" + guid] = snapshotEntity("tracks", guid);
+  for (const std::string& guid : w.items) out["items/" + guid] = snapshotEntity("items", guid);
+  out["project/project"] = snapshotEntity("project", "project");
+  return out;
+}
+
+static std::string roundedNumber(double d) {
+  char buf[400];
+  snprintf(buf, sizeof(buf), "%.9f", d);
+  return buf;
+}
+
+// A value the way an undo gives it back: REAPER keeps its undo states as text and
+// rounds the numbers in them.
+static size_t valueHash(const json& v) {
+  std::string text;
+  if (v.is_number_float()) {
+    text = roundedNumber(v.get<double>());
+  } else if (!v.is_string()) {
+    text = dumpJson(v);
+  } else {
+    std::string word;
+    const auto flush = [&] {
+      double d = 0;
+      const bool fraction = word.find('.') != std::string::npos && parseFiniteDouble(word, d);
+      text += fraction ? roundedNumber(d) : word;
+      word.clear();
+    };
+    for (const char c : v.get_ref<const std::string&>()) {
+      if (c != ' ' && c != '\t' && c != '\n') {
+        word += c;
+        continue;
+      }
+      flush();
+      text += c;
+    }
+    flush();
+  }
+  return std::hash<std::string>{}(text);
+}
+
+// Compare the baseline around a remote write (`before`: snapshotOf from before it).
+static void noteRemoteEdits(const json& before, const Written& w) {
+  const json after = snapshotOf(w);
+  for (const auto& [key, now] : after.items()) {
+    const json& was = before.at(key);
+    auto& edits = g_remoteEdits[key];
+    if (!jsonBool(now, "present", true)) edits.clear();
+    for (const auto& [field, value] : now.items()) {
+      const auto b = was.find(field);
+      if (b == was.end())
+        edits[field] = {json(), value, {}};
+      else if (*b != value)
+        edits[field] = {*b, value, {}};
+    }
+    if (edits.empty()) g_remoteEdits.erase(key);
+  }
+}
+
+static void noteOwnEdits(const std::string& changeset) {
+  if (g_remoteEdits.empty()) return;
+  const json cs = json::parse(changeset, nullptr, false);
+  if (!cs.is_object()) return;
+  for (const auto& [section, entities] : cs.items())
+    for (const auto& [id, fields] : entities.items()) {
+      const auto e = g_remoteEdits.find(section + "/" + id);
+      if (e == g_remoteEdits.end()) continue;
+      for (const auto& [field, value] : fields.items())
+        if (auto f = e->second.find(field); f != e->second.end())
+          f->second.own.push_back(valueHash(value));
+    }
+}
+
+// How many lines only one of the two texts has.
+static size_t lineDistance(const std::string& a, const std::string& b) {
+  std::unordered_map<std::string, int> lines;
+  for (const std::string& l : splitTokens(a, '\n')) ++lines[l];
+  for (const std::string& l : splitTokens(b, '\n')) --lines[l];
+  size_t n = 0;
+  for (const auto& [line, count] : lines) n += (size_t)std::abs(count);
+  return n;
+}
+
+// Whether an undo that left `undone` in a field went back past its last remote
+// write. `current` is the field right before the undo. Plugin state can read back
+// differently every time, so text holding some goes by what it is closest to.
+static bool undidRemoteEdit(const RemoteEdit& e, const json& undone, const json& current) {
+  if (undone == e.value ||
+      std::find(e.own.begin(), e.own.end(), valueHash(undone)) != e.own.end())
+    return false;
+  const auto text = [](const json& v) { return v.is_string() ? v.get<std::string>() : ""; };
+  const std::string now = text(undone), remote = text(e.value);
+  if (collectPlugins(now).empty() && collectPlugins(remote).empty()) return true;
+  return lineDistance(now, text(e.before)) <
+         (std::min)(lineDistance(now, remote), lineDistance(now, text(current)));
+}
+
+// What an undo that made this difference to the baseline took back from others,
+// as a changeset that restores it.
+static json othersEditsUndoneBy(const json& cs) {
+  json back = json::object();
+  for (const auto& [section, entities] : cs.items())
+    for (const auto& [id, fields] : entities.items()) {
+      const auto e = g_remoteEdits.find(section + "/" + id);
+      if (e == g_remoteEdits.end()) continue;
+      const json current = snapshotEntity(section, id);
+      const auto undone = [&](const std::string& field, const json& value) {
+        const auto f = e->second.find(field);
+        return f != e->second.end() &&
+               undidRemoteEdit(f->second, value, current.value(field, json()));
+      };
+      json want = json::object();
+      if (!jsonBool(fields, "present", true)) {
+        if (!undone("present", false)) continue;  // the user's own, or already gone
+        want = current;  // someone else added it: back as they left it
+        for (const auto& [field, edit] : e->second) want[field] = edit.value;
+      } else if (fields.contains("present") && undone("present", true)) {
+        want["present"] = false;  // someone else removed it
+      } else {
+        for (const auto& [field, value] : fields.items())
+          if (undone(field, value)) want[field] = e->second.at(field).value;
+      }
+      if (!want.empty()) back[section][id] = std::move(want);
+    }
+  return back;
+}
 
 // Progressive-join placeholders never enter the diff, in either direction: a
 // standing placeholder is pinned to its baseline (no chunk/track delta, and no
@@ -4307,6 +4527,7 @@ static void captureLocalChanges(bool force) {
   // theirs), so a full re-diff also runs unconditionally on a rescan cadence:
   // the gate is a latency optimization, never a correctness dependency.
   const bool counterMoved = cc != g_lastChangeCount;
+  if (!counterMoved) g_undoPressed = false;  // there was nothing to undo
   // The rest of the bucket sweep an incremental edit capture started.
   const bool sweepOwed = g_sweepLeft > 0;
   // An edit is captured on the next timer tick. Only an expensive capture
@@ -4359,7 +4580,13 @@ static void captureLocalChanges(bool force) {
   g_captureProj = proj;
   g_captureProjPath = projPath;
   if (projectSwitched) g_fullCaptureCost = {};
-  const bool undoRan = undoOrRedoRan();
+  const bool again = std::exchange(g_captureAll, false);
+  const bool undoPressed = std::exchange(g_undoPressed, false);
+  bool undoRan = undoOrRedoRan();
+  // Whether that was an undo or redo for sure: a new edit after an undo changes the
+  // descriptions too, but leaves nothing to redo.
+  const bool wentBack = !again && (undoPressed || (undoRan && Undo_CanRedo2(nullptr)));
+  undoRan = undoRan || undoPressed || again;
   const bool incremental = fastPath && !undoRan && !projectSwitched &&
                            !g_snapshot.tracks.empty() && projectWantsPrints();
   CaptureCounts counts;
@@ -4447,6 +4674,18 @@ static void captureLocalChanges(bool force) {
     // Reused items are copies of g_snapshot's own entries; the pinning above
     // only ever sets an item back to its g_snapshot entry, so they still are.
     changeset = diffSnapshots(g_snapshot, snap, incremental ? &counts.reusedItems : nullptr);
+    if (wentBack && !changeset.empty() && !g_mediaLoading && !g_remoteEdits.empty()) {
+      const json cs = json::parse(changeset, nullptr, false);
+      const json back = cs.is_object() ? othersEditsUndoneBy(cs) : json::object();
+      if (!back.empty()) {
+        writeBack(back);
+        // What still differs from the baseline now is the user's own undo.
+        g_captureAll = true;
+        g_lastChangeCount = GetProjectStateChangeCount(nullptr) - 1;
+        captureLocalChanges(/*force=*/true);
+        return;
+      }
+    }
     if (!changeset.empty()) changeset = guardMediaBlanking(changeset, g_snapshot);
     // Progressive join, still loading: the project is view-only until every
     // media file is here. Snap the edit back to the baseline right away (the
@@ -4513,6 +4752,7 @@ static void captureLocalChanges(bool force) {
             counterMoved ? "COUNTER" : (sweepOwed ? "SWEEP" : "RESCAN"), summary.c_str());
   }
 
+  noteOwnEdits(changeset);
   reamesh_push_local(g_handle, changeset.c_str());
 }
 
@@ -4821,6 +5061,8 @@ static void applyItem(const std::string& guid, const json& fields, bool freshMed
   bool created = false;
   if (!item) {
     if (!tr) return;  // no destination track (yet); the full-sync will retry
+    // Without its chunk it would come up empty, under a GUID of its own.
+    if (!fields.contains("chunk") || !fields["chunk"].is_string()) return;
     item = AddMediaItemToTrack(tr);
     if (!item) return;
     created = true;
@@ -5125,13 +5367,14 @@ static void throttledLog(const char* code, json params, const std::string& text,
 
 // A change with no chunk (a pure move to another track) to an item still parked
 // must not replace the parked copy: the chunk is what it is waiting to apply, and
-// the item would come up empty. The change rides along instead.
+// the item would come up empty. The change rides along instead. (One already in
+// the project, its media given up on, just moves.)
 static bool mergeIntoParkedItem(const std::string& guid, const json& fields) {
   if (fields.contains("chunk") || !jsonBool(fields, "present", true)) return false;
   bool merged = false;
   for (std::vector<DeferredItem>* list : {&g_deferredItems, &g_failedItems})
     for (DeferredItem& d : *list)
-      if (d.guid == guid) {
+      if (d.guid == guid && !d.applied) {
         d.fields.update(fields);
         merged = true;
       }
@@ -5234,7 +5477,7 @@ static void applyChangeset(const json& changeset) {
     const json& items = changeset["items"];
     for (auto it = items.begin(); it != items.end(); ++it) {
       const std::string& guid = it.key();
-      const json& fields = it.value();
+      json fields = it.value();
       if (!fields.is_object()) continue;
 
       // Take-FX plugins arriving inside an item chunk get the same narration
@@ -5252,13 +5495,33 @@ static void applyChangeset(const json& changeset) {
       }
 
       if (mergeIntoParkedItem(guid, fields)) continue;
+      const bool moveOnly = !fields.contains("chunk") && jsonBool(fields, "present", true);
+      // An item that leaves a track deleted above went down with it, and a move
+      // travels without the chunk: bring it back from the last synced state.
+      if (moveOnly && !findItemByGuid(guid))
+        if (auto base = g_snapshot.items.find(guid); base != g_snapshot.items.end())
+          fields["chunk"] = base->second.chunk;
+      std::vector<std::string> missing = missingMediaIn(fields);
+      // One already in the project without these very files (collectReadyItems gave
+      // up on them) takes its next versions at once.
+      bool shown = false;
+      for (std::vector<DeferredItem>* list : {&g_deferredItems, &g_failedItems})
+        for (DeferredItem& d : *list)
+          if (d.guid == guid && d.applied && !missing.empty() &&
+              std::all_of(missing.begin(), missing.end(), [&](const std::string& f) {
+                return std::find(d.missing.begin(), d.missing.end(), f) != d.missing.end();
+              })) {
+            d.missing = missing;
+            shown = true;
+          }
       // A tombstone or retarget to available media supersedes a parked copy;
       // otherwise old fields could reappear when the media arrives.
-      const auto parked = [&](const DeferredItem& d) { return d.guid == guid; };
-      std::erase_if(g_deferredItems, parked);
-      std::erase_if(g_failedItems, parked);
-      std::vector<std::string> missing = missingMediaIn(fields);
-      if (!missing.empty()) {
+      if (!shown && !moveOnly) {
+        const auto parked = [&](const DeferredItem& d) { return d.guid == guid; };
+        std::erase_if(g_deferredItems, parked);
+        std::erase_if(g_failedItems, parked);
+      }
+      if (!missing.empty() && !shown) {
         // Media hasn't arrived yet: fetch it from the peers and apply the
         // item once it exists. Latest fields win for the same item.
         for (const std::string& rel : missing) reamesh_fetch_file(g_handle, rel.c_str());
@@ -5366,6 +5629,21 @@ static void rebaseline(const Written* written) {
   g_lastChangeCount = GetProjectStateChangeCount(nullptr);
 }
 
+// REAPER doesn't count what the API writes as a change, so it would close the
+// session's project without asking to save what others did. Not for a view-only
+// copy, nor while empty stand-ins are in it: that one must not be saved.
+static void markUnsaved() {
+  if (!g_noFx && !g_mediaLoading && g_placeholders.empty()) MarkProjectDirty(nullptr);
+}
+
+// What every remote write ends with (still under g_applyingRemote).
+static void absorbRemoteWrite(const Written& written) {
+  markUnsaved();
+  const json before = snapshotOf(written);  // the baseline is still the old one
+  rebaseline(&written);
+  noteRemoteEdits(before, written);
+}
+
 static void applyRemoteChanges() {
   char* raw = reamesh_drain_remote(g_handle);
   std::string payload = raw ? raw : "[]";
@@ -5382,10 +5660,8 @@ static void applyRemoteChanges() {
   g_applyingRemote = true;
   // No undo point for remote edits: Ctrl+Z must only ever target the user's
   // own actions, never silently roll back a peer's work. (REAPER undo is
-  // snapshot-based, so undoing your own last action can still take remote
-  // edits that landed after it along for the ride: that revert is captured
-  // as a normal local change next tick and synced back out; there is no
-  // re-application loop because we re-baseline below.)
+  // snapshot-based and takes the remote edits since the previous undo point
+  // along; the next capture puts those back, see g_remoteEdits.)
   freezeUI();
   SanitizeReport rep;
   Written written;
@@ -5415,7 +5691,7 @@ static void applyRemoteChanges() {
   TrackList_AdjustWindows(false);
   UpdateArrange();
 
-  rebaseline(&written);
+  absorbRemoteWrite(written);
   // The owner's authoritative state has landed and is now our baseline; a
   // client may start proposing its own edits from here (see captureLocalChanges).
   if (g_mode == Mode::ClientActive) g_bootstrapSynced = true;
@@ -5460,14 +5736,19 @@ static void revertWhileLoading(const json& changeset, const Snapshot& base) {
     if (changed.contains("timebase")) proj["timebase"] = base.project.timebase;
     if (!proj.empty()) revert["project"] = json{{"project", std::move(proj)}};
   }
-  if (revert.empty()) return;
+  if (!revert.empty()) writeBack(revert);
+}
+
+// Write baseline state back into the project: echo-suppressed, no undo point, and
+// the baseline stays as it is.
+static void writeBack(const json& changeset) {
   g_applyingRemote = true;
   freezeUI();
   try {
-    applyChangeset(revert);
+    applyChangeset(changeset);
   } catch (const std::exception& e) {
     logEvent("bad_changeset", {{"error", e.what()}},
-             std::string("couldn't undo an edit made while loading: ") + e.what());
+             std::string("couldn't put an edit back: ") + e.what());
   }
   thawUI();
   TrackList_AdjustWindows(false);
@@ -5499,6 +5780,10 @@ static std::vector<DeferredItem> collectReadyItems() {
     if (g_downloadBackground) d.since = now;
     if (now - d.since > MEDIA_GIVE_UP) {
       if (gaveUpOn.empty()) gaveUpOn = d.missing.front();
+      // Shown from here on, the missing take offline: held back any longer it
+      // would miss every edit others make to it.
+      if (!d.applied) ready.push_back(d);
+      d.applied = true;
       g_failedItems.push_back(std::move(d));
       return true;
     }
@@ -5559,9 +5844,19 @@ static json missingMediaState(const std::vector<DeferredItem>& failed) {
 
 // Apply the items whose media files have arrived from the peers.
 static void processDeferredItems() {
+  // Shown without their media, and deleted since.
+  std::erase_if(g_failedItems, [](const DeferredItem& d) {
+    return d.applied && !g_snapshot.items.count(d.guid);
+  });
   std::vector<DeferredItem> ready = collectReadyItems();
   if (ready.empty()) return;
   flushLocalEdits();
+  // One already in the project only loads its media: everything else about it may
+  // have changed since it was parked.
+  std::erase_if(ready, [](DeferredItem& d) {
+    if (d.applied) d.fields = snapshotEntity("items", d.guid);
+    return d.applied && !jsonBool(d.fields, "present", false);
+  });
   g_applyingRemote = true;
   freezeUI();
   for (const DeferredItem& d : ready) {
@@ -5576,16 +5871,18 @@ static void processDeferredItems() {
   UpdateArrange();
   Written written;
   for (const DeferredItem& d : ready) written.items.insert(d.guid);
-  rebaseline(&written);
+  absorbRemoteWrite(written);
   g_applyingRemote = false;
   // The media behind these items was just fetched, so it has no local peaks
   // yet: applyItem queued them for processPeakJobs, which builds the peaks and
   // redraws when they're done (so the items don't sit there as flat blocks).
   // While a progressive join is still loading, items land in a steady trickle
   // and the progress strip tells the story; a per-batch line would flood the feed.
-  if (!g_mediaLoading)
-    logEvent("media_applied", {{"count", ready.size()}},
-             "applied " + std::to_string(ready.size()) + " item(s) after media arrived");
+  const auto arrived = std::count_if(ready.begin(), ready.end(),
+                                     [](const DeferredItem& d) { return d.missing.empty(); });
+  if (!g_mediaLoading && arrived)
+    logEvent("media_applied", {{"count", arrived}},
+             "applied " + std::to_string(arrived) + " item(s) after media arrived");
 }
 
 // Retry receives parked because their source track hadn't arrived yet. Same
@@ -5622,7 +5919,7 @@ static void processDeferredRecv() {
   if (changed) {
     TrackList_AdjustWindows(false);
     UpdateArrange();
-    rebaseline(&written);
+    absorbRemoteWrite(written);
   }
   g_applyingRemote = false;
 }
@@ -6408,7 +6705,9 @@ static void followTick() {
   const double tNow = tPlaying ? tPlay + ageSec + rttSec * 0.5 : tPlay;
   const auto now = std::chrono::steady_clock::now();
 
-  if (tPlaying && !playing) {
+  if (GetPlayState() & 4) {
+    // Recording here: the transport stays the user's until that is over.
+  } else if (tPlaying && !playing) {
     // They are rolling and we are not (they just hit play, or the local user
     // tried to pause): jump to where they are now and roll.
     SetEditCurPos(tNow, true, true);
@@ -6605,7 +6904,8 @@ static void refreshSessionMeta(bool force) {
 // simply omitting the claim).
 static json verifyDownloadedPlugins(const std::string& path) {
   const std::string text = readFileText(path);
-  if (text.empty()) return json();
+  if (text.empty())  // nothing to check: the user decides
+    return json{{"extras", json::array()}, {"listed", false}, {"unreadable", true}};
   const std::vector<std::string> found = collectPlugins(text);
   if (found.empty()) return json();
   std::set<std::string> claimed;
@@ -6647,15 +6947,14 @@ static void noteHostReaperMismatch() {
 
 // Whether the project on screen is this guest's downloaded copy and fit to go to
 // disk. Never while REAPER unloads us (the user may just have answered "don't
-// save"), a no-FX join (that is a stripped sibling), or with placeholders about
-// (their sources are empty stand-ins and would overwrite the real paths). The
+// save"), a no-FX join (that is a stripped sibling), or while media is still
+// loading (its items are empty stand-ins and would overwrite the real paths). The
 // path check covers a project switch the tick hasn't seen yet, and an empty path
 // would make REAPER ask for a file name.
-static bool sessionCopySavable(Mode mode, bool unloading, bool noFx, bool placeholders,
-                               bool loading, const std::string& current,
-                               const std::string& session) {
-  return mode == Mode::ClientActive && !unloading && !noFx && !placeholders && !loading &&
-         !current.empty() && current == session;
+static bool sessionCopySavable(Mode mode, bool unloading, bool noFx, bool loading,
+                               const std::string& current, const std::string& session) {
+  return mode == Mode::ClientActive && !unloading && !noFx && !loading && !current.empty() &&
+         current == session;
 }
 
 // Whether REAPER can save over this file without asking. A file it can't write
@@ -6672,13 +6971,29 @@ static bool fileRewritable(const std::string& path) {
   return std::ofstream(file, std::ios::binary | std::ios::app).is_open();
 }
 
+// The real items behind the stand-ins that are left, so the project can be saved:
+// their takes are offline until the files are there.
+static void fillPlaceholders() {
+  if (g_placeholders.empty()) return;
+  g_applyingRemote = true;
+  for (const std::vector<DeferredItem>* list : {&g_deferredItems, &g_failedItems})
+    for (const DeferredItem& d : *list)
+      if (g_placeholders.count(d.guid)) applyItem(d.guid, d.fields);
+  g_applyingRemote = false;
+}
+
 // Bring the guest's copy on disk up to what the session ended with, so a later
 // "save as" of that folder takes the session's state along.
 static void saveSessionCopy() {
   const std::string path = currentProjectPath();
-  if (!sessionCopySavable(g_mode, g_unloading, g_noFx, !g_placeholders.empty(), g_mediaLoading,
-                          path, g_sessionProjectPath))
+  if (!sessionCopySavable(g_mode, g_unloading, g_noFx, g_mediaLoading, path, g_sessionProjectPath))
     return;
+  fillPlaceholders();
+  if (!g_placeholders.empty()) {
+    logEvent("copy_not_saved_media", json::object(),
+             "couldn't update your copy of the project: the files of some items never arrived");
+    return;
+  }
   if (!fileRewritable(path)) {
     logEvent("copy_not_saved", json::object(),
              "couldn't update your copy of the project: the file is read-only or in use");
@@ -6728,6 +7043,7 @@ static void leaveSession(const char* code, json params, const std::string& text)
   g_deferredRecv.clear();
   g_placeholders.clear();
   g_caseAlias.clear();
+  g_remoteEdits.clear();
   g_foreignSources.clear();
   g_peakJobs.clear();  // REAPER builds whatever is left on demand
   g_mediaLoading = false;
@@ -6966,8 +7282,10 @@ static void moveTabsToCopy(const std::string& name, const std::string& to, bool 
 // ticket the Rust side dials the ticket's addresses and joins once the host's
 // announce arrives over that connection; that is how a session outside
 // mDNS/multicast reach (VPN, strict LAN) is joined. A `dest` is the folder of a
-// linked copy, which then takes the download instead of a staging folder.
-static bool joinSession(const std::string& sid, const std::string& ticket,
+// linked copy, which then takes the download instead of a staging folder. An
+// announced session is joined from `owner` only.
+static bool joinSession(const std::string& sid, const std::string& owner,
+                        const std::string& ticket,
                         const std::string& sname, const std::string& passphrase,
                         const std::string& dest, bool overwrite) {
   if (g_mode != Mode::Browsing || !g_handle) return false;
@@ -6981,7 +7299,7 @@ static bool joinSession(const std::string& sid, const std::string& ticket,
   }
   reamesh_set_join_dest(g_handle, dest.c_str(), overwrite);
   const bool ok = ticket.empty()
-                      ? reamesh_join_session(g_handle, sid.c_str(), passphrase.c_str())
+                      ? reamesh_join_session(g_handle, sid.c_str(), owner.c_str(), passphrase.c_str())
                       : reamesh_join_ticket(g_handle, ticket.c_str(), passphrase.c_str());
   if (!ok) {
     // Flagged as the error, not just logged: the app's join button is
@@ -7005,6 +7323,7 @@ static bool joinSession(const std::string& sid, const std::string& ticket,
   g_lastError = json();
   g_joinPassphrase = passphrase;
   g_joinTicket = ticket;
+  g_joinOwner = owner;
   g_joinDest = dest;
   logEvent("joining", {{"name", sname}}, "joining \"" + sname + "\". The project is downloading");
   return true;
@@ -7053,6 +7372,7 @@ static void loadPlugins() {
   if (rc.sessionName.empty()) rc.sessionName = "session";
   rc.passphrase = g_joinPassphrase;
   rc.ticket = g_joinTicket;
+  rc.owner = g_joinOwner;
   rc.dir = jsonStr(st, "dir");
   if (rc.sessionId.empty() && rc.ticket.empty()) return;
   leaveSession("", json::object(), "");  // silent, and a view-only copy isn't saved
@@ -7079,6 +7399,7 @@ static void beginReconnect(const json& st) {
   if (session.sessionName.empty()) session.sessionName = "session";
   session.passphrase = g_joinPassphrase;
   session.ticket = g_joinTicket;
+  session.owner = g_joinOwner;
   session.dest = g_joinDest;
   session.dir = jsonStr(st, "dir");
   leaveSession("", json::object(), "");  // silent: this is not (yet) an error
@@ -7121,6 +7442,11 @@ static bool redialHost() {
 // session is announced again, give up (back to the plain lobby) on deadline.
 static void reconnectTick() {
   if (!g_reconnect) return;
+  // Going back opens the host's version of the project and would end a recording.
+  if (GetPlayState() & 4) {
+    g_reconnect->deadline = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+    return;
+  }
   if (std::chrono::steady_clock::now() > g_reconnect->deadline) {
     g_lastError = logEvent("reconnect_failed", {{"name", g_reconnect->sessionName}},
                            "could not reconnect to \"" + g_reconnect->sessionName + "\"");
@@ -7135,17 +7461,23 @@ static void reconnectTick() {
   if (!g_reconnect->ticket.empty()) {
     Reconnect rc = *g_reconnect;
     g_reconnect.reset();
-    if (joinSession("", rc.ticket, rc.sessionName, rc.passphrase, wayBackDest(rc, g_noFx), false))
+    flushCopyTabs(fsUtf8(fsPath(rc.dir).filename()));
+    if (joinSession("", "", rc.ticket, rc.sessionName, rc.passphrase, wayBackDest(rc, g_noFx), false))
       g_redial = std::move(rc);
     return;
   }
   json sessions = handleJson(reamesh_sessions, json::array());
   if (!sessions.is_array()) return;
   for (const auto& s : sessions) {
-    if (s.is_object() && jsonStr(s, "session_id") == g_reconnect->sessionId) {
+    if (s.is_object() && jsonStr(s, "session_id") == g_reconnect->sessionId &&
+        jsonStr(s, "owner") == g_reconnect->owner) {
       Reconnect rc = *g_reconnect;
       g_reconnect.reset();
-      joinSession(rc.sessionId, "", rc.sessionName, rc.passphrase, wayBackDest(rc, g_noFx), false);
+      // What the user did since the session ended has to be on disk, where the core
+      // keeps it before the host's version takes its place.
+      flushCopyTabs(fsUtf8(fsPath(rc.dir).filename()));
+      joinSession(rc.sessionId, rc.owner, "", rc.sessionName, rc.passphrase,
+                  wayBackDest(rc, g_noFx), false);
       return;
     }
   }
@@ -7522,7 +7854,11 @@ static void ctlDispatch(const json& cmd) {
     // already in progress must not flip the flag of the session it refused for.
     // Always a temporary copy, never a linked folder.
     const bool nofx = cmdBool("nofx");
-    if (joinSession(jsonStr(cmd, "session_id"), jsonStr(cmd, "ticket"),
+    const std::string sid = jsonStr(cmd, "session_id");
+    std::string owner;
+    for (const auto& s : handleJson(reamesh_sessions, json::array()))
+      if (s.is_object() && jsonStr(s, "session_id") == sid) owner = jsonStr(s, "owner");
+    if (joinSession(sid, owner, jsonStr(cmd, "ticket"),
                     name.empty() ? "session" : name, jsonStr(cmd, "passphrase"),
                     nofx ? "" : jsonStr(cmd, "dest"), cmdBool("overwrite"))) {
       g_noFx = nofx;
@@ -7839,6 +8175,11 @@ static void ctlPublishState() {
                              ? st["fetch_total"].get<uint64_t>()
                              : 0;
   state["missing_media"] = missingMediaState(g_failedItems);
+  // Files this guest brought in that the host is still missing: leaving now takes
+  // them along.
+  state["sending"] = (st.contains("sending") && st["sending"].is_number())
+                         ? st["sending"].get<uint64_t>()
+                         : 0;
   state["sessions"] = handleJson(reamesh_sessions, json::array());
   state["peers"] = std::move(peers);
 
@@ -8052,6 +8393,11 @@ static void openDownloadedProject(std::string path) {
   g_placeholderGraceSince = {};
   g_caseAlias.clear();
   std::string text = readFileText(path);
+  const auto noStrippedCopy = [] {
+    leaveSession("nofx_failed", json::object(),
+                 "couldn't make the copy without plugins, so the project wasn't opened");
+  };
+  if (g_noFx && text.empty()) return noStrippedCopy();
   bool rewritten = false;
   if (!text.empty()) {
     // Media the project names in another case than the folder holds: REAPER
@@ -8094,15 +8440,13 @@ static void openDownloadedProject(std::string path) {
   if (rewritten && g_noFx) {
     const fs::path stripped = fsPath(path).parent_path() / ".reamesh-nofx.rpp";
     std::ofstream o(stripped, std::ios::binary | std::ios::trunc);
-    if (o) {
-      o << text;
-      o.close();
-      path = fsUtf8(stripped);
-      logEvent("nofx_open", json::object(),
-               "opening a view-only copy without effects. No third-party code is loaded");
-    } else {
-      g_placeholders.clear();  // opening the original: nothing stands in
-    }
+    o << text;
+    o.close();
+    // Never the original instead: it loads every plugin the user said no to.
+    if (!o) return noStrippedCopy();
+    path = fsUtf8(stripped);
+    logEvent("nofx_open", json::object(),
+             "opening a view-only copy without effects. No third-party code is loaded");
   } else if (rewritten) {
     restore = swapInStandIn(fsPath(path), text);
     if (!restore) g_placeholders.clear();  // couldn't rewrite: REAPER opens the original as before
@@ -8155,6 +8499,11 @@ static void openDownloadedProject(std::string path) {
            g_noFx ? "connected without effects in view-only mode"
                   : "connected. You can edit live, but the session owner wins conflicts");
   noteHostReaperMismatch();
+  if (const std::string rel = jsonStr(st, "kept_copy"); !rel.empty()) {
+    const std::string kept = fsUtf8((fsPath(jsonStr(st, "dir")) / fsPath(rel)).make_preferred());
+    logEvent("own_version_kept", {{"path", kept}},
+             "your copy had changes the host doesn't have. It was kept as " + kept);
+  }
 }
 
 // A download is whole and its plugins are accepted. A linked copy changes only
@@ -8191,6 +8540,8 @@ static void pollDownload() {
     // Already holding for the user's verify answer: do nothing until the app
     // confirms (open_confirm) or the user leaves.
     if (!g_pendingOpenPath.empty()) return;
+    // On the way back into a session: opening it would end a recording.
+    if (g_lastSession && (GetPlayState() & 4)) return;
     std::string path = st.value("project_path", "");
     // In no-FX mode every chain is stripped before the open: nothing
     // third-party loads, so there is nothing to verify against the claim.
@@ -8303,9 +8654,10 @@ static void updateLoadingState(const json& st) {
     g_placeholderGraceSince = {};
   }
   const bool loading = background || waiting;
-  if (g_mediaLoading && !loading)
-    logEvent("media_ready", json::object(), "everything is here. You can edit now");
+  const bool finished = g_mediaLoading && !loading;
+  if (finished) logEvent("media_ready", json::object(), "everything is here. You can edit now");
   g_mediaLoading = loading;
+  if (finished) markUnsaved();
 }
 
 // The whole extension on a REAPER older than kMinReaperVersion: keep the control
@@ -9644,6 +9996,7 @@ static bool dispatchCommand(int command) {
   // Same rule as the timer: nothing may unwind into REAPER's action dispatch.
   try {
     if (isSaveCommand(command)) restoreAllItemTints();
+    if (command == 40029 || command == 40030) g_undoPressed = true;  // Edit: Undo, Redo
     switch (ourAction(command)) {
       case Act::Host: onHost(""); break;
       case Act::Leave: onLeave(); break;

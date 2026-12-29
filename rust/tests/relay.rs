@@ -456,6 +456,9 @@ fn open_session_over_relay_requires_the_link_secret() {
     let rejected = wait_until(Duration::from_secs(45), || status(&stranger)["probe"]["ok"] == false);
     assert!(rejected, "check without the secret never resolved: {}", stranger.status_json());
     assert_eq!(status(&stranger)["probe"]["reason"], "rejected");
+    // The host answered them, but that makes it no session of their network.
+    let answered: Value = serde_json::from_str(&stranger.sessions_json()).unwrap();
+    assert_eq!(answered[0]["direct"], true);
     assert!(stranger.join_ticket(&stripped, ""));
     let failed = wait_until(Duration::from_secs(45), || status(&stranger)["state"] == "failed");
     assert!(failed, "join without the secret didn't fail: {}", stranger.status_json());
@@ -476,6 +479,7 @@ fn open_session_over_relay_requires_the_link_secret() {
     assert!(found, "LAN guest never saw the announce");
     let sessions: Value = serde_json::from_str(&lan.sessions_json()).unwrap();
     assert_eq!(sessions[0]["auth"], false, "an open session must stay open on the LAN");
+    assert_eq!(sessions[0]["direct"], false);
     assert!(lan.join_session(&sid, ""));
     let ready = wait_until(Duration::from_secs(45), || {
         let s = status(&lan);

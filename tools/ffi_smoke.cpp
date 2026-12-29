@@ -91,7 +91,7 @@ int main() {
 
   printf("joining + downloading...\n");
   if (found) {
-    if (!reamesh_join_session(client, sid.c_str(), "")) {
+    if (!reamesh_join_session(client, sid.c_str(), "", "")) {
       fprintf(stderr, "FAIL: join_session refused\n");
       return 1;
     }
