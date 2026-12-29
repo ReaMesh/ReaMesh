@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
-import { Bluetooth, LockKeyhole, Megaphone, Star, Ticket, X } from "lucide-react";
+import { Bluetooth, Check, LockKeyhole, Megaphone, Star, Ticket, TriangleAlert, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -8,8 +8,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogFact,
-  DialogFacts,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -1226,7 +1224,8 @@ function HostCard({
     invoke("focus_reaper", { pid: instance?.pid ?? 0 }).catch(() => {});
   };
   const w = warning ?? null;
-  const loose = w?.loose ? looseText(w.loose) : "";
+  const noRoom = !!w && w.files > 0 && w.free_known && !w.enough;
+  const problem = noRoom || !!w?.cloud || !!w?.loose;
   return (
     <div className="flex shrink-0 flex-col rounded-xl bg-card p-3 pt-2.5">
       {/* What would be hosted, and who would see it. */}
@@ -1276,74 +1275,101 @@ function HostCard({
         {tooShort && <ErrorLine>{t("passwordTooShort", { min: MIN_PASSPHRASE })}</ErrorLine>}
       </ErrorFold>
 
-      {/* Confirm media size, free space, and cloud-folder warnings. The row
-          labels say what the numbers mean. */}
+      {/* What stands between the project and hosting it, a line each. */}
       <Dialog open={!!w} onOpenChange={(open) => !open && dismissWarning()}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("hostCopyTitle")}</DialogTitle>
           </DialogHeader>
-          {w && w.files > 0 && (
-            <DialogFacts>
-              <DialogFact
-                label={w.folder ? t("hostCopyIntoLabel", { folder: w.folder }) : t("hostCopyLabel")}
+          <ul className="space-y-3.5">
+            {w && w.files > 0 && (
+              <HostCheck
+                level={noRoom ? "bad" : "ok"}
+                title={
+                  w.folder
+                    ? t("hostCopyInto", { size: formatBytes(w.bytes), folder: w.folder })
+                    : t("hostCopyBeside", { size: formatBytes(w.bytes) })
+                }
               >
-                <span className="tabular-nums">{formatBytes(w.bytes)}</span>
-              </DialogFact>
-              {w.free_known && (
-                <DialogFact label={t("hostFreeLabel")}>
-                  <span className="tabular-nums">{formatBytes(w.free)}</span>
-                  {/* Worth a word only when it doesn't fit. */}
-                  {!w.enough && (
-                    <span className="font-normal text-red-400">{t("hostFreeShort")}</span>
-                  )}
-                </DialogFact>
-              )}
-            </DialogFacts>
-          )}
-          {w?.cloud && (
-            <p className="text-[12px] leading-normal text-amber-500">{t("hostCloudWarning")}</p>
-          )}
-          {loose && (
-            <div className="space-y-2">
-              <p className="text-[12px] leading-normal text-amber-500">
-                {loose} {t("hostLooseExplain")}
-              </p>
-              <Button
-                variant="secondary"
-                size="sm"
-                className="w-full text-[13px]"
-                onClick={() => {
-                  dismissWarning();
-                  relocate();
-                }}
-              >
-                {t("hostRelocate")}
-              </Button>
-            </div>
-          )}
+                {w.free_known &&
+                  (noRoom ? (
+                    <span className="text-red-400">{t("hostFreeOnly", { size: formatBytes(w.free) })}</span>
+                  ) : (
+                    t("hostFree", { size: formatBytes(w.free) })
+                  ))}
+              </HostCheck>
+            )}
+            {w?.cloud && (
+              <HostCheck level="look" title={t("hostCloudTitle")}>
+                {t("hostCloudFix")}
+              </HostCheck>
+            )}
+            {w?.loose && (
+              <HostCheck level="look" title={looseText(w.loose)}>
+                {t("hostLooseExplain")}
+                <Button
+                  size="sm"
+                  className="mt-2.5 flex text-[13px]"
+                  onClick={() => {
+                    dismissWarning();
+                    relocate();
+                  }}
+                >
+                  {t("hostRelocate")}
+                </Button>
+              </HostCheck>
+            )}
+          </ul>
           <DialogFooter>
             <Button variant="secondary" onClick={dismissWarning}>
               {t("cancel")}
             </Button>
             <Button
+              // The fix is the better way, where there is one.
+              variant={w?.loose ? "secondary" : "default"}
               // Enter confirms the plain case only; a real problem needs a click.
-              data-default={!(w && (w.cloud || !!w.loose || (w.files > 0 && w.free_known && !w.enough))) || undefined}
+              data-default={!problem || undefined}
               onClick={() => {
                 dismissWarning();
                 host(true);
               }}
             >
               {/* Copying media is just what hosting this project takes; only a
-                  real problem (no room, a syncing cloud folder) gets "anyway". */}
-              {w && (w.cloud || !!w.loose || (w.files > 0 && w.free_known && !w.enough))
-                ? t("hostAnyway")
-                : t("hostCopyAndHost")}
+                  real problem gets "anyway". */}
+              {t(problem ? "hostAnyway" : "hostCopyAndHost")}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** One line of what to know before hosting: fine, worth a look, or in the way. */
+function HostCheck({
+  level,
+  title,
+  children,
+}: {
+  level: "ok" | "look" | "bad";
+  title: string;
+  children?: ReactNode;
+}) {
+  const Icon = level === "ok" ? Check : TriangleAlert;
+  return (
+    <li className="flex gap-2.5">
+      <Icon
+        className={cn(
+          "mt-0.5 size-4 shrink-0",
+          level === "ok" ? "text-muted-foreground" : level === "look" ? "text-amber-500" : "text-red-400",
+        )}
+        aria-hidden="true"
+      />
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] leading-5 font-medium wrap-anywhere">{title}</p>
+        {children && <div className="text-[12px] leading-[17px] text-muted-foreground">{children}</div>}
+      </div>
+    </li>
   );
 }
 
