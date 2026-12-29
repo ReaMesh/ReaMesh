@@ -2551,7 +2551,10 @@ int main() {
     notesTick();
     assert(noteRows().empty() && two.dirty == 0);
 
+    // Cancel at REAPER's question about unsaved changes opens nothing.
+    assert(!projectOpened(""));
     fk::load(&two);
+    assert(projectOpened("") && !projectOpened("/elsewhere/song.rpp"));
     notesTick();
     assert(isSaveCommand(40897) && !isCloseCommand(40897));  // Save all projects
     assert(isCloseCommand(48499) && !isCloseCommand(48500));  // a template, a layout

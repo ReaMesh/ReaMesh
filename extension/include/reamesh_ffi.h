@@ -121,6 +121,13 @@ bool reamesh_commit_join(struct ReameshHandle *handle);
 void reamesh_note_local_project(struct ReameshHandle *handle);
 
 /**
+ * The join is over and its project was never opened: the user's own version of the
+ * copy, `kept_copy` in the status, goes back to its place in `dir`. Call it after
+ * `reamesh_shutdown`. False = it stays where it is.
+ */
+bool reamesh_put_back(const char *dir, const char *kept);
+
+/**
  * Dial a nearby host from an address hint (see `Reamesh::dial_hint`).
  */
 bool reamesh_dial_hint(struct ReameshHandle *handle, const char *json);

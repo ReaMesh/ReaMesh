@@ -7111,6 +7111,14 @@ static void saveSessionCopy() {
   g_applyingRemote = false;
 }
 
+// The user's own version of a joined copy, set aside for the session's.
+static void ownVersionKept(const json& st) {
+  const std::string kept =
+      fsUtf8((fsPath(jsonStr(st, "dir")) / fsPath(jsonStr(st, "kept_copy"))).make_preferred());
+  logEvent("own_version_kept", {{"path", kept}},
+           "your copy had changes the host doesn't have. It was kept as " + kept);
+}
+
 // Project files a session was left in before all of its media had landed.
 static std::set<std::string> g_incompleteTabs;
 
@@ -7138,10 +7146,15 @@ static void leaveSession(const char* code, json params, const std::string& text)
   // What is on disk now is what this copy last agreed on with the session. Not on
   // the way in: a download that broke off agreed on nothing.
   if (g_handle && g_mode == Mode::ClientActive) reamesh_note_local_project(g_handle);
+  const json join = g_mode == Mode::Downloading ? handleJson(reamesh_status, json::object()) : json::object();
   if (g_handle) {
     reamesh_shutdown(g_handle);
     g_handle = nullptr;
   }
+  // The session's version was never opened, so the user's own takes its place again.
+  if (const std::string kept = jsonStr(join, "kept_copy");
+      !kept.empty() && !reamesh_put_back(jsonStr(join, "dir").c_str(), kept.c_str()))
+    ownVersionKept(join);
   g_mode = Mode::Idle;
   g_redial.reset();
   g_hostFolderVars.reset();
@@ -8498,6 +8511,12 @@ static bool projectInFront(const std::string& path) {
   return now == path || fs::equivalent(fsPath(now), fsPath(path), ec);
 }
 
+// Whether REAPER has just opened this file. Cancel at its question about unsaved
+// changes leaves the project that was in front, which is somebody's own: a session
+// that went on with it would write the host's tracks and notes into it. So both have
+// to say yes, the path, and that a project was loaded at all.
+static bool projectOpened(const std::string& path) { return projectInFront(path) && projectLoaded(); }
+
 // Open the finished download in REAPER (Downloading -> ClientActive). In
 // no-FX mode a stripped sibling copy is written and opened instead: the
 // downloaded original stays byte-identical so this peer can still serve it to
@@ -8591,6 +8610,11 @@ static void openDownloadedProject(std::string path) {
   if (restore && !swapOriginalBack(fsPath(path)))
     logEvent("copy_not_saved", json::object(),
              "couldn't update your copy of the project: the file is read-only or in use");
+  if (!projectOpened(path)) {
+    g_applyingRemote = g_openingProject = false;
+    leaveSession("open_copy_failed", json::object(), "the project was not opened, so you left the session");
+    return;
+  }
   // The loaded project IS the owner's state; baseline it so the load is
   // never diffed as a burst of local edits.
   g_groupNamesAt = -1;  // different project: the cached group names are stale
@@ -8625,11 +8649,7 @@ static void openDownloadedProject(std::string path) {
            g_noFx ? "connected without effects in view-only mode"
                   : "connected. You can edit live, but the session owner wins conflicts");
   noteHostReaperMismatch();
-  if (const std::string rel = jsonStr(st, "kept_copy"); !rel.empty()) {
-    const std::string kept = fsUtf8((fsPath(jsonStr(st, "dir")) / fsPath(rel)).make_preferred());
-    logEvent("own_version_kept", {{"path", kept}},
-             "your copy had changes the host doesn't have. It was kept as " + kept);
-  }
+  if (!jsonStr(st, "kept_copy").empty()) ownVersionKept(st);
 }
 
 // A download is whole and its plugins are accepted. A linked copy changes only

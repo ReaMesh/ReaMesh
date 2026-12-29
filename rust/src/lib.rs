@@ -4590,6 +4590,29 @@ fn keep_own_version(dir: &Path, project_file: &str, files: &[FileMeta]) -> Resul
     }
 }
 
+/// Undo `keep_own_version` after a join whose project was never opened: `kept` is
+/// what that returned. False = it stays in the backup folder, because it can't be
+/// moved or its place holds something that isn't the session's file.
+fn put_own_version_back(dir: &Path, kept: &str) -> bool {
+    let mut parts = kept.splitn(3, '/');
+    let (Some(BACKUP_DIR), Some(stamp), Some(project_file)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let path = dir.join(project_file);
+    let base = read_link(dir).map(|l| l.hash).unwrap_or_default();
+    if path.exists() && !project_file_agrees(dir, project_file, &base, &[]) {
+        return false;
+    }
+    if let Err(e) = rename_patiently(&dir.join(kept), &path) {
+        eprintln!("[reamesh] can't put {kept} back: {e}");
+        return false;
+    }
+    // The folders made for it, unless there is more in them.
+    let root = dir.join(BACKUP_DIR);
+    let _ = fs::remove_dir(root.join(stamp)).and_then(|_| fs::remove_dir(root));
+    true
+}
+
 /// Put a finished download into its linked folder. Everything so far went to
 /// temp files beside the old ones, so a download that breaks off leaves the copy
 /// as it was and reads as a pending update. Here the old files go to the backup
@@ -9256,6 +9279,57 @@ mod transfer_safety_tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Going back into a session was cancelled at REAPER's question, or before.
+    #[test]
+    fn an_own_version_goes_back_when_nothing_was_opened() {
+        let owner = PeerId::random();
+        let dir = linked_folder("back", &owner, b"as the session left it");
+        let file = dir.join("Song.rpp");
+        let host = blake3::hash(b"the host's").to_hex().to_string();
+        let backups = || fs::read_dir(dir.join(BACKUP_DIR)).map_or(0, |d| d.count());
+        // `landed`: what is there by then, the host's version or nothing yet.
+        let join = |landed: Option<&[u8]>| {
+            fs::write(&file, b"my own").unwrap();
+            let kept = keep_own_version(&dir, "Song.rpp", &[meta("Song.rpp", 10, &host)]).unwrap().expect("not kept");
+            let mut l = read_link(&dir).unwrap();
+            l.hash = host.clone();
+            write_link(&dir, &l).unwrap();
+            if let Some(bytes) = landed {
+                fs::write(&file, bytes).unwrap();
+            }
+            kept
+        };
+        for landed in [None, Some(&b"the host's"[..])] {
+            let kept = join(landed);
+            assert!(put_own_version_back(&dir, &kept));
+            assert_eq!((fs::read(&file).unwrap(), backups()), (b"my own".to_vec(), 0));
+            assert!(!put_own_version_back(&dir, &kept), "once");
+        }
+        // Saved there in the meantime: that is newer, and both stay.
+        let kept = join(Some(b"saved meanwhile"));
+        assert!(!put_own_version_back(&dir, &kept));
+        assert_eq!((fs::read(&file).unwrap(), fs::read(dir.join(&kept)).unwrap()), (b"saved meanwhile".to_vec(), b"my own".to_vec()));
+        for wrong in ["", "Song.rpp", "Media/1/Song.rpp", BACKUP_DIR] {
+            assert!(!put_own_version_back(&dir, wrong), "{wrong}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_peer_is_dialed_in_the_lan_first() {
+        let (a, b) = (PeerId::random(), PeerId::random());
+        let at = |addr: &str| addr.parse::<Multiaddr>().unwrap();
+        let mut found = vec![
+            (a, at("/ip4/100.115.156.120/tcp/4001")),
+            (b, at("/ip4/100.64.0.9/tcp/4001")),
+            (a, at("/ip4/10.0.0.203/tcp/4001")),
+            (a, at("/ip4/10.0.0.203/udp/4001/quic-v1")),
+        ];
+        let sorted = [found[2].clone(), found[3].clone(), found[0].clone(), found[1].clone()];
+        lan_first(&mut found, &[]);
+        assert_eq!(found, sorted);
+    }
+
     #[test]
     fn hidden_folders_stay_out_of_every_manifest() {
         let root = std::env::temp_dir().join(format!("reamesh-hidden-{}", std::process::id()));
@@ -10547,6 +10621,17 @@ pub extern "C" fn reamesh_note_local_project(handle: *mut Reamesh) {
     }
     let r = unsafe { &*handle };
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| r.note_local_project()));
+}
+
+/// The join is over and its project was never opened: the user's own version of the
+/// copy, `kept_copy` in the status, goes back to its place in `dir`. Call it after
+/// `reamesh_shutdown`. False = it stays where it is.
+#[unsafe(no_mangle)]
+pub extern "C" fn reamesh_put_back(dir: *const c_char, kept: *const c_char) -> bool {
+    let (Some(dir), Some(kept)) = (cstr_arg(dir), cstr_arg(kept)) else {
+        return false;
+    };
+    std::panic::catch_unwind(|| put_own_version_back(Path::new(&dir), &kept)).unwrap_or(false)
 }
 
 /// Dial a nearby host from an address hint (see `Reamesh::dial_hint`).
