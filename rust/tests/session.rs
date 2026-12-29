@@ -1463,6 +1463,8 @@ fn moderation_ban_refuses_rejoin_until_revoked() {
         o.as_array().unwrap().iter().any(|p| p["id"] == victim.as_str() && p["name"] == "Banned Bob")
     }));
 
+    assert!(bystander.linked_to(&victim));
+
     assert!(owner.moderate(&victim, true), "owner ban refused");
     let ended = wait_until(Duration::from_secs(10), || {
         let s: Value = serde_json::from_str(&client.status_json()).unwrap();
@@ -1483,6 +1485,8 @@ fn moderation_ban_refuses_rejoin_until_revoked() {
     });
     assert!(learned, "bystander never received the ban table: {:?}", bystander.banned_peers());
     assert_eq!(owner.banned_peers(), vec![victim.clone()]);
+    // An open connection would go on passing the session's messages along.
+    assert!(wait_until(Duration::from_secs(6), || !bystander.linked_to(&victim)), "still connected");
 
     // The ban table names the device, with the name it had.
     let bans: Value = serde_json::from_str(&reamesh::bans_json()).unwrap();

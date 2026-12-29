@@ -3050,6 +3050,12 @@ impl Reamesh {
         self.cmd_tx.send(Command::ShareMarker { name, pos }).is_ok()
     }
 
+    /// Test hook: whether a connection to this peer is open.
+    #[doc(hidden)]
+    pub fn linked_to(&self, peer: &str) -> bool {
+        self.shared.links.lock().unwrap().keys().any(|p| p.to_string() == peer)
+    }
+
     /// Owner-side moderation: make `peer_id` leave the session now (`ban` =
     /// false: a kick, it may rejoin at once) or keep it out for BAN_DURATION
     /// (`ban` = true). The ban lands in the process-global table immediately
@@ -8220,6 +8226,13 @@ async fn run_network(
                                         }
                                     };
                                     if changed {
+                                        // Messages are still passed on over a
+                                        // connection that is open already, so
+                                        // it goes too, like the host's.
+                                        let at = Instant::now() + Duration::from_millis(1500);
+                                        let new = live.iter().filter_map(|id| id.parse::<PeerId>().ok());
+                                        ban_disconnects
+                                            .extend(new.filter(|p| !blacklisted.contains(p)).map(|p| (p, at)));
                                         sync_blacklist(&mut swarm, &mut blacklisted, &live);
                                         shared.peers_info.lock().unwrap().retain(|id, _| !live.contains(id));
                                     }
