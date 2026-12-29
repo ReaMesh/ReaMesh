@@ -561,15 +561,12 @@ void dropLater(Node& n, double at) {
 }
 
 void sweepDoomed(double t) {
-  for (auto it = g_doomed.begin(); it != g_doomed.end();) {
-    if (t < it->at) {
-      ++it;
-      continue;
-    }
-    it->parent->RemoveVisual(it->v.Get());
-    g_dirty = true;
-    it = g_doomed.erase(it);
-  }
+  // All in one go: a project that has finished loading drops thousands at once.
+  std::erase_if(g_doomed, [t](const Doomed& d) {
+    if (t < d.at) return false;
+    d.parent->RemoveVisual(d.v.Get());
+    return g_dirty = true;
+  });
 }
 
 void bindMove(Node& n, double t) {

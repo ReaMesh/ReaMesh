@@ -2355,6 +2355,9 @@ void setRecordings(const std::vector<Recording>& recs) {
 void setMarks(const std::vector<Mark>& marks) {
   if (!g_attached) return;
   @autoreleasepool {
+    // One around all: on its own, every change below would go to the screen
+    // server by itself, which takes seconds for thousands of marks.
+    [CATransaction begin];
     std::map<std::string, const Mark*> want;
     for (const Mark& m : marks)
       if (!m.item.empty()) want.emplace(m.item, &m);
@@ -2397,6 +2400,7 @@ void setMarks(const std::vector<Mark>& marks) {
     // items without touching anything the observer's cheap check watches.
     if (!g_marks.empty()) g_marksDirty = true;
     if (g_marksDirty) glue();
+    [CATransaction commit];
   }
 }
 

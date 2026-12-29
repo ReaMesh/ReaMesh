@@ -45,6 +45,7 @@
 #define REAPERAPI_WANT_DeleteTrack
 #define REAPERAPI_WANT_PreventUIRefresh
 #define REAPERAPI_WANT_guidToString
+#define REAPERAPI_WANT_stringToGuid
 #define REAPERAPI_WANT_SetOnlyTrackSelected
 #define REAPERAPI_WANT_SetTrackSelected
 #define REAPERAPI_WANT_CountSelectedTracks
@@ -2256,11 +2257,16 @@ static std::string trackStringAttr(MediaTrack* tr, const char* parm) {
   return p ? std::string(p) : std::string();
 }
 
+// The searches below compare the raw GUIDs first: writing each out as text to
+// compare that takes ten times as long.
 static MediaTrack* findTrackByGuid(const std::string& guid) {
+  GUID want{};
+  stringToGuid(guid.c_str(), &want);
   const int n = CountTracks(nullptr);
   for (int i = 0; i < n; ++i) {
     MediaTrack* tr = GetTrack(nullptr, i);
-    if (trackGuid(tr) == guid) return tr;
+    const GUID* g = GetTrackGUID(tr);
+    if (g && memcmp(g, &want, sizeof(GUID)) == 0 && trackGuid(tr) == guid) return tr;
   }
   return nullptr;
 }
@@ -2289,14 +2295,102 @@ static std::string itemGuid(MediaItem* item) {
   return buf;
 }
 
-static MediaItem* findItemByGuid(const std::string& guid) {
+// itemGuid() formats with sprintf on every call, which adds up over thousands
+// of items per capture. Cached per item pointer and validated against the
+// item's raw GUID bytes on every use, so a recycled pointer or a changed GUID
+// misses; a miss goes through itemGuid() itself, so the string is identical.
+static std::string itemGuidCached(MediaItem* item) {
+  struct Entry {
+    GUID raw;
+    std::string str;
+  };
+  static std::unordered_map<const void*, Entry> cache;
+  const GUID* g = static_cast<const GUID*>(GetSetMediaItemInfo(item, "GUID", nullptr));
+  if (!g) return itemGuid(item);
+  auto it = cache.find(item);
+  if (it != cache.end() && memcmp(&it->second.raw, g, sizeof(GUID)) == 0) return it->second.str;
+  if (cache.size() > 100000) cache.clear();  // deleted items leave entries behind
+  Entry& e = cache[item];
+  e.raw = *g;
+  e.str = itemGuid(item);
+  return e.str;
+}
+
+using ItemsByGuid = std::unordered_map<std::string, MediaItem*>;
+
+static MediaItem* scanForItem(const std::string& guid) {
+  GUID want{};
+  stringToGuid(guid.c_str(), &want);
   const int n = CountMediaItems(nullptr);
   for (int i = 0; i < n; ++i) {
     MediaItem* item = GetMediaItem(nullptr, i);
-    if (itemGuid(item) == guid) return item;
+    const auto* g = static_cast<const GUID*>(GetSetMediaItemInfo(item, "GUID", nullptr));
+    if (g && memcmp(g, &want, sizeof(GUID)) == 0 && itemGuid(item) == guid) return item;
   }
   return nullptr;
 }
+
+// As in the search, the first of two with the same GUID.
+static void addAllItems(ItemsByGuid& out) {
+  const int n = CountMediaItems(nullptr);
+  out.reserve(static_cast<size_t>(n));
+  for (int i = 0; i < n; ++i) {
+    MediaItem* item = GetMediaItem(nullptr, i);
+    out.emplace(itemGuidCached(item), item);
+  }
+}
+
+// After this many searches in a row, reading all items at once is cheaper.
+static constexpr int kItemScans = 4;
+
+// While one of these is around, items are found without searching the project
+// for each: for writing many in a row. Only around code that creates and deletes
+// items through applyItem and replaces no track: whatever else rebuilds items
+// leaves the pointers in here dead.
+class ItemRun {
+ public:
+  ItemRun() : outer_(open_) {
+    if (!outer_) open_ = this;
+  }
+  ~ItemRun() {
+    if (!outer_) open_ = nullptr;
+  }
+  ItemRun(const ItemRun&) = delete;
+  ItemRun& operator=(const ItemRun&) = delete;
+
+  static MediaItem* find(const std::string& guid) {
+    if (!open_ || !open_->ready()) return scanForItem(guid);
+    const auto it = open_->items_.find(guid);
+    return it == open_->items_.end() ? nullptr : it->second;
+  }
+  // An item was created, or got a chunk, which carries its GUID.
+  static void wrote(const std::string& guid, MediaItem* item) {
+    if (!open_ || !open_->all_) return;
+    const std::string now = itemGuid(item);
+    if (now != guid) open_->items_.erase(guid);
+    open_->items_[now] = item;
+  }
+  static void deleted(const std::string& guid) {
+    if (open_) open_->items_.erase(guid);
+  }
+
+ private:
+  bool ready() {
+    if (!all_ && ++scans_ > kItemScans) {
+      addAllItems(items_);
+      all_ = true;
+    }
+    return all_;
+  }
+
+  static inline ItemRun* open_ = nullptr;
+  ItemRun* const outer_;
+  ItemsByGuid items_;
+  int scans_ = 0;
+  bool all_ = false;
+};
+
+static MediaItem* findItemByGuid(const std::string& guid) { return ItemRun::find(guid); }
 
 static fs::path projectDir() {
   return fsPath(g_sessionProjectPath).parent_path();
@@ -3320,27 +3414,6 @@ static unsigned sweepBucketOf(const std::string& guid) {
   uint64_t h = 0xcbf29ce484222325ull;
   for (unsigned char c : guid) h = (h ^ c) * 0x100000001b3ull;
   return static_cast<unsigned>(h % kSweepBuckets);
-}
-
-// itemGuid() formats with sprintf on every call, which adds up over thousands
-// of items per capture. Cached per item pointer and validated against the
-// item's raw GUID bytes on every use, so a recycled pointer or a changed GUID
-// misses; a miss goes through itemGuid() itself, so the string is identical.
-static std::string itemGuidCached(MediaItem* item) {
-  struct Entry {
-    GUID raw;
-    std::string str;
-  };
-  static std::unordered_map<const void*, Entry> cache;
-  const GUID* g = static_cast<const GUID*>(GetSetMediaItemInfo(item, "GUID", nullptr));
-  if (!g) return itemGuid(item);
-  auto it = cache.find(item);
-  if (it != cache.end() && memcmp(&it->second.raw, g, sizeof(GUID)) == 0) return it->second.str;
-  if (cache.size() > 100000) cache.clear();  // deleted items leave entries behind
-  Entry& e = cache[item];
-  e.raw = *g;
-  e.str = itemGuid(item);
-  return e.str;
 }
 
 static Snapshot snapshotProject(bool withPrints = true) {
@@ -5076,6 +5149,7 @@ static void writeItemChunk(MediaItem* item, const std::string& guid, const std::
   const std::string local = dirs.empty() ? chunk : spellPathsForDisk(chunk, fsPath(dirs.front()));
   setObjectStateChunk(item, absolutizeChunkFiles(local, dirs.empty() ? "" : dirs.front()));
   if (!itemChunkHasColor(chunk)) SetMediaItemInfo_Value(item, "I_CUSTOMCOLOR", 0.0);
+  ItemRun::wrote(guid, item);
 }
 
 static void applyItem(const std::string& guid, const json& fields, bool freshMedia = false) {
@@ -5095,6 +5169,7 @@ static void applyItem(const std::string& guid, const json& fields, bool freshMed
   MediaItem* item = findItemByGuid(guid);
   if (!jsonBool(fields, "present", true)) {
     if (item) DeleteTrackMediaItem(GetMediaItem_Track(item), item);
+    ItemRun::deleted(guid);
     g_placeholders.erase(guid);  // the owner removed it: nothing left to stand in for
     g_peakJobs.erase(guid);
     return;
@@ -5559,6 +5634,7 @@ static void applyChangeset(const json& changeset) {
 
   if (changeset.contains("items") && changeset["items"].is_object()) {
     const json& items = changeset["items"];
+    const ItemRun run;
     for (auto it = items.begin(); it != items.end(); ++it) {
       const std::string& guid = it.key();
       json fields = it.value();
@@ -5940,7 +6016,7 @@ static void processDeferredItems() {
   });
   g_applyingRemote = true;
   freezeUI();
-  for (const DeferredItem& d : ready) {
+  for (const ItemRun run; const DeferredItem& d : ready) {
     try {
       applyItem(d.guid, d.fields, /*freshMedia=*/true);
     } catch (const std::exception& e) {
@@ -6150,6 +6226,7 @@ static void restoreAllItemTints() {
   if (inSession) flushLocalEdits();
   g_applyingRemote = true;
   Written written;
+  const ItemRun run;
   for (const auto& [guid, rec] : g_itemTints) {
     written.items.insert(guid);
     if (MediaItem* it = findItemByGuid(guid))
@@ -6272,6 +6349,7 @@ static void reconcileItemTints() {
 
   flushLocalEdits();
   g_applyingRemote = true;
+  const ItemRun run;
   // Tint items newly locked by a peer (or freshly un-tinted by a remote apply,
   // which dropped their record so we re-stash the current real color), and
   // enforce the safety cap on a tint that has lingered too long.
@@ -6343,6 +6421,7 @@ static void revertLockedItemEdits(Snapshot& snap) {
 
   bool reverted = false;
   g_applyingRemote = true;
+  const ItemRun run;
   for (const std::string& guid : pinned) {
     auto base = g_snapshot.items.find(guid);
     if (base == g_snapshot.items.end()) continue;  // not a synced item we baseline
@@ -8860,7 +8939,9 @@ static bool cursorTimeAxis(double* t0, double* spp) {
 }
 
 // The same for items.
-static std::map<std::string, MediaItem*> g_cursorItems;
+static ItemsByGuid g_cursorItems;
+static int g_cursorItemScans = 0;
+static int g_cursorItemsAll = -1;  // once all are in there: how many the project had
 static int g_cursorItemsStamp = -1;
 
 static MediaTrack* cursorTrack(const std::string& guid) {
@@ -8883,14 +8964,23 @@ static MediaItem* cursorItem(const std::string& guid) {
   const int stamp = GetProjectStateChangeCount(nullptr);
   if (stamp != g_cursorItemsStamp) {
     g_cursorItems.clear();
+    g_cursorItemScans = 0;
+    g_cursorItemsAll = -1;
     g_cursorItemsStamp = stamp;
   }
   auto it = g_cursorItems.find(guid);
   if (it != g_cursorItems.end() && (!it->second || ValidatePtr2(nullptr, it->second, "MediaItem*")))
     return it->second;
-  MediaItem* hit = findItemByGuid(guid);
-  g_cursorItems[guid] = hit;
-  return hit;
+  if (it == g_cursorItems.end()) {
+    // A project that is still loading has a mark on every item.
+    if (g_cursorItemsAll < 0 && ++g_cursorItemScans > kItemScans) {
+      addAllItems(g_cursorItems);
+      g_cursorItemsAll = CountMediaItems(nullptr);
+      return g_cursorItems.emplace(guid, nullptr).first->second;
+    }
+    if (g_cursorItemsAll == CountMediaItems(nullptr)) return g_cursorItems[guid] = nullptr;
+  }
+  return g_cursorItems[guid] = findItemByGuid(guid);
 }
 
 static bool cursorItemSpan(const char* guid, double* t0, double* t1, double* y, double* h,

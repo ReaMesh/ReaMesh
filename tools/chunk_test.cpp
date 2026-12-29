@@ -279,6 +279,7 @@ static std::vector<Project*> open;
 static Project* saving = nullptr;
 static std::vector<Track*> tracks;
 static int changes = 1;
+static int itemsRead = 0;  // through GetMediaItem, which walks the project
 
 // The tempo, 120 before the first marker, and the ticks of a MIDI take.
 struct Tempo {
@@ -457,6 +458,26 @@ static void install() {
   };
   GetTrackGUID = [](MediaTrack* t) { return &reinterpret_cast<Track*>(t)->guid; };
   guidToString = [](const GUID* g, char* buf) { strcpy(buf, text(*g).c_str()); };
+  stringToGuid = [](const char* str, GUID* g) {
+    *g = {};
+    for (const Track* t : tracks) {
+      if (text(t->guid) == str) *g = t->guid;
+      for (const Item* i : t->items)
+        if (text(i->guid) == str) *g = i->guid;
+    }
+  };
+  CountMediaItems = [](ReaProject*) {
+    int n = 0;
+    for (const Track* t : tracks) n += (int)t->items.size();
+    return n;
+  };
+  GetMediaItem = [](ReaProject*, int i) -> MediaItem* {
+    for (const Track* t : tracks) {
+      if (i < (int)t->items.size()) return ++itemsRead, reinterpret_cast<MediaItem*>(t->items[i]);
+      i -= (int)t->items.size();
+    }
+    return nullptr;
+  };
   CountTrackMediaItems = [](MediaTrack* t) { return (int)reinterpret_cast<Track*>(t)->items.size(); };
   GetTrackMediaItem = [](MediaTrack* t, int i) {
     const auto& items = reinterpret_cast<Track*>(t)->items;
@@ -2738,6 +2759,119 @@ int main() {
     fk::loadFile(&copy);
     notesTick();
     assert(filed() == std::set<std::string>{a} && noteRows().size() == 1);
+    fk::open.clear();
+  }
+
+  // Items by GUID: one is searched for; in a run of many the project is read once.
+  {
+    namespace fk = fakenotes;
+    fk::install();
+    fk::Project one;
+    fk::open = {&one};
+    fk::Track t1{fk::guid(0x100)}, t2{fk::guid(0x200), 72};
+    fk::tracks = {&t1, &t2};
+    fk::Source kick{"kick.wav"};
+    std::vector<fk::Item*> items;
+    for (unsigned i = 0; i < 200; ++i) items.push_back(fk::add(i % 2 ? &t2 : &t1, 0x1000 + i, i, 1, 0x5000 + i, 0, &kick));
+    const auto handle = [](fk::Item* i) { return reinterpret_cast<MediaItem*>(i); };
+    const auto name = [](const fk::Item* i) { return fk::text(i->guid); };
+    const auto read = [&](const auto& work) {
+      fk::itemsRead = 0;
+      work();
+      return fk::itemsRead;
+    };
+    assert(findTrackByGuid(fk::text(t2.guid)) == reinterpret_cast<MediaTrack*>(&t2) && !findTrackByGuid(fk::text(fk::guid(0x300))));
+    assert(!findItemByGuid(fk::text(fk::guid(0x999))) && !findItemByGuid(""));
+    assert(read([&] { for (fk::Item* i : items) assert(findItemByGuid(name(i)) == handle(i)); }) > 200 * 50);
+    {
+      const ItemRun run;
+      assert(read([&] { for (fk::Item* i : items) assert(findItemByGuid(name(i)) == handle(i)); }) <= 200 * (kItemScans + 1));
+      // Created, given another GUID by its chunk, and deleted on the way.
+      fk::Item* fresh = fk::add(&t1, 0x2000, 300, 1, 0x6000, 0, &kick);
+      assert(!findItemByGuid(name(fresh)));
+      ItemRun::wrote(name(fresh), handle(fresh));
+      assert(findItemByGuid(name(fresh)) == handle(fresh));
+      const std::string before = name(items[3]);
+      items[3]->guid = fk::guid(0x2003);
+      ItemRun::wrote(before, handle(items[3]));
+      assert(!findItemByGuid(before) && findItemByGuid(name(items[3])) == handle(items[3]));
+      const std::string gone = name(items[5]);
+      fk::remove(items[5]);
+      ItemRun::deleted(gone);
+      assert(!findItemByGuid(gone));
+      {
+        // One inside another uses what is there.
+        const ItemRun inner;
+        assert(read([&] { assert(findItemByGuid(name(items[7])) == handle(items[7])); }) == 0);
+      }
+      assert(read([&] { assert(findItemByGuid(name(items[9])) == handle(items[9])); }) == 0);
+    }
+    // Afterwards nothing of it is used any more.
+    fk::remove(items[7]);
+    assert(!findItemByGuid(name(items[7])) && findItemByGuid(name(items[9])) == handle(items[9]));
+
+    // For the marks and outlines: read once until the project changes.
+    ++fk::changes;
+    assert(read([&] {
+      for (int pass = 0; pass < 3; ++pass)
+        for (fk::Item* i : items) assert(cursorItem(name(i)) == (i == items[5] || i == items[7] ? nullptr : handle(i)));
+    }) <= 200 * (kItemScans + 2));
+    fk::Item* late = fk::add(&t2, 0x2100, 400, 1, 0x7000, 0, &kick);
+    assert(cursorItem(name(late)) == handle(late));
+    fk::remove(late);
+    assert(!cursorItem(name(late)));
+    fk::open.clear();
+  }
+
+  // Where REAPER draws the buttons of the items right below the ruler.
+  {
+    namespace fk = fakenotes;
+    fk::install();
+    fk::Project one;
+    fk::open = {&one};
+    fk::Track t1{fk::guid(0x100)}, t2{fk::guid(0x200), 72};
+    fk::tracks = {&t1, &t2};
+    fk::Source kick{"kick.wav"};
+    fk::load(&one);
+    notesTick();
+    fk::Item* a = fk::add(&t1, 1, 1, 3, 0x10, 0, &kick);
+    fk::add(&t1, 2, 6, 0.2, 0x20, 0, &kick);  // no room for one
+    fk::add(&t1, 3, 7, 0.5, 0x30, 0, &kick);
+    fk::add(&t1, 4, 9, 3, 0x40, 0, &kick);  // right of the view
+    fk::add(&t2, 5, 1, 3, 0x50, 0, &kick);
+    const auto buttons = [](double t0, double w = 800, double h = 40) {
+      std::vector<note_slips::Rect> out;
+      readNoteButtons(t0, 0.01, w, h, &out);
+      return out;
+    };
+    using Rects = std::vector<note_slips::Rect>;
+    assert((buttons(0) == Rects{{100, 0, 80, 15}, {700, 0, 50, 15}}));
+    // They stay in view as long as the item is.
+    assert((buttons(2) == Rects{{0, 0, 80, 15}, {500, 0, 50, 15}, {700, 0, 80, 15}}));
+    assert((buttons(3.5, 100) == Rects{{0, 0, 50, 15}}) && buttons(3.8, 100).empty());
+    // Scrolled down, the next track's; under a pinned one there are none.
+    t1.y = -72, t2.y = 0;
+    assert((buttons(0) == Rects{{100, 0, 80, 15}}));
+    t1.y = -60, t2.y = 12;
+    assert((buttons(0) == Rects{{100, 12, 80, 15}}));
+    // Which ones are pinned is asked four times a second.
+    const auto pin = [&](bool on) {
+      t1.pinned = on;
+      std::this_thread::sleep_for(std::chrono::milliseconds(260));
+    };
+    t1.y = 0, t2.y = 24;
+    assert(buttons(0).size() == 3);
+    pin(true);
+    assert(buttons(0).size() == 2);
+    pin(false);
+    t2.y = 72;
+    // Drawn into the item, or not at all.
+    a->y = 0, a->h = 70;
+    assert(buttons(0).size() == 1);
+    a->y = 15, a->h = 53, a->laneHidden = true;
+    assert(buttons(0).size() == 1);
+    t1.shown = false;
+    assert(buttons(0).empty());
     fk::open.clear();
   }
 
