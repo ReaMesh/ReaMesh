@@ -16,7 +16,7 @@ import { MAX_RELAYS, parseRelayCode, relayHost } from "@/lib/relay";
 import { clearRelayLink, useRelayLink } from "@/lib/relayLink";
 import { addRelay, useRelays } from "@/lib/relays";
 
-// Asks before a relay code that arrived as a link goes into Settings → Relay.
+// Asks before a relay code that arrived as a link goes into Settings → Network.
 // A link can come from anywhere, so it is never added on its own: the dialog
 // names the relay and where it is, and only Add stores it.
 export function RelayLinkDialog({ hosting }: { hosting: boolean }) {

@@ -67,7 +67,7 @@ discovery doesn't work, use an invite code. An invite code is valid only while
 that hosting session is running.
 
 To work together over the internet without a VPN, run your own relay
-(`reamesh-relay`) and paste its relay code in Settings → Relay. There is no
+(`reamesh-relay`) and paste its relay code in Settings → Network. There is no
 public relay. While you host, the invite code also names your relay (never its
 access key), so guests set nothing up. Computers connect directly when they
 can, punching through NATs where possible, and use the relay only when that

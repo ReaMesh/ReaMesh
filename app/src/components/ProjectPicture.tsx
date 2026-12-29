@@ -12,6 +12,7 @@ import {
 import {
   BAR,
   Box,
+  CAMERA_MS,
   GLIDE,
   Grid,
   H,
@@ -32,6 +33,7 @@ import {
   companions,
   rowTop,
   useCameraMove,
+  useSettled,
   useSize,
   type Pt,
 } from "@/components/ProjectParts";
@@ -231,12 +233,15 @@ export function ProjectPicture({
   phase,
   me,
   tile,
+  still = false,
   className,
 }: {
   phase: Phase;
   me: Profile;
   /** The R's tile, while the picture has one. */
   tile?: Ref<HTMLDivElement>;
+  /** It opens as things stand, the R in its place instead of on its way there. */
+  still?: boolean;
   className?: string;
 }) {
   const [ref, size] = useSize();
@@ -261,6 +266,7 @@ export function ProjectPicture({
 
   const there = phase !== "locate" && phase !== "open";
   const tileIn = phase !== "locate" && phase !== "install";
+  const tileRests = useSettled(tileIn, CAMERA_MS) === tileIn;
   const windowBottom = camera.y + WINDOW_H * scale;
   const windowMiddle = camera.y + ((WINDOW_H - STRIP) / 2) * scale;
 
@@ -357,7 +363,7 @@ export function ProjectPicture({
         transition={{ duration: 0.4 }}
       />
 
-      <AnimatePresence>
+      <AnimatePresence initial={!still}>
         {!inside && (
           <motion.div
             key="tile"
@@ -372,7 +378,12 @@ export function ProjectPicture({
               scale: 1,
             }}
             exit={{ opacity: 0, scale: 1.5, transition: { duration: 0.3, ease: "easeOut" } }}
-            transition={{ type: "spring", stiffness: 210, damping: 22, opacity: { duration: 0.2 } }}
+            transition={
+              // It only travels into REAPER or out of it, not when the picture is measured or resized.
+              still && tileRests
+                ? { duration: 0 }
+                : { type: "spring", stiffness: 210, damping: 22, opacity: { duration: 0.2 } }
+            }
           >
             <RMark height={MARK_H} />
           </motion.div>

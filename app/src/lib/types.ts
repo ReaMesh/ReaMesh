@@ -287,7 +287,7 @@ export interface RelayStatus {
   reason: string;
 }
 
-/** Outcome of Settings → Relay → Test, keyed by the request's id. */
+/** Outcome of a relay's test in Settings → Network, keyed by the request's id. */
 export interface RelayTest {
   id: string;
   peer: string;

@@ -10,6 +10,7 @@ import {
   type MotionValue,
   type Transition,
 } from "motion/react";
+import { createLucideIcon } from "lucide-react";
 import { isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
@@ -236,10 +237,10 @@ export const STRIP = 24;
 export const WINDOW_H = RULER + 6 * ROW;
 
 const CAMERA = { type: "spring", stiffness: 130, damping: 23, mass: 0.9 } as const;
-const CAMERA_MS = 900;
+export const CAMERA_MS = 900;
 
 /** `value` once it has stood for `ms`; the one before until then. */
-function useSettled<T>(value: T, ms: number): T {
+export function useSettled<T>(value: T, ms: number): T {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
     const id = setTimeout(() => setSettled(value), ms);
@@ -326,6 +327,21 @@ export const companions = (mine: string) => ({ ben: other(BEN, mine), lena: othe
 /** The pointer the extension draws (tools/cursor_glyphs.ts), tip at 0,0. */
 const POINTER =
   "M1.69-.37A1.6 1.6 0 0 0-.37 1.69L4.19 14A1.8 1.8 0 0 0 7.55 14.04L9 10.35A2.4 2.4 0 0 1 10.35 9L14.04 7.55A1.8 1.8 0 0 0 14 4.19Z";
+
+/** The same pointer as a line icon: the line is its white edge. */
+export const PointerIcon = createLucideIcon({
+  name: "peer-pointer",
+  size: 24,
+  node: [
+    [
+      "path",
+      {
+        d: "M3.04 6.55A2.73 2.73 0 0 1 6.55 3.04L19.8 7.95A2.94 2.94 0 0 1 19.86 13.45L15.9 15.01A1.57 1.57 0 0 0 15.01 15.9L13.45 19.86A2.94 2.94 0 0 1 7.95 19.8Z",
+        key: "pointer",
+      },
+    ],
+  ],
+});
 
 /** Dark text on light colours, by the extension's own rule for its tags. */
 function tagInk(hex: string): string {

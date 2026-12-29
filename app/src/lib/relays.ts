@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { MAX_RELAYS, parseRelayCode, type RelayCode } from "./relay";
 import type { RelayAbout } from "./relayInfo";
 
-// The relays configured in Settings → Relay. The backend stores them, every
+// The relays configured in Settings → Network. The backend stores them, every
 // connected extension gets them as `set_relays` (lib/connection.ts) and uses
 // them from its next hosting run on. Outside Tauri the list stays empty.
 

@@ -46,7 +46,7 @@ See [TRANSLATING.md](TRANSLATING.md).
 ## Reporting bugs
 
 Open a GitHub issue with your REAPER version, OS, whether you hosted or
-joined, and the output of **Settings → Copy diagnostics** in the app.
+joined, and the output of **Settings → Help → Copy diagnostics** in the app.
 
 Security issues go through [SECURITY.md](SECURITY.md), not public issues.
 

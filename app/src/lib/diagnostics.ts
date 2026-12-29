@@ -9,7 +9,7 @@ import { getRelays } from "./relays";
 import { PROTO } from "./version";
 
 /** Everything a bug report needs, as plain text: no project data, no names.
- *  For Settings → Copy diagnostics. */
+ *  For Settings → Help. */
 export async function buildDiagnostics(): Promise<string> {
   const version = await getVersion().catch(() => "");
   const status = getReaperStatus();

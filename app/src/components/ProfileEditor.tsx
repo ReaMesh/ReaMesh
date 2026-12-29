@@ -1,10 +1,8 @@
 import type { KeyboardEvent } from "react";
 import { Input } from "@/components/ui/input";
-import { inkFor } from "@/lib/colors";
 import { sendProfile } from "@/lib/connection";
 import { t } from "@/lib/i18n";
 import { PALETTE, announceProfile, saveProfile, useProfile, type Profile } from "@/lib/profile";
-import { initials } from "@/lib/types";
 import { cn, focusRing } from "@/lib/utils";
 
 /** Persist an edit and push it to every connected REAPER and the other
@@ -16,8 +14,8 @@ export function updateProfile(p: Profile) {
 }
 
 // Name field + colour swatches: the body of the Lobby's name card, where the
-// row with your avatar sits right above them. `large` is the first-run setup,
-// where they are the whole step: bigger and centred.
+// row with your avatar sits right above them. `large` is for the first-run setup
+// and Settings, where they stand under a big avatar: bigger and centred.
 export function ProfileFields({
   large,
   autoFocus,
@@ -80,23 +78,6 @@ export function ProfileFields({
           </button>
         ))}
       </div>
-    </div>
-  );
-}
-
-// The Profile section in Settings: your avatar next to the same fields.
-export function ProfileEditor() {
-  const profile = useProfile();
-  return (
-    <div className="flex items-center gap-3.5">
-      <div
-        aria-hidden="true"
-        className="flex size-11 shrink-0 items-center justify-center rounded-full text-[15px] font-semibold transition-colors duration-300 ease-out"
-        style={{ backgroundColor: profile.color, color: inkFor(profile.color) }}
-      >
-        {initials(profile.name)}
-      </div>
-      <ProfileFields />
     </div>
   );
 }

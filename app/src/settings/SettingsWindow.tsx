@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Toaster } from "@/components/ui/sonner";
 import { Settings } from "@/screens/Settings";
@@ -35,6 +36,17 @@ export function SettingsWindow() {
       }
     }, 0);
     return () => clearTimeout(id);
+  }, []);
+
+  useEffect(() => {
+    const uns = [
+      // The main window asked for a topic (lib/settingsTab.ts): show it, not
+      // the sub-screen that was left open.
+      listen("settings-tab", () => setSub(null)),
+      // Installed from the main window: the REAPER topic says so at once.
+      listen("extension-installed", () => refreshStatus()),
+    ];
+    return () => uns.forEach((un) => un.then((f) => f()));
   }, []);
 
   let screen: { key: string; node: React.ReactNode };
