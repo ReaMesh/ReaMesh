@@ -190,17 +190,40 @@ static bool noteLayerWanted() {
   return g_notesShown && std::any_of(rows.begin(), rows.end(), [](const NoteRow& n) { return !n.done; });
 }
 
-static void showNotes(bool show) {
-  if (show == g_notesShown) return;
+// In REAPER's own settings: "1" or "0", with a "!" when it was switched here
+// while no app was there to hear of it.
+static bool g_notesShownUntold = false;
+
+static void showNotes(bool show, bool untold) {
+  if (show != g_notesShown) g_notesFed = false;
+  if (show == g_notesShown && untold == g_notesShownUntold) return;
   g_notesShown = show;
-  g_notesFed = false;
+  g_notesShownUntold = untold;
+  SetExtState("ReaMesh", "show_notes", (std::string(show ? "1" : "0") + (untold ? "!" : "")).c_str(), true);
+}
+
+static void loadNotesShown() {
+  const std::string s = GetExtState("ReaMesh", "show_notes");
+  g_notesShown = s.empty() || s[0] != '0';
+  g_notesShownUntold = s.size() > 1;
+}
+
+static bool tellNotesShown(bool show) {
+  return ctlEvent({{"type", "action"}, {"action", "notes"}, {"show", show}}) > 0;
 }
 
 // The app keeps the setting, so it hears the new value and stores it.
 static void setNotesShown(bool show) {
-  if (show == g_notesShown) return;
-  showNotes(show);
-  ctlEvent({{"type", "action"}, {"action", "notes"}, {"show", show}});
+  if (show != g_notesShown) showNotes(show, !tellNotesShown(show));
+}
+
+// The app sends its setting on every connection. The first time after a switch
+// it couldn't hear of, the newer one here goes to the app instead.
+static void notesShownFromApp(bool show) {
+  if (g_notesShownUntold && show != g_notesShown && tellNotesShown(g_notesShown))
+    showNotes(g_notesShown, false);
+  else
+    showNotes(show, false);
 }
 
 // Which note is being written, and what is known of it so far.

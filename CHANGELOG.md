@@ -26,8 +26,9 @@ arrange view and stays in the app under "done".
   only the author and the host can delete a note.
 - The app lists the project's notes in order, jumps to them and moves them. The host
   can delete all of them or the ones that are done.
-- Notes are saved in the project file and work without a session too. Guests have them
-  in their copy. Anyone who gets the project file can read them.
+- Notes are saved in the project file and work without a session too, and while the app
+  is closed. Guests have them in their copy. Anyone who gets the project file can read
+  them.
 - A project holds up to 300 notes with up to 500 characters each.
 
 Notes replace the ping with a few typed words from 1.4, whose text was gone after a

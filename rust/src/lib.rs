@@ -925,7 +925,8 @@ struct PeerPresence {
 /// Process-wide display profile (name, color hex), set by the ReaMesh app
 /// through the control server (or `reamesh_set_profile`). Global rather than
 /// per-session: it describes the user, not the session, and must survive
-/// host/join/leave cycles.
+/// host/join/leave cycles. Kept on disk too (`profile_path`): a note can be
+/// written in REAPER before the app is opened.
 static PROFILE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
 
 /// One banned peer: the display name it had when banned (for the host's ban
@@ -993,9 +994,45 @@ fn unix_ms_now() -> u64 {
 }
 
 pub fn set_profile(name: &str, color: &str) {
+    let new = clamp_profile(name, color);
+    // Held while writing, so the file ends up with the newest one.
     let mut p = PROFILE.lock().unwrap();
-    p.0 = name.chars().take(64).collect();
-    p.1 = color.chars().take(16).collect();
+    if *p == new {
+        return;
+    }
+    *p = new;
+    if !p.0.is_empty()
+        && let Some(path) = profile_path()
+        && let Err(e) = store_profile_at(&path, &p.0, &p.1)
+    {
+        eprintln!("[reamesh] could not store the profile in {}: {e}", path.display());
+    }
+}
+
+fn clamp_profile(name: &str, color: &str) -> (String, String) {
+    (name.chars().take(64).collect(), color.chars().take(16).collect())
+}
+
+/// Next to the identity file, one for all REAPER instances sharing the folder:
+/// they are the same user. None without a registered identity path.
+fn profile_path() -> Option<PathBuf> {
+    identity_dir().map(|dir| dir.join("reamesh-profile.json"))
+}
+
+/// Written beside and renamed, so another instance never reads half a file.
+fn store_profile_at(path: &Path, name: &str, color: &str) -> std::io::Result<()> {
+    let part = path.with_extension(format!("{}.part", std::process::id()));
+    fs::write(&part, json!({ "name": name, "color": color }).to_string())?;
+    fs::rename(&part, path).inspect_err(|_| {
+        let _ = fs::remove_file(&part);
+    })
+}
+
+fn load_profile_at(path: &Path) -> Option<(String, String)> {
+    let v: JsonValue = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+    let profile = clamp_profile(get("name"), get("color"));
+    (!profile.0.is_empty()).then_some(profile)
 }
 
 /// The local user's live "where am I" state, set by the extension each tick and
@@ -1387,6 +1424,12 @@ pub fn set_identity_path(path: &str) {
     *IDENTITY_LOCK.lock().unwrap() = lock;
     *IDENTITY_PATH.lock().unwrap() = Some(slot);
     *IDENTITY_BASE.lock().unwrap() = Some(path.into());
+    let mut profile = PROFILE.lock().unwrap();
+    if profile.0.is_empty()
+        && let Some(stored) = profile_path().and_then(|p| load_profile_at(&p))
+    {
+        *profile = stored;
+    }
 }
 
 /// The identity file the n-th concurrent instance uses: `base` itself for the
@@ -11639,6 +11682,48 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let d = load_or_create_identity_at(&path);
         assert_ne!(c.public().to_peer_id(), d.public().to_peer_id());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The name and colour a note gets when REAPER runs without the app.
+    #[test]
+    fn profile_is_remembered_across_starts() {
+        let dir = std::env::temp_dir().join(format!("reamesh-profile-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let stored = || load_profile_at(&dir.join("reamesh-profile.json"));
+        let start = || {
+            *PROFILE.lock().unwrap() = Default::default();
+            set_identity_path(dir.join("reamesh-identity.key").to_str().unwrap());
+            PROFILE.lock().unwrap().clone()
+        };
+        let profile = |name: &str, color: &str| (name.to_string(), color.to_string());
+
+        assert_eq!(start(), profile("", ""), "nothing is known before the app was there");
+        set_profile("Lena \"L\" Ö", "#ec4899");
+        assert_eq!(start(), profile("Lena \"L\" Ö", "#ec4899"));
+        // The latest one, and what the app says beats the file.
+        set_profile("Ben", "#22c55e");
+        assert_eq!(stored(), Some(profile("Ben", "#22c55e")));
+        set_profile("Sam", "#22c55e");
+        set_identity_path(dir.join("reamesh-identity.key").to_str().unwrap());
+        assert_eq!(*PROFILE.lock().unwrap(), profile("Sam", "#22c55e"));
+        // An app without a name yet does not wipe the one that is known.
+        set_profile("", "#22c55e");
+        assert_eq!(start(), profile("Sam", "#22c55e"));
+        // Limits hold for the file too, and a broken one is as good as none.
+        let long = json!({ "name": "x".repeat(500), "color": 7 }).to_string();
+        fs::write(dir.join("reamesh-profile.json"), long).unwrap();
+        assert_eq!(start(), profile(&"x".repeat(64), ""));
+        fs::write(dir.join("reamesh-profile.json"), b"{\"name\":").unwrap();
+        assert_eq!(start(), profile("", ""));
+        let left: Vec<_> = fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect();
+        assert!(left.iter().all(|f| !f.to_string_lossy().ends_with(".part")), "{left:?}");
+
+        *PROFILE.lock().unwrap() = Default::default();
+        *IDENTITY_LOCK.lock().unwrap() = None;
+        *IDENTITY_PATH.lock().unwrap() = None;
+        *IDENTITY_BASE.lock().unwrap() = None;
         let _ = fs::remove_dir_all(&dir);
     }
 

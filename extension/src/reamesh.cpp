@@ -132,6 +132,8 @@
 #define REAPERAPI_WANT_GetMediaSourceLength
 #define REAPERAPI_WANT_GetEnvelopeInfo_Value
 // Notes in the arrange (note_ui.h).
+#define REAPERAPI_WANT_GetExtState
+#define REAPERAPI_WANT_SetExtState
 #define REAPERAPI_WANT_GetUserInputs
 #define REAPERAPI_WANT_SetCursorContext
 #define REAPERAPI_WANT_GetCursorPosition
@@ -506,7 +508,8 @@ static bool g_cursorsShown = true;
 // The app's HUD setting, as it last told us (set_hud): only for the toggle
 // action's toolbar state, the HUD itself is the app's.
 static bool g_hudShown = true;
-// The app's "show notes in REAPER" setting (set_notes).
+// The app's "show notes in REAPER" setting (set_notes), remembered here for a
+// REAPER that is used without the app (note_ui.h).
 static bool g_notesShown = true;
 static bool g_cursorShared = true;
 // Last session-ending event, shown by the app as an error toast. Structured
@@ -6034,7 +6037,7 @@ static void cursorStop();
 // Notes in the arrange (note_ui.h).
 static void holdNote();
 static void keepHeldNote();
-static void showNotes(bool show);
+static void notesShownFromApp(bool show);
 static void stickNoteHere();
 static void stickNoteFromApp();
 static void jumpToNote(const std::string& id, bool edit);
@@ -8066,7 +8069,7 @@ static void ctlDispatch(const json& cmd) {
     // App setting: the HUD window at all (for the toggle action's state).
     g_hudShown = jsonBool(cmd, "on", true);
   } else if (c == "set_notes") {
-    showNotes(jsonBool(cmd, "show", true));
+    notesShownFromApp(jsonBool(cmd, "show", true));
   } else if (c == "note_begin") {
     stickNoteFromApp();
   } else if (c == "note_jump" || c == "note_edit") {
@@ -10300,6 +10303,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
   rec->Register("projectconfig", &g_tintLedgerReg);
   rec->Register("projectconfig", &g_notesReg);
   registerNoteHooks(rec);
+  loadNotesShown();
   reamesh_ctl_start();
   return 1;
 }

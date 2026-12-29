@@ -139,9 +139,9 @@ notes.
 Everyone in the session can add, move and tick off notes. Only the author can
 change the text, and only the author and the host can delete a note. Notes are
 saved in the project file, guests' copies included, and work without a session
-too. The app's settings and a REAPER action hide them. On Linux without a
-compositor there are no slips in the arrange view: a new note is typed into a
-small dialog, and the app's list shows the notes.
+too, and while the app is closed. The app's settings and a REAPER action hide
+them. On Linux without a compositor there are no slips in the arrange view: a new
+note is typed into a small dialog, and the app's list shows the notes.
 
 The **chat** is for words without a place in the song. Write from the chat icon
 in the roster or the Chat screen in the app. Whoever joins later gets the last
