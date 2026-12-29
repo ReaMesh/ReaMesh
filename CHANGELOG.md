@@ -116,6 +116,10 @@ With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER f
 - When a host's computer goes to sleep or loses its network, guests notice instead of
   staying in a session without a host. They come back only to that same host, and
   whoever joined with an invite code keeps dialing it while waiting.
+- When the host's computer stood still for a few seconds, guests are back right after
+  it. Before, it could take a minute, or a guest stayed in the session and got no more
+  edits. The same could happen over a slow connection.
+- Someone who leaves right after joining no longer stays in the list for seconds.
 - When a media download breaks off, the session goes on and the project can be edited.
 - REAPER asks to save a session's project when only the others have changed it.
 - An edit that snaps back restores the item completely, with its color.

@@ -32,6 +32,7 @@
 
 mod ctl;
 mod limits;
+mod links;
 mod relay;
 mod relay_list;
 mod talk;
@@ -145,6 +146,11 @@ const PROGRESSIVE_MIN_BYTES: u64 = 16 * 1024 * 1024;
 /// its subscription must not be able to make the owner rebroadcast the whole
 /// doc every tick.
 const FULL_SYNC_MIN_GAP: Duration = Duration::from_secs(3);
+/// How long what the owner sends may wait for a slow or paused connection.
+/// Gossipsub drops it after 5s by default, and as every update builds on the one
+/// before, a guest that misses one takes none of the later ones either. A
+/// guest's own proposals keep the default: REAPER has long gone back by then.
+const OWNER_SEND_PATIENCE: Duration = Duration::from_secs(600);
 /// Soft editing lock (Word/Docs style): whoever edits a field holds it
 /// exclusively for this long after their LAST touch. While a field is held,
 /// edits to it from anyone else are rejected and snap back with a "X is editing
@@ -332,6 +338,9 @@ const OWNER_UNREACHABLE_TIMEOUT: Duration = Duration::from_secs(5);
 const OWNER_SILENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a client redials an owner it has no connection to.
 const OWNER_REDIAL: Duration = Duration::from_secs(1);
+/// How long a beacon from a peer that just left the session is ignored: gossipsub
+/// sends the farewell ahead of what was queued before it.
+const LEFT_QUIET: Duration = Duration::from_secs(2);
 /// A tick this late (they come every 500ms) means the machine slept.
 const TICK_GAP_SLEPT: Duration = Duration::from_secs(3);
 /// How long a joining client waits for the owner to answer the manifest
@@ -2538,7 +2547,7 @@ impl Reamesh {
         {
             let shared = shared.clone();
             runtime.spawn(async move {
-                let (swarm, identity) = match build_swarm() {
+                let (swarm, identity) = match build_swarm(cfg.role) {
                     Ok(v) => v,
                     Err(e) => {
                         let _ = init_tx.send(Err(e.to_string()));
@@ -4856,10 +4865,10 @@ struct Behaviour {
     limits: libp2p::connection_limits::Behaviour,
     ip_limits: relay::IpLimits,
     /// Session-topic gossip: every connection, relayed ones included.
-    gossipsub: gossipsub::Behaviour,
+    gossipsub: links::Greeting,
     /// Lobby gossip (session announces), on LAN connections only: a relayed
     /// or internet connection never carries announces either way.
-    lobby: relay::LanOnly<gossipsub::Behaviour>,
+    lobby: relay::LanOnly<links::Greeting>,
     mdns: Toggle<mdns::tokio::Behaviour>,
     xfer: request_response::cbor::Behaviour<XferRequest, XferResponse>,
     /// Round-trip probe to every connected peer: the only latency signal the
@@ -4901,11 +4910,17 @@ fn session_topic(session_id: &str) -> gossipsub::IdentTopic {
 
 /// The swarm, and the identity it runs under (a relay list entry is signed
 /// with it).
-fn build_swarm() -> anyhow::Result<(Swarm<Behaviour>, libp2p::identity::Keypair)> {
+fn build_swarm(role: Role) -> anyhow::Result<(Swarm<Behaviour>, libp2p::identity::Keypair)> {
     // The per-install persisted keypair when the extension registered one
     // (lasting identity: remembered hosts, tickets that survive a restart), a
     // fresh ephemeral one otherwise (tests spin many peers per process).
-    let identity = identity_keypair();
+    build_swarm_as(identity_keypair(), role)
+}
+
+fn build_swarm_as(
+    identity: libp2p::identity::Keypair,
+    role: Role,
+) -> anyhow::Result<(Swarm<Behaviour>, libp2p::identity::Keypair)> {
     let (dns_cfg, dns_opts) = dns_config();
     let mut swarm = libp2p::SwarmBuilder::with_existing_identity(identity.clone())
         .with_tokio()
@@ -4927,28 +4942,35 @@ fn build_swarm() -> anyhow::Result<(Swarm<Behaviour>, libp2p::identity::Keypair)
         .with_behaviour(|key, relay_client| {
             // Item/FX-chain state chunks ride gossipsub; plugin state blobs
             // (samplers etc.) can be tens of MB.
-            let gs_config = gossipsub::ConfigBuilder::default()
+            let mut gs_config = gossipsub::ConfigBuilder::default();
+            gs_config
                 .max_transmit_size(MAX_GOSSIP_MESSAGE)
-                .protocol_id_prefix(SESSION_GOSSIP_PROTOCOL)
+                .protocol_id_prefix(SESSION_GOSSIP_PROTOCOL);
+            if role == Role::Owner {
+                gs_config.publish_queue_duration(OWNER_SEND_PATIENCE);
+            }
+            let gs_config = gs_config
                 .build()
                 .map_err(std::io::Error::other)?;
-            let gossipsub = gossipsub::Behaviour::new(
-                gossipsub::MessageAuthenticity::Signed(key.clone()),
-                gs_config,
-            )
-            .map_err(std::io::Error::other)?;
+            let gossipsub = links::Greeting::new(
+                gossipsub::Behaviour::new(
+                    gossipsub::MessageAuthenticity::Signed(key.clone()),
+                    gs_config,
+                )
+                .map_err(std::io::Error::other)?,
+            );
             // Announces are a few hundred bytes.
             let lobby_config = gossipsub::ConfigBuilder::default()
                 .max_transmit_size(64 * 1024)
                 .build()
                 .map_err(std::io::Error::other)?;
-            let lobby = relay::LanOnly::new(
+            let lobby = relay::LanOnly::new(links::Greeting::new(
                 gossipsub::Behaviour::new(
                     gossipsub::MessageAuthenticity::Signed(key.clone()),
                     lobby_config,
                 )
                 .map_err(std::io::Error::other)?,
-            );
+            ));
             // mDNS needs a multicast socket; in sandboxed environments that
             // can fail, in which case we still run (peers must dial directly).
             let mdns = if loopback_only() {
@@ -6123,6 +6145,14 @@ fn ban_table_msg(live: &HashSet<String>, seq: u64) -> Vec<u8> {
     data
 }
 
+/// The ban table for a peer that is (back) in the session, with the next retries.
+fn queue_ban_table(shared: &Shared, retry_pubs: &mut Vec<Vec<u8>>) {
+    let live = shared.banned.lock().unwrap().clone();
+    if !live.is_empty() && retry_pubs.len() < 256 {
+        retry_pubs.push(ban_table_msg(&live, next_ctl_seq(shared)));
+    }
+}
+
 /// Bring gossipsub's blacklist in line with `want`: newly banned peers are
 /// blacklisted (their messages rejected, their future connections ignored by
 /// gossipsub), peers no longer banned are released. `current` tracks what is
@@ -7200,6 +7230,11 @@ async fn run_network(
     let mut client_ifaces: Option<Vec<IpAddr>> = None;
     let mut net_changed_at: Option<Instant> = None;
     let mut last_tick_at = Instant::now();
+    let mut links = links::Links::default();
+    // Peers whose dead connection was closed on the last tick.
+    let mut cut_off: Vec<PeerId> = Vec::new();
+    // Peers that just left the topic: a beacon of theirs may still arrive.
+    let mut left: HashMap<PeerId, Instant> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -7614,6 +7649,32 @@ async fn run_network(
                         }
                     }
                 }
+                let tick_gap = last_tick_at.elapsed();
+                last_tick_at = Instant::now();
+                if tick_gap > TICK_GAP_SLEPT {
+                    links.woke(last_tick_at);
+                }
+                // Not left to ConnectionClosed: a dead TCP connection with a
+                // full send buffer can take minutes to close.
+                for peer in std::mem::take(&mut cut_off) {
+                    swarm.behaviour_mut().gossipsub.greet(&peer);
+                    swarm.behaviour_mut().lobby.inner_mut().greet(&peer);
+                    if hosting.is_some() {
+                        need_full_sync = true;
+                        queue_ban_table(&shared, &mut retry_pubs);
+                    }
+                }
+                for (peer, id) in links.take_dead(last_tick_at) {
+                    // A reservation hangs on its connection; relays have their
+                    // own ping rule.
+                    if relay_slots.iter().any(|s| s.peer() == peer) {
+                        continue;
+                    }
+                    eprintln!("[reamesh] closing a dead connection to {peer}; a newer one works");
+                    swarm.close_connection(id);
+                    cut_off.push(peer);
+                }
+                left.retain(|_, at| at.elapsed() < LEFT_QUIET);
                 // Recompute session-topic peers from gossipsub's view. (Event
                 // counting misses subscriptions learned before we joined the
                 // topic ourselves.)
@@ -7688,8 +7749,6 @@ async fn run_network(
                 // Covers an in-progress download too (the topic is subscribed
                 // from the manifest on), so a host that dies mid-transfer
                 // doesn't leave the client requeueing pieces forever.
-                let tick_gap = last_tick_at.elapsed();
-                last_tick_at = Instant::now();
                 if cfg.role == Role::Client && sess_topic.is_some() {
                     if tick_gap > TICK_GAP_SLEPT {
                         net_changed_at = Some(Instant::now());
@@ -7882,6 +7941,7 @@ async fn run_network(
                 }
                 SwarmEvent::ConnectionEstablished { peer_id, endpoint, connection_id, .. } => {
                     eprintln!("[reamesh] connection established with {peer_id} via {endpoint:?}");
+                    links.up(peer_id, connection_id, Instant::now());
                     let relayed = endpoint_relayed(&endpoint);
                     {
                         let mut links = shared.links.lock().unwrap();
@@ -7942,7 +8002,16 @@ async fn run_network(
                     hint_conns.remove(&connection_id);
                     eprintln!("[reamesh] outgoing connection error (peer {peer_id:?}): {error}");
                 }
-                SwarmEvent::ConnectionClosed { peer_id, num_established, endpoint, .. } => {
+                SwarmEvent::ConnectionClosed { peer_id, num_established, endpoint, connection_id, .. } => {
+                    links.down(&peer_id, connection_id);
+                    // What we sent may have gone into this one (see links.rs).
+                    if num_established > 0
+                        && hosting.is_some()
+                        && shared.session_peers.lock().unwrap().contains(&peer_id)
+                    {
+                        need_full_sync = true;
+                        queue_ban_table(&shared, &mut retry_pubs);
+                    }
                     {
                         let mut links = shared.links.lock().unwrap();
                         if let Some(l) = links.get_mut(&peer_id) {
@@ -8048,7 +8117,10 @@ async fn run_network(
                         l.punch_failed = failed;
                     }
                 }
-                SwarmEvent::Behaviour(BehaviourEvent::Ping(ping::Event { peer, result, .. })) => {
+                SwarmEvent::Behaviour(BehaviourEvent::Ping(ping::Event { peer, connection, result })) => {
+                    if result.is_ok() {
+                        links.heard(&peer, connection, Instant::now());
+                    }
                     let sample_ms = match result {
                         Ok(rtt) => {
                             if peer.to_string() == *shared.owner_peer.lock().unwrap() {
@@ -8127,6 +8199,7 @@ async fn run_network(
                 SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Subscribed { peer_id, topic: t })) => {
                     if sess_topic.as_ref().is_some_and(|st| t == st.hash()) {
                         eprintln!("[reamesh] peer {peer_id} joined the session");
+                        left.remove(&peer_id);
                         swarm.behaviour_mut().gossipsub.add_explicit_peer(&peer_id);
                         // Late joiners missed earlier gossip; the owner sends
                         // everything.
@@ -8139,16 +8212,25 @@ async fn run_network(
                             // proposals are newer anyway.
                             // It also gets the current ban table, so it
                             // refuses the same peers everyone else does.
-                            let live = shared.banned.lock().unwrap().clone();
-                            if !live.is_empty() && retry_pubs.len() < 256 {
-                                retry_pubs.push(ban_table_msg(&live, next_ctl_seq(&shared)));
-                            }
+                            queue_ban_table(&shared, &mut retry_pubs);
                         }
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Unsubscribed { peer_id, topic: t })) => {
                     if sess_topic.as_ref().is_some_and(|st| t == st.hash()) {
                         eprintln!("[reamesh] peer {peer_id} left the session");
+                        // The tick only drops a peer it saw on the topic, which
+                        // one that comes and goes between two ticks never was.
+                        shared.peers_info.lock().unwrap().remove(&peer_id.to_string());
+                        left.insert(peer_id, Instant::now());
+                    }
+                }
+                SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::SlowPeer { peer_id, .. })) => {
+                    // Something for this peer was dropped after all.
+                    if hosting.is_some() && shared.session_peers.lock().unwrap().contains(&peer_id) {
+                        eprintln!("[reamesh] {peer_id} missed messages, sending it everything");
+                        need_full_sync = true;
+                        queue_ban_table(&shared, &mut retry_pubs);
                     }
                 }
                 SwarmEvent::Behaviour(BehaviourEvent::Lobby(gossipsub::Event::Message { message, .. })) => {
@@ -8212,6 +8294,7 @@ async fn run_network(
                             owner_heard = Instant::now();
                         }
                         match (plain.first(), cfg.role) {
+                            (Some(&TAG_PRESENCE), _) if left.contains_key(&src) => {}
                             (Some(&TAG_PRESENCE), _) => {
                                 // A beacon is at most a few KB (sel is capped);
                                 // a larger one isn't even parsed.
@@ -8564,7 +8647,8 @@ async fn run_network(
                         }
                     }
                 }
-                SwarmEvent::Behaviour(BehaviourEvent::Xfer(request_response::Event::Message { peer, message, .. })) => {
+                SwarmEvent::Behaviour(BehaviourEvent::Xfer(request_response::Event::Message { peer, connection_id, message })) => {
+                    links.heard(&peer, connection_id, Instant::now());
                     let from_owner = peer.to_string() == *shared.owner_peer.lock().unwrap();
                     if from_owner {
                         owner_heard = Instant::now();
