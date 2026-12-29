@@ -120,6 +120,7 @@
 #define REAPERAPI_WANT_GetPlayState
 #define REAPERAPI_WANT_GetPlayStateEx
 #define REAPERAPI_WANT_GetPlayPosition
+#define REAPERAPI_WANT_TakeIsMIDI
 #define REAPERAPI_WANT_GetCursorPosition
 #define REAPERAPI_WANT_GetSet_ArrangeView2
 #define REAPERAPI_WANT_SetEditCurPos
@@ -5381,11 +5382,51 @@ static bool mergeIntoParkedItem(const std::string& guid, const json& fields) {
   return merged;
 }
 
+// Everything that moved with the tempo at the sender is in the change as well, and
+// what isn't stayed as it was: somebody else holds it, or it was set to time in the
+// same moment. So here nothing goes along by itself. Tracks, their envelopes and the
+// markers are on time meanwhile; the items for which that isn't enough (a timebase of
+// their own, MIDI) get their old state back.
+static void applyTempoInPlace(const std::string& s, const json& changeset) {
+  static const json none = json::object();
+  const auto sent = changeset.find("items");
+  const json& coming = sent != changeset.end() && sent->is_object() ? *sent : none;
+  std::vector<std::pair<MediaTrack*, double>> tracks;
+  std::vector<std::pair<MediaItem*, std::string>> items;
+  for (int i = 0, n = CountTracks(nullptr); i < n; ++i) {
+    MediaTrack* tr = GetTrack(nullptr, i);
+    if (const double mode = GetMediaTrackInfo_Value(tr, "C_BEATATTACHMODE"); mode != 0) tracks.emplace_back(tr, mode);
+    for (int k = 0, m = CountTrackMediaItems(tr); k < m; ++k) {
+      MediaItem* it = GetTrackMediaItem(tr, k);
+      MediaItem_Take* take = GetActiveTake(it);
+      if ((GetMediaItemInfo_Value(it, "C_BEATATTACHMODE") > 0 || (take && TakeIsMIDI(take))) &&
+          !coming.contains(itemGuidCached(it)))
+        items.emplace_back(it, objectStateChunk(it));
+    }
+  }
+  int* markers = projConfigInt("itemtimelock");
+  const int before = markers ? std::exchange(*markers, 0) : 0;
+  for (const auto& [tr, mode] : tracks) SetMediaTrackInfo_Value(tr, "C_BEATATTACHMODE", 0);
+  applyTempo(s);
+  for (const auto& [tr, mode] : tracks) SetMediaTrackInfo_Value(tr, "C_BEATATTACHMODE", mode);
+  if (markers) *markers = before;
+  for (const auto& [it, chunk] : items)
+    if (objectStateChunk(it) != chunk) setObjectStateChunk(it, chunk);
+}
+
 static void applyChangeset(const json& changeset) {
   // One lazily-loaded lock table + roster for the whole changeset (see
   // LockHolders); resolving a holder per entity was an FFI call and a full
   // JSON parse each time.
   LockHolders holders;
+  // The tempo map comes first: what comes with it is placed in the new one.
+  if (const auto p = changeset.find("project"); p != changeset.end() && p->is_object()) {
+    const auto f = p->find("project");
+    if (f != p->end() && f->is_object() && f->contains("tempo") && (*f)["tempo"].is_string()) {
+      applyTempoInPlace((*f)["tempo"].get<std::string>(), changeset);
+      activityEvent("peer_tempo_changed", json::object(), "the tempo map changed");
+    }
+  }
   if (changeset.contains("tracks") && changeset["tracks"].is_object()) {
     const json& tracks = changeset["tracks"];
 
@@ -5538,16 +5579,12 @@ static void applyChangeset(const json& changeset) {
     }
   }
 
-  // Project-wide state: rebuild the tempo map and/or marker list when they
-  // change (each is whole-field, so a single edit re-emits the whole list).
+  // The rest of the project-wide state. The marker list is a whole field, like the
+  // tempo map: a single edit re-emits and rebuilds all of it.
   if (changeset.contains("project") && changeset["project"].is_object()) {
     auto it = changeset["project"].find("project");
     if (it != changeset["project"].end() && it->is_object()) {
       const json& f = *it;
-      if (f.contains("tempo") && f["tempo"].is_string()) {
-        applyTempo(f["tempo"].get<std::string>());
-        activityEvent("peer_tempo_changed", json::object(), "the tempo map changed");
-      }
       if (f.contains("markers") && f["markers"].is_string()) {
         applyMarkers(f["markers"].get<std::string>(), g_mode == Mode::Hosting);
         activityEvent("peer_markers_changed", json::object(), "markers/regions changed");
