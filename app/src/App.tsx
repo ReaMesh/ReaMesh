@@ -784,7 +784,7 @@ export default function App() {
           >
             <div
               role="status"
-              className="mx-4 mt-2 flex items-center gap-2.5 rounded-xl bg-card px-3 py-2.5"
+              className="mx-4 mt-2 mb-1.5 flex items-center gap-2.5 rounded-xl bg-card px-3 py-2.5"
             >
               <span className="flex-1 text-[12px] text-foreground/80">
                 {loadedOld ? t("extUpdatedRestartSession") : t("extUpdatedRestart")}
@@ -816,7 +816,7 @@ export default function App() {
           >
             <div
               role="status"
-              className="mx-4 mt-2 flex items-center gap-3 rounded-xl bg-card px-3 py-2.5"
+              className="mx-4 mt-2 mb-1.5 flex items-center gap-3 rounded-xl bg-card px-3 py-2.5"
             >
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="text-[12.5px] font-medium leading-tight text-foreground">

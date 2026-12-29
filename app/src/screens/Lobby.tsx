@@ -1,16 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
-import {
-  Bluetooth,
-  ChevronDown,
-  ClipboardPaste,
-  LoaderCircle,
-  LockKeyhole,
-  Megaphone,
-  Star,
-  Ticket,
-  X,
-} from "lucide-react";
+import { Bluetooth, LockKeyhole, Megaphone, Star, Ticket, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -26,8 +16,11 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/PasswordInput";
+import { ArcRing } from "@/components/ArcRing";
 import { BanList } from "@/components/BanList";
-import { Divider, Group, SectionLabel } from "@/components/Group";
+import { Divider, Group, ScreenTitle, SectionLabel } from "@/components/Group";
+import { EmptySeat } from "@/components/PeerAvatar";
+import { FadeScroll } from "@/components/FadeScroll";
 import { ProfileFields } from "@/components/ProfileEditor";
 import { FirewallBlocked } from "@/components/FirewallNotice";
 import { ListSlot } from "@/components/ListSlot";
@@ -71,6 +64,7 @@ import {
 } from "@/lib/savedCopies";
 import { getProfile, useProfile } from "@/lib/profile";
 import { nearbyBlocked, setNearby, useNearby } from "@/lib/nearby";
+import { openSettings } from "@/lib/settingsTab";
 import { decodeTicket, normalizeTicket } from "@/lib/ticket";
 import { initials, type ExtState, type LogEntry, type SessionAd } from "@/lib/types";
 import { checkForUpdate, restartToUpdate, useUpdate } from "@/lib/updater";
@@ -97,6 +91,17 @@ const RELAY_FIRST_ANSWER_MS = 6000;
 /** The spring the Lobby's cards unfold on, the one the invite card always had:
  *  no hard start, no overshoot, settled after about 0.3 s. */
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
+
+/** A section folded away, and back. The gap above it (`gap-[18px]`) folds with
+ *  it, so nothing below jumps when it finally goes. */
+const AWAY = { height: 0, marginTop: -18, opacity: 0, filter: "blur(4px)" };
+const HERE = { height: "auto", marginTop: 0, opacity: 1, filter: "blur(0px)" };
+
+/** The small text buttons under the list. */
+const quietLink = cn(
+  "inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground",
+  focusRing,
+);
 
 type CheckOutcome = "ok" | "bad" | "banned" | "version" | "unverified" | "unknown";
 type CheckError = "" | Exclude<CheckOutcome, "ok">;
@@ -229,7 +234,7 @@ function ErrorLine({ children }: { children: React.ReactNode }) {
       initial={reduce ? { opacity: 0 } : { opacity: 0, y: -4, filter: "blur(4px)" }}
       animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
       transition={{ duration: 0.2, ease: "easeOut", delay: reduce ? 0 : 0.06 }}
-      className="px-0.5 text-[12px] text-red-400"
+      className="text-[12px] text-pretty text-red-400"
     >
       {children}
     </motion.p>
@@ -258,6 +263,30 @@ function ErrorFold({ children, gap }: { children: React.ReactNode; gap: string }
   );
 }
 
+/** The small X of what can be put away. */
+function CloseButton({ className, ...props }: React.ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      aria-label={t("close")}
+      className={cn(
+        "grid size-5 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
+        focusRing,
+        className,
+      )}
+      {...props}
+    >
+      <X className="size-3.5" aria-hidden="true" />
+    </button>
+  );
+}
+
+/** The same at the end of a section's label, lowered from the baseline of its
+ *  text to the middle of it, and never making the line taller. */
+function SectionClose({ onClick }: { onClick: () => void }) {
+  return <CloseButton className="-mt-1.5 -mb-0.5 translate-y-[2.5px]" onClick={onClick} />;
+}
+
 /** Add accessible text to the otherwise decorative lock icon. */
 function LockIcon() {
   return (
@@ -267,6 +296,15 @@ function LockIcon() {
         <span className="sr-only">{t("passwordProtected")}</span>
       </span>
     </Hint>
+  );
+}
+
+/** The app's waiting ring, as tall as a label. */
+function Waiting() {
+  return (
+    <span aria-hidden="true" className="relative block size-3.5 shrink-0">
+      <ArcRing size={14} radius={5.5} strokeWidth={1.6} spinning color="currentColor" track={false} />
+    </span>
   );
 }
 
@@ -281,11 +319,7 @@ function PendingButton({
   return (
     <Button {...rest} aria-busy={busy || undefined} className={className}>
       <SwapText value={busy ? "busy" : "idle"}>
-        {busy ? (
-          <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
-        ) : (
-          label
-        )}
+        {busy ? <Waiting /> : label}
       </SwapText>
       {busy && <span className="sr-only">{label}</span>}
     </Button>
@@ -293,8 +327,10 @@ function PendingButton({
 }
 
 /** Animates its own height when what is inside changes size (a pasted code
- *  turning into its session, an error line), on the same spring. */
-function AutoHeight({ children }: { children: React.ReactNode }) {
+ *  turning into its session, an error line), on the same spring. `loose` leaves
+ *  room around it for the focus ring of what reaches its edge. Clipped, not
+ *  hidden: a field that takes the focus would scroll a hidden box. */
+function AutoHeight({ children, loose }: { children: React.ReactNode; loose?: boolean }) {
   const inner = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | "auto">("auto");
   useLayoutEffect(() => {
@@ -305,10 +341,41 @@ function AutoHeight({ children }: { children: React.ReactNode }) {
     return () => ro.disconnect();
   }, []);
   return (
-    <motion.div initial={false} animate={{ height }} transition={FOLD} className="overflow-hidden">
-      <div ref={inner}>{children}</div>
+    <motion.div
+      initial={false}
+      animate={{ height }}
+      transition={FOLD}
+      className={cn("overflow-clip", loose && "-m-1")}
+    >
+      <div ref={inner} className={cn("relative", loose && "p-1")}>
+        {children}
+      </div>
     </motion.div>
   );
+}
+
+/** `autoFocus` for a field that is still unfolding: taking the focus the normal
+ *  way scrolls its half-open row, which then slides about while it opens. */
+const focusInPlace = (el: HTMLInputElement | null) => el?.focus({ preventScroll: true });
+
+/** Keeps what was just opened in view while it grows: its field unfolds, a
+ *  pasted code turns into a session with a password, a refusal adds a line. */
+function useReveal(on: boolean) {
+  const ref = useRef<HTMLDivElement>(null);
+  const reduce = useReducedMotion();
+  useEffect(() => {
+    const el = ref.current;
+    if (!on || !el) return;
+    let height = 0;
+    const ro = new ResizeObserver(() => {
+      const grew = el.offsetHeight > height;
+      height = el.offsetHeight;
+      if (grew) el.scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [on]); // eslint-disable-line react-hooks/exhaustive-deps
+  return ref;
 }
 
 // Hosting or joining without a name would put a nameless face in everyone
@@ -321,11 +388,9 @@ function needName(): boolean {
   return true;
 }
 
-/** Who you are, as the Lobby's first row. The row itself becomes the head of
- *  the name + colour card: the card's background fades in around it, the head
- *  eases into its padding, and the fields grow in below on the spring. A
- *  nameless first run opens it unasked, instead of silently joining as
- *  "Guest". */
+/** The screen's head: what this is, and your own face. The face opens your name
+ *  and colour under it; a nameless first run opens them unasked, instead of
+ *  silently joining as "Guest", and a face that is still missing keeps asking. */
 function NameCard() {
   const profile = useProfile();
   const named = profile.name.trim().length > 0;
@@ -345,43 +410,63 @@ function NameCard() {
     };
   }, []);
   return (
-    <div className={cn("shrink-0 rounded-xl transition-colors duration-300", open && "bg-card")}>
-      <Hint label={open ? undefined : t("editProfile")}>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className={cn(
-            "flex w-full items-center gap-2.5 rounded-xl px-1 py-1.5 text-left transition-[padding] duration-300",
-            open && "px-3 pt-2.5",
-            focusRing,
-          )}
-        >
-          <span
-            aria-hidden="true"
-            className="flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold transition-colors duration-300"
-            style={{ backgroundColor: profile.color, color: inkFor(profile.color) }}
+    <header className="shrink-0 px-4 pt-1.5">
+      <div className="flex h-8 items-center justify-between gap-3 px-1">
+        <ScreenTitle>{t("lobbyTitle")}</ScreenTitle>
+        <Hint label={open || !named ? undefined : t("editProfile")}>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className={cn("group flex shrink-0 items-center gap-2 rounded-full", focusRing)}
           >
-            {initials(profile.name)}
-          </span>
-          <span
-            className={cn(
-              "min-w-0 truncate text-[13px]",
-              named ? "font-semibold" : "text-muted-foreground",
+            <AnimatePresence initial={false}>
+              {!named && (
+                <motion.span
+                  key="ask"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15 }}
+                  className="text-[13px] text-foreground/80 transition-colors group-hover:text-foreground"
+                >
+                  {t("yourNameTitle")}
+                </motion.span>
+              )}
+            </AnimatePresence>
+            {named && (
+              <span className="sr-only">
+                {profile.name}, {t("editProfile")}
+              </span>
             )}
-          >
-            {named ? profile.name : t("yourName")}
-          </span>
-          <motion.span
-            className="ml-auto flex shrink-0 text-muted-foreground"
-            initial={false}
-            animate={{ rotate: open ? 180 : 0 }}
-            transition={FOLD}
-          >
-            <ChevronDown className="size-4" aria-hidden="true" />
-          </motion.span>
-        </button>
-      </Hint>
+            <span aria-hidden="true" className="relative flex">
+              {/* Open, it wears the ring of the chosen colour below. */}
+              <span
+                className={cn(
+                  "absolute -inset-[3.5px] rounded-full border-2 transition-[opacity,scale,border-color] duration-200 ease-out",
+                  !named
+                    ? "scale-90 border-transparent opacity-0"
+                    : open
+                      ? "border-foreground/70"
+                      : "scale-90 border-muted-foreground/50 opacity-0 group-hover:scale-100 group-hover:opacity-100",
+                )}
+              />
+              <SwapIcon value={named ? "face" : "seat"} from={0.7} className="size-8">
+                {named ? (
+                  <span
+                    className="grid size-8 place-items-center rounded-full text-[13px] font-semibold transition-colors duration-300"
+                    style={{ backgroundColor: profile.color, color: inkFor(profile.color) }}
+                  >
+                    {initials(profile.name)}
+                  </span>
+                ) : (
+                  <EmptySeat className="font-semibold">?</EmptySeat>
+                )}
+              </SwapIcon>
+            </span>
+          </button>
+        </Hint>
+      </div>
       <AnimatePresence initial={false}>
         {open && (
           <motion.div
@@ -390,25 +475,26 @@ function NameCard() {
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={FOLD}
-            className="overflow-hidden"
+            className="overflow-clip"
           >
-            {/* Indented to the name above, past the avatar. */}
-            <div className="pt-1 pr-3 pb-3 pl-[46px]">
-              <ProfileFields
-                key={asked}
-                autoFocus
-                onDone={() => named && setOpen(false)}
-              />
-              {asked > 0 && !named && (
-                <p role="status" className="mt-2 text-[12px] text-amber-500">
-                  {t("nameFirst")}
-                </p>
-              )}
+            <div className="pt-3">
+              <div className="rounded-xl bg-card p-3">
+                <ProfileFields
+                  key={asked}
+                  autoFocus
+                  onDone={() => named && setOpen(false)}
+                />
+                {asked > 0 && !named && (
+                  <p role="status" className="mt-2.5 px-0.5 text-[12px] text-amber-500">
+                    {t("nameFirst")}
+                  </p>
+                )}
+              </div>
             </div>
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </header>
   );
 }
 
@@ -421,8 +507,8 @@ function HostAvatar({ session, dimmed }: { session: SessionAd; dimmed?: boolean 
     <div
       aria-hidden="true"
       className={cn(
-        "flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
-        !known && "bg-[#2a2a31] text-muted-foreground",
+        "flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
+        !known && "bg-secondary text-muted-foreground",
         dimmed && "opacity-45",
       )}
       style={
@@ -433,6 +519,62 @@ function HostAvatar({ session, dimmed }: { session: SessionAd; dimmed?: boolean 
     >
       {known ? initials(session.owner_name ?? "") : "?"}
     </div>
+  );
+}
+
+/** One session, wherever it was found: a face, its name, a line about it, the
+ *  way in. What unfolds (the password, a refusal) lines up under the name. */
+function SessionRow({
+  face,
+  name,
+  locked,
+  dimmed,
+  line,
+  action,
+  children,
+}: {
+  face: React.ReactNode;
+  name: string;
+  locked: boolean;
+  /** Can't be joined from here: the name steps back with the face. */
+  dimmed?: boolean;
+  line?: React.ReactNode;
+  action?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-start gap-2.5 px-2.5 py-3">
+      {face}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-9 items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <div className={cn("flex items-center gap-1.5", dimmed && "opacity-45")}>
+              <Hint label={name} overflowOnly>
+                <span className="truncate text-[14px] leading-5 font-medium">{name}</span>
+              </Hint>
+              {locked && <LockIcon />}
+            </div>
+            {line}
+          </div>
+          {action}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Who hosts it, and how big it is. */
+function HostLine({ session }: { session: SessionAd }) {
+  return (
+    <p className="flex gap-3 text-[12px] tabular-nums text-muted-foreground">
+      <Hint label={session.project_file} overflowOnly={!session.owner_name}>
+        <span className="truncate">{session.owner_name || session.project_file}</span>
+      </Hint>
+      {(session.bytes ?? 0) > 0 && (
+        <span className="shrink-0">{formatBytes(session.bytes ?? 0)}</span>
+      )}
+    </p>
   );
 }
 
@@ -447,7 +589,7 @@ function UpdateButton() {
     <PendingButton
       size="sm"
       variant="secondary"
-      className="h-7 min-w-[76px] shrink-0 px-3 text-[12px]"
+      className="min-w-[84px] shrink-0 text-[13px]"
       busy={update.phase === "checking" || update.phase === "downloading"}
       label={ready ? t("restartNow") : t("updateShort")}
       onClick={() => (ready ? restartToUpdate().catch(() => {}) : checkForUpdate())}
@@ -492,7 +634,7 @@ function RelayNotices({ port, info }: { port: number | null; info?: Record<strin
     closedNotices.add(key);
     rerender((n) => n + 1);
   };
-  // Neutral while it's only announced; amber once its window has begun. The
+  // Quiet while it's only announced; amber once its window has begun. The
   // wrapper hides itself once the last card has folded away.
   return (
     <div className="flex shrink-0 flex-col empty:hidden">
@@ -504,32 +646,29 @@ function RelayNotices({ port, info }: { port: number | null; info?: Record<strin
             transition={FOLD}
             className={cn("overflow-hidden", i > 0 && "mt-2")}
           >
-            <div
-              className={cn(
-                "flex gap-2.5 rounded-xl py-2.5 pr-2 pl-3",
-                l.active ? "bg-amber-500/10" : "bg-sky-500/[0.07]",
-              )}
-            >
-              <Megaphone
-                aria-hidden="true"
-                className={cn("mt-px size-4 shrink-0", l.active ? "text-amber-500" : "text-sky-400")}
-              />
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <p className="truncate text-[12px] leading-snug font-semibold">{l.name}</p>
-                <p className="text-pretty text-[12px] leading-snug text-foreground/75">{l.text}</p>
-                {l.when && <p className="text-[11px] leading-snug text-muted-foreground">{l.when}</p>}
-              </div>
-              <button
-                type="button"
-                aria-label={t("close")}
-                onClick={() => close(l.key)}
-                className={cn(
-                  "grid size-5 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
-                  focusRing,
+            <div className="flex gap-2.5 rounded-xl bg-card px-2.5 py-2.5">
+              {/* In the column of the faces, so the text lines up with theirs. */}
+              <span className="grid w-9 shrink-0 place-items-start justify-center pt-0.5">
+                <Megaphone
+                  aria-hidden="true"
+                  className={cn("size-4", l.active ? "text-amber-500" : "text-muted-foreground")}
+                />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[13px] leading-5 font-medium">{l.name}</p>
+                <p className="text-[12px] leading-normal text-pretty text-muted-foreground">{l.text}</p>
+                {l.when && (
+                  <p
+                    className={cn(
+                      "text-[12px] leading-normal",
+                      l.active ? "text-amber-500" : "text-muted-foreground",
+                    )}
+                  >
+                    {l.when}
+                  </p>
                 )}
-              >
-                <X className="size-3.5" aria-hidden="true" />
-              </button>
+              </div>
+              <CloseButton onClick={() => close(l.key)} />
             </div>
           </motion.div>
         ))}
@@ -633,6 +772,7 @@ function SessionCard({
   }, [session.session_id]);
   const busy = checking || joining;
   const showField = session.auth && open;
+  const revealRef = useReveal(showField);
   // Fold the field away again when it is left empty, unless a check runs or
   // a refusal is still on show.
   const foldIfEmpty = (e: React.FocusEvent<HTMLDivElement>) => {
@@ -641,18 +781,14 @@ function SessionCard({
     setOpen(false);
   };
 
-  // Both join buttons look the same; the one beside a password field is as
-  // tall as the field. It is one button that moves: in the head while the
-  // field is folded, beside the field once it opens.
+  // One button that moves: at the end of the row while the field is folded,
+  // beside the field, and as tall, once it opens.
   const joinButton = (besideField: boolean) => (
     <motion.div layoutId={`join-${session.session_id}`} transition={FOLD} className="shrink-0">
       <PendingButton
         size="sm"
         variant="secondary"
-        className={cn(
-          "px-3",
-          besideField ? "h-8 min-w-[84px] text-[13px]" : "h-7 min-w-[76px] text-[12px]",
-        )}
+        className={cn("min-w-[84px] text-[13px]", besideField && "h-9")}
         disabled={(besideField && !pass) || busy}
         busy={busy}
         label={t("join")}
@@ -668,57 +804,44 @@ function SessionCard({
       // stretching for a moment before the refusal shows.
       // Coming and going is the list slot's job (ListSlot).
       layout="position"
-      className="relative flex items-start gap-3 px-3 py-2.5"
+      ref={revealRef}
+      className="relative isolate"
     >
       {fresh && (
-        // Briefly tint sessions discovered after the lobby opened.
+        // Briefly tint sessions discovered after the lobby opened, behind the
+        // face: its colour is who it is.
         <motion.span
           aria-hidden
-          className="pointer-events-none absolute inset-0"
+          className="pointer-events-none absolute inset-0 -z-10"
           initial={{ backgroundColor: `${FOUND_COLOR}33` }}
           animate={{ backgroundColor: `${FOUND_COLOR}00` }}
           transition={{ duration: 0.9, ease: "easeOut", delay: 0.15 }}
         />
       )}
-      {/* Another build can't be joined: the face and name step back, the
-          line under them says who has to update. */}
-      <HostAvatar session={session} dimmed={skew !== "same"} />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="flex min-h-8 items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className={cn("flex items-center gap-1.5", skew !== "same" && "opacity-45")}>
-              <Hint label={session.session_name} overflowOnly>
-                <span className="truncate text-[13px] font-semibold">
-                  {session.session_name}
-                </span>
-              </Hint>
-              {session.auth && <LockIcon />}
-            </div>
-            {/* One line: who hosts it. A second device claiming the same
-                session takes that line over. */}
-            {session.contested ? (
-              <p role="status" className="truncate text-[12px] text-amber-500">
-                {t("sessionContested")}
-              </p>
-            ) : skew !== "same" ? (
-              <p className="truncate text-[12px] text-muted-foreground">
-                {t(skew === "newer" ? "hostNewerVersion" : "hostOlderVersion")}
-              </p>
-            ) : (
-              <p className="flex gap-3 text-[12px] tabular-nums text-muted-foreground">
-                <Hint label={session.project_file} overflowOnly={!session.owner_name}>
-                  <span className="truncate">
-                    {session.owner_name || session.project_file}
-                  </span>
-                </Hint>
-                {(session.bytes ?? 0) > 0 && (
-                  <span className="shrink-0">{formatBytes(session.bytes ?? 0)}</span>
-                )}
-              </p>
-            )}
-          </div>
-          {skew === "newer" ? <UpdateButton /> : skew === "same" && !showField && joinButton(false)}
-        </div>
+      <SessionRow
+        // Another build can't be joined: the face and name step back, the line
+        // under them says who has to update.
+        face={<HostAvatar session={session} dimmed={skew !== "same"} />}
+        dimmed={skew !== "same"}
+        name={session.session_name}
+        locked={session.auth}
+        // One line: who hosts it. A second device claiming the same session
+        // takes that line over.
+        line={
+          session.contested ? (
+            <p role="status" className="text-[12px] text-pretty text-amber-500">
+              {t("sessionContested")}
+            </p>
+          ) : skew !== "same" ? (
+            <p className="truncate text-[12px] text-muted-foreground">
+              {t(skew === "newer" ? "hostNewerVersion" : "hostOlderVersion")}
+            </p>
+          ) : (
+            <HostLine session={session} />
+          )
+        }
+        action={skew === "newer" ? <UpdateButton /> : skew === "same" && !showField && joinButton(false)}
+      >
         {/* Always mounted so a failed probe on an open session still gets its
             "no answer" line and the shake. */}
         <div ref={shakeScope} onBlur={foldIfEmpty}>
@@ -726,42 +849,53 @@ function SessionCard({
             {showField && (
               <motion.div
                 key="field"
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
+                initial={{ height: 0 }}
+                animate={{ height: "auto" }}
+                exit={{ height: 0 }}
                 transition={FOLD}
-                // A pixel of room on the sides keeps the focus ring unclipped.
-                className="-mx-px overflow-hidden px-px"
               >
-                <div className="flex gap-2 pt-2 pb-px">
-                  <PasswordInput
-                    value={pass}
-                    autoFocus
-                    aria-label={t("passwordFor", { name: session.session_name })}
-                    placeholder={t("password")}
-                    className={cn(
-                      "h-8 border-0 bg-muted text-[13px]",
-                      error && "ring-1 ring-red-500/70",
-                    )}
-                    onChange={(e) => {
-                      setPass(e.target.value);
-                      setError("");
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && pass) beginJoin();
-                      if (e.key === "Escape" && !pass && !busy) setOpen(false);
-                    }}
-                  />
-                  {joinButton(true)}
+                {/* Only the field is cut off while its row opens, so the button
+                    can be seen gliding to its side. */}
+                <div className="flex h-full gap-2">
+                  <motion.div
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={FOLD}
+                    // A pixel of room on the sides keeps the focus ring unclipped.
+                    className="-mx-px min-w-0 flex-1 overflow-clip px-px"
+                  >
+                    <div className="pt-2.5 pb-px">
+                      <PasswordInput
+                        ref={focusInPlace}
+                        value={pass}
+                        aria-label={t("passwordFor", { name: session.session_name })}
+                        placeholder={t("password")}
+                        className={cn(
+                          "border-0 bg-muted text-[13px]",
+                          error && "ring-1 ring-red-500/70",
+                        )}
+                        onChange={(e) => {
+                          setPass(e.target.value);
+                          setError("");
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && pass) beginJoin();
+                          if (e.key === "Escape" && !pass && !busy) setOpen(false);
+                        }}
+                      />
+                    </div>
+                  </motion.div>
+                  <div className="pt-2.5">{joinButton(true)}</div>
                 </div>
               </motion.div>
             )}
           </AnimatePresence>
-          <ErrorFold gap={session.auth ? "pt-1.5" : "pt-2"}>
+          <ErrorFold gap="pt-1.5">
             {error && <ErrorLine>{checkErrorText(error)}</ErrorLine>}
           </ErrorFold>
         </div>
-      </div>
+      </SessionRow>
 
       {/* Confirm the size, plugins, and claimed host before joining. */}
       <TrustDialog
@@ -784,35 +918,43 @@ function SessionCard({
 
 // Join hosts that are not discoverable through mDNS through an invite code:
 // pasted here, or opened from a chat/browser (the OS hands it to the app, see
-// lib/invite). A quiet link under the list that opens into a card in place:
-// the link stays put and becomes the card's head.
+// lib/invite). A quiet link under the list, or the one button of an empty
+// Lobby, that opens in place into a section like the ones above it: first the
+// field, then the session the code is for.
 function InviteCard({
+  code: raw,
+  onCode: setRaw,
+  centered,
   sessions,
   probe,
   error: extError,
   port,
 }: {
+  /** What was typed or pasted so far, null while the section is closed. */
+  code: string | null;
+  onCode: (code: string | null) => void;
+  /** Under the empty Lobby's middle: a button instead of the quiet link. */
+  centered: boolean;
   sessions: SessionAd[];
   probe?: ExtState["probe"];
   error: ExtState["error"];
   port: number | null;
 }) {
-  const [open, setOpen] = useState(false);
-  const [raw, setRaw] = useState("");
+  const open = raw !== null;
   const [pass, setPass] = useState("");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [error, setError] = useState<CheckError>("");
   const [joining, setJoining] = useJoinPending(extError);
   const { scope: shakeScope, shake } = useShake();
-  const ticket = decodeTicket(raw);
-  const code = normalizeTicket(raw);
+  const ticket = decodeTicket(raw ?? "");
+  const code = normalizeTicket(raw ?? "");
   const invalid = code.length > 0 && !ticket;
   const name = ticket?.name || t("sessionFallback");
   // The code names no host, but the check waits for the pinned host's own
   // signed announce, and that carries the name it goes by. Matched on the
   // pinned peer id, so another device announcing the same id can't lend it one.
-  const hostName = ticket
-    ? sessions.find((s) => s.session_id === ticket.sid && s.owner === ticket.peer)?.owner_name
+  const host = ticket
+    ? sessions.find((s) => s.session_id === ticket.sid && s.owner === ticket.peer)
     : undefined;
 
   // The invite the last check was for. The dialog shows what that check found,
@@ -870,67 +1012,62 @@ function InviteCard({
     probed.current = null;
     setConfirmOpen(false);
     reset();
-    setOpen(true);
     setRaw(link);
     setPass("");
     setError("");
   }, [inviteSeq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The X in the head: fold back to the one-line link and forget the code, so
-  // it reopens fresh.
+  // The X in the head: fold back to the one line and forget the code, so it
+  // reopens fresh.
   const close = () => {
-    setOpen(false);
-    setRaw("");
+    setRaw(null);
     setPass("");
     setError("");
     setJoining(false);
     reset();
   };
 
+  const revealRef = useReveal(open);
+  const fade = {
+    initial: { opacity: 0, filter: "blur(4px)" },
+    animate: { opacity: 1, filter: "blur(0px)", transition: { duration: 0.2 } },
+    exit: { opacity: 0, filter: "blur(4px)", transition: { duration: 0.12 } },
+  };
   return (
-    // Keep the head mounted while the card's body unfolds below it.
-    <div className={cn("shrink-0 rounded-xl transition-colors duration-300", open && "bg-card")}>
-      <div
-        className={cn(
-          "flex items-center justify-between transition-[padding] duration-300",
-          open && "p-2 pb-1",
-        )}
-      >
-        <Hint label={open ? undefined : t("ticketJoinHint")}>
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() => (open ? close() : setOpen(true))}
-            className={cn(
-              "flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground",
-              focusRing,
-            )}
-          >
-            <Ticket className="size-3 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t("haveInviteCode")}</span>
-          </button>
-        </Hint>
-        <AnimatePresence initial={false}>
-          {open && (
-            <motion.button
-              key="close"
-              type="button"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.15 }}
-              onClick={close}
-              aria-label={t("close")}
-              className={cn(
-                "grid size-5 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
-                focusRing,
-              )}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </motion.button>
+    <motion.div
+      ref={revealRef}
+      initial={false}
+      animate={{ marginTop: open ? (centered ? 10 : 0) : centered ? 2 : -10 }}
+      transition={FOLD}
+      className="shrink-0"
+    >
+      <AutoHeight loose>
+        <AnimatePresence mode="popLayout" initial={false}>
+          {open ? (
+            <motion.div key="head" {...fade}>
+              <SectionLabel aside={<SectionClose onClick={close} />}>{t("inviteCode")}</SectionLabel>
+            </motion.div>
+          ) : centered ? (
+            <motion.div key="button" {...fade} className="flex justify-center">
+              <Hint label={t("ticketJoinHint")}>
+                <Button variant="secondary" className="text-[13px]" onClick={() => setRaw("")}>
+                  <Ticket className="size-4 text-muted-foreground" aria-hidden="true" />
+                  {t("enterInviteCode")}
+                </Button>
+              </Hint>
+            </motion.div>
+          ) : (
+            <motion.div key="link" {...fade} className="flex">
+              <Hint label={t("ticketJoinHint")}>
+                <button type="button" onClick={() => setRaw("")} className={quietLink}>
+                  <Ticket className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t("enterInviteCode")}</span>
+                </button>
+              </Hint>
+            </motion.div>
           )}
         </AnimatePresence>
-      </div>
+      </AutoHeight>
 
       <AnimatePresence initial={false}>
         {open && (
@@ -940,57 +1077,98 @@ function InviteCard({
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={FOLD}
-            className="overflow-hidden"
+            className="overflow-clip pt-2"
           >
-            <AutoHeight>
-              <div className="space-y-2 px-3 pt-1 pb-3">
+            <Group>
+              <AutoHeight>
                 {ticket ? (
-                  // The code has done its job: what is left is the session,
-                  // as the list above would show it.
-                  <div className="flex min-h-7 items-center gap-3 px-0.5">
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <Hint label={name} overflowOnly>
-                        <span className="truncate text-[13px] font-semibold">
-                          {name}
+                  // The code has done its job: what is left is the session, as
+                  // the lists show it. Its host only has a face once it answered.
+                  <SessionRow
+                    face={
+                      host ? (
+                        <HostAvatar session={host} />
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="grid size-9 shrink-0 place-items-center rounded-full bg-secondary text-muted-foreground"
+                        >
+                          <Ticket className="size-4" />
                         </span>
-                      </Hint>
-                      {ticket.auth && <LockIcon />}
+                      )
+                    }
+                    name={name}
+                    locked={ticket.auth}
+                    line={host && <HostLine session={host} />}
+                    action={
+                      !ticket.auth && (
+                        <PendingButton
+                          size="sm"
+                          variant="secondary"
+                          autoFocus
+                          className="min-w-[84px] shrink-0 text-[13px]"
+                          disabled={busy}
+                          busy={busy}
+                          label={t("join")}
+                          onClick={beginJoin}
+                        />
+                      )
+                    }
+                  >
+                    <div ref={shakeScope}>
+                      {ticket.auth && (
+                        <div className="flex gap-2 pt-2.5 pb-px">
+                          <PasswordInput
+                            value={pass}
+                            autoFocus
+                            aria-label={t("passwordFor", { name })}
+                            placeholder={t("password")}
+                            className={cn(
+                              "border-0 bg-muted text-[13px]",
+                              error && "ring-1 ring-red-500/70",
+                            )}
+                            onChange={(e) => {
+                              setPass(e.target.value);
+                              setError("");
+                            }}
+                            onKeyDown={(e) => e.key === "Enter" && pass && beginJoin()}
+                          />
+                          <PendingButton
+                            variant="secondary"
+                            className="min-w-[84px] shrink-0 px-3 text-[13px]"
+                            disabled={!pass || busy}
+                            busy={busy}
+                            label={t("join")}
+                            onClick={beginJoin}
+                          />
+                        </div>
+                      )}
+                      {error && (
+                        <div className="pt-1.5">
+                          <ErrorLine>{checkErrorText(error)}</ErrorLine>
+                        </div>
+                      )}
                     </div>
-                    {!ticket.auth && (
-                      <PendingButton
-                        size="sm"
-                        variant="secondary"
-                        autoFocus
-                        className="h-7 min-w-[76px] shrink-0 px-3 text-[12px]"
-                        disabled={busy}
-                        busy={busy}
-                        label={t("join")}
-                        onClick={beginJoin}
-                      />
-                    )}
-                  </div>
+                  </SessionRow>
                 ) : (
-                  <div className="relative">
-                    <Input
-                      value={raw}
-                      aria-label={t("haveInviteCode")}
-                      placeholder={t("ticketPlaceholder")}
-                      spellCheck={false}
-                      autoFocus
-                      className="h-8 border-0 bg-muted pr-8 text-[13px]"
-                      onChange={(e) => {
-                        setRaw(e.target.value);
-                        setError("");
-                      }}
-                    />
-                    <Hint label={t("pasteInvite")}>
-                      <button
-                        type="button"
-                        aria-label={t("pasteInvite")}
-                        className={cn(
-                          "absolute top-1/2 right-1 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground transition-colors hover:bg-background/60 hover:text-foreground",
-                          focusRing,
-                        )}
+                  <div className="p-2.5">
+                    <div className="flex gap-2">
+                      <Input
+                        value={raw ?? ""}
+                        aria-label={t("inviteCode")}
+                        placeholder="reamesh://join/…"
+                        spellCheck={false}
+                        autoFocus
+                        className="border-0 bg-muted text-[13px]"
+                        onChange={(e) => {
+                          setRaw(e.target.value);
+                          setError("");
+                        }}
+                        onKeyDown={(e) => e.key === "Escape" && !raw && close()}
+                      />
+                      <Button
+                        variant="secondary"
+                        className="min-w-[84px] px-3 text-[13px]"
                         onClick={async () => {
                           const text = await readClipboard();
                           if (text) {
@@ -999,45 +1177,18 @@ function InviteCard({
                           }
                         }}
                       >
-                        <ClipboardPaste className="size-3.5" aria-hidden="true" />
-                      </button>
-                    </Hint>
+                        {t("pasteInvite")}
+                      </Button>
+                    </div>
+                    {invalid && (
+                      <div className="pt-1.5">
+                        <ErrorLine>{t("invalidTicket")}</ErrorLine>
+                      </div>
+                    )}
                   </div>
                 )}
-                {invalid && <ErrorLine>{t("invalidTicket")}</ErrorLine>}
-                <div ref={shakeScope} className="space-y-2 empty:hidden">
-                  {ticket?.auth && (
-                    <div className="flex gap-2">
-                      <PasswordInput
-                        value={pass}
-                        autoFocus
-                        aria-label={t("passwordFor", { name })}
-                        placeholder={t("password")}
-                        className={cn(
-                          "h-8 border-0 bg-muted text-[13px]",
-                          error && "ring-1 ring-red-500/70",
-                        )}
-                        onChange={(e) => {
-                          setPass(e.target.value);
-                          setError("");
-                        }}
-                        onKeyDown={(e) => e.key === "Enter" && pass && beginJoin()}
-                      />
-                      <PendingButton
-                        size="sm"
-                        variant="secondary"
-                        className="h-8 min-w-[84px] shrink-0 px-3 text-[13px]"
-                        disabled={!pass || busy}
-                        busy={busy}
-                        label={t("join")}
-                        onClick={beginJoin}
-                      />
-                    </div>
-                  )}
-                  {error && <ErrorLine>{checkErrorText(error)}</ErrorLine>}
-                </div>
-              </div>
-            </AutoHeight>
+              </AutoHeight>
+            </Group>
           </motion.div>
         )}
       </AnimatePresence>
@@ -1048,12 +1199,12 @@ function InviteCard({
         onOpenChange={setConfirmOpen}
         name={name}
         hostId={ticket?.peer}
-        hostName={hostName}
+        hostName={host?.owner_name}
         preview={ticket && probe?.session_id === ticket.sid ? probe?.preview : undefined}
         viaInvite
         onJoin={join}
       />
-    </div>
+    </motion.div>
   );
 }
 
@@ -1139,44 +1290,53 @@ function HostCard({
   const w = warning ?? null;
   const loose = w?.loose ? looseText(w.loose) : "";
   return (
-    <div className="flex shrink-0 flex-col gap-2.5 rounded-xl bg-card p-3">
-      <div className="flex min-h-7 items-center gap-3">
-        <div className="flex min-w-0 flex-1 flex-col items-start">
-          <Hint label={project || undefined} overflowOnly>
-            <span className="max-w-full truncate text-[13px] font-semibold">
-              {project || t("untitledProject")}
-            </span>
-          </Hint>
-          {listChoices.length > 0 && (
-            <RelayListingLine
-              relays={listChoices}
-              side="top"
-              // Above the project name, which it would otherwise cover.
-              offset={24}
-              note={hostListNote(listChoices, hiddenRelays, pass.length > 0)}
-            >
-              {hostVisibleText(listChoices, hiddenRelays)}
-            </RelayListingLine>
+    <div className="flex shrink-0 flex-col rounded-xl bg-card p-3 pt-2.5">
+      {/* What would be hosted, and who would see it. */}
+      <div className="flex min-w-0 flex-col items-start px-0.5">
+        <Hint label={project || undefined} overflowOnly>
+          <h2 className="max-w-full truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]">
+            {project || t("untitledProject")}
+          </h2>
+        </Hint>
+        {listChoices.length > 0 ? (
+          <RelayListingLine
+            relays={listChoices}
+            side="top"
+            // Above the project name, which it would otherwise cover.
+            offset={30}
+            note={hostListNote(listChoices, hiddenRelays, pass.length > 0)}
+          >
+            {hostVisibleText(listChoices, hiddenRelays)}
+          </RelayListingLine>
+        ) : (
+          <p className="text-[12px] text-muted-foreground">{t("hostVisibleLan")}</p>
+        )}
+      </div>
+      <div className="mt-3 flex gap-2">
+        <PasswordInput
+          value={pass}
+          aria-label={t("passwordOptional")}
+          placeholder={t("passwordOptional")}
+          className={cn(
+            "border-0 bg-muted text-[13px]",
+            // The placeholder needs the room of the eye that isn't there yet.
+            !pass && "pr-3",
+            tooShort && "ring-1 ring-red-500/70",
           )}
-        </div>
+          onChange={(e) => setPass(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && host(false)}
+        />
         <PendingButton
-          size="sm"
-          className="h-7 min-w-[68px] px-3 text-[12px]"
+          className={cn("min-w-[84px]", !project && "px-3 text-[13px]")}
           disabled={pending || tooShort}
           busy={pending}
           label={project ? t("hostAction") : t("saveAndHost")}
           onClick={() => host(false)}
         />
       </div>
-      <PasswordInput
-        value={pass}
-        aria-label={t("passwordOptional")}
-        placeholder={t("passwordOptional")}
-        className={cn("h-8 border-0 bg-muted text-[13px]", tooShort && "ring-1 ring-red-500/70")}
-        onChange={(e) => setPass(e.target.value)}
-        onKeyDown={(e) => e.key === "Enter" && host(false)}
-      />
-      {tooShort && <ErrorLine>{t("passwordTooShort", { min: MIN_PASSPHRASE })}</ErrorLine>}
+      <ErrorFold gap="px-0.5 pt-1.5">
+        {tooShort && <ErrorLine>{t("passwordTooShort", { min: MIN_PASSPHRASE })}</ErrorLine>}
+      </ErrorFold>
 
       {/* Confirm media size, free space, and cloud-folder warnings. The row
           labels say what the numbers mean. */}
@@ -1214,7 +1374,7 @@ function HostCard({
               <Button
                 variant="secondary"
                 size="sm"
-                className="h-7 w-full text-[12px]"
+                className="w-full text-[13px]"
                 onClick={() => {
                   dismissWarning();
                   relocate();
@@ -1277,11 +1437,12 @@ void checkVpn();
 
 /** A VPN can hide the sessions on this network (LAN discovery doesn't cross
  *  it, and a full tunnel may cut the local network off). Said once, quietly,
- *  where it explains something: under an empty session list. Re-checked while
+ *  where it explains something: in an empty session list. Re-checked while
  *  that list stays empty, so switching the VPN off makes it go away. */
-function VpnHint() {
+function useVpn(empty: boolean): boolean {
   const [on, setOn] = useState(vpnOn);
   useEffect(() => {
+    if (!empty) return;
     let alive = true;
     const check = () => checkVpn().then((v) => alive && setOn(v));
     check();
@@ -1290,11 +1451,8 @@ function VpnHint() {
       alive = false;
       clearInterval(id);
     };
-  }, []);
-  if (!on) return null;
-  return (
-    <p className="mt-1.5 text-[11.5px] leading-normal text-muted-foreground/80">{t("vpnHint")}</p>
-  );
+  }, [empty]);
+  return on;
 }
 
 /** How long the session list stays empty before the Bluetooth search is offered. */
@@ -1304,7 +1462,16 @@ const NEARBY_ASK_AFTER = 10_000;
  *  itself, until the user decides; afterwards it is a switch in Settings. Not
  *  on by default: turning it on is what asks macOS for the Bluetooth
  *  permission, which should follow a click, not appear at launch. */
-function NearbySearch({ empty }: { empty: boolean }) {
+function NearbySearch({
+  empty,
+  quiet,
+  centered,
+}: {
+  empty: boolean;
+  /** Someone is entering an invite code: one way in at a time. */
+  quiet: boolean;
+  centered: boolean;
+}) {
   const n = useNearby();
   const [waited, setWaited] = useState(false);
   useEffect(() => {
@@ -1315,34 +1482,47 @@ function NearbySearch({ empty }: { empty: boolean }) {
     const id = setTimeout(() => setWaited(true), NEARBY_ASK_AFTER);
     return () => clearTimeout(id);
   }, [empty]);
-  const show = waited && n.supported && n.enabled === null && !nearbyBlocked(n);
+  const show = empty && !quiet && waited && n.supported && n.enabled === null && !nearbyBlocked(n);
   return (
     <AnimatePresence initial={false}>
       {show && (
         <motion.div
           key="nearby"
-          initial={{ height: 0, opacity: 0 }}
-          animate={{ height: "auto", opacity: 1 }}
-          exit={{ height: 0, opacity: 0 }}
+          initial={AWAY}
+          animate={{ ...HERE, marginTop: centered ? -8 : -14 }}
+          exit={AWAY}
           transition={FOLD}
-          className="overflow-hidden pb-0.5"
+          className="shrink-0 overflow-hidden"
         >
-          <Hint label={t("nearbyHostHint")}>
-            <button
-              type="button"
-              onClick={() => setNearby(true)}
-              className={cn(
-                "mt-2 inline-flex items-center gap-1.5 rounded px-1 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground",
-                focusRing,
-              )}
-            >
-              <Bluetooth className="size-3 shrink-0" aria-hidden="true" />
-              {t("nearbySearchToo")}
-            </button>
-          </Hint>
+          <div className={cn("flex", centered && "justify-center")}>
+            <Hint label={t("nearbyHostHint")}>
+              <button type="button" onClick={() => setNearby(true)} className={quietLink}>
+                <Bluetooth className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t("nearbySearchToo")}</span>
+              </button>
+            </Hint>
+          </div>
         </motion.div>
       )}
     </AnimatePresence>
+  );
+}
+
+/** Nobody hosts, and nothing else needs the room: free places, and what will
+ *  happen here. Quiet on purpose, no permanent discovery spinner. */
+function NobodyHosts({ vpn }: { vpn: boolean }) {
+  return (
+    <div className="flex flex-col items-center text-center">
+      <div className="mb-4 flex items-center gap-2.5">
+        <EmptySeat className="opacity-60" />
+        <EmptySeat className="size-10" />
+        <EmptySeat className="opacity-60" />
+      </div>
+      <h2 className="text-[15px] font-semibold">{t("noSessionsYet")}</h2>
+      <p className="mt-1 max-w-[290px] text-[13px] leading-normal text-balance text-muted-foreground">
+        {t(vpn ? "vpnHint" : "noSessionsHint")}
+      </p>
+    </div>
   );
 }
 
@@ -1350,23 +1530,22 @@ function NearbySearch({ empty }: { empty: boolean }) {
  *  to rejoin the same session on its own: one quiet row, and a way to stop it. */
 function ReconnectRow({ log, port }: { log: ExtState["log"]; port: number | null }) {
   return (
-    <div role="status" className="flex shrink-0 items-center gap-2.5 rounded-xl bg-card px-3 py-2.5">
-      <LoaderCircle
-        className="size-4 shrink-0 text-muted-foreground motion-safe:animate-spin"
-        aria-hidden="true"
-      />
-      <span className="min-w-0 truncate text-[12px] text-foreground/65">
+    <Group role="status" className="flex-row items-center gap-2.5 py-2 pr-2.5 pl-2.5">
+      <span className="grid size-9 shrink-0 place-items-center text-muted-foreground">
+        <Waiting />
+      </span>
+      <span className="min-w-0 flex-1 truncate text-[13px] text-foreground/80">
         {reconnectingText(log)}
       </span>
       <Button
-        variant="ghost"
-        size="xs"
-        className="-my-1 ml-auto shrink-0 text-foreground/80"
+        variant="secondary"
+        size="sm"
+        className="text-[13px]"
         onClick={() => send({ cmd: "reconnect_cancel" }, port ?? undefined)}
       >
         {t("cancel")}
       </Button>
-    </div>
+    </Group>
   );
 }
 
@@ -1404,7 +1583,6 @@ function LastSessionBlock({
   sessions: SessionAd[];
   port: number | null;
 }) {
-  const away = { height: 0, marginTop: -18, opacity: 0, filter: "blur(4px)" };
   const running = useRunningCopy();
   const copyDir = last.dir ? copyDirName(last.dir) : "";
   // A folder of the user's stays where it is, and "save as" of a temporary copy
@@ -1437,34 +1615,22 @@ function LastSessionBlock({
   return (
     <motion.section
       key="last"
-      initial={away}
-      animate={{ height: "auto", marginTop: 0, opacity: 1, filter: "blur(0px)" }}
-      exit={away}
+      initial={AWAY}
+      animate={HERE}
+      exit={AWAY}
       transition={FOLD}
       className="shrink-0 overflow-hidden"
     >
       <div className="flex flex-col gap-2">
         <SectionLabel
-          aside={
-            <button
-              type="button"
-              aria-label={t("close")}
-              onClick={() => port != null && setLastSession(port, null)}
-              className={cn(
-                "-my-0.5 grid size-5 place-items-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
-                focusRing,
-              )}
-            >
-              <X className="size-3.5" aria-hidden="true" />
-            </button>
-          }
+          aside={<SectionClose onClick={() => port != null && setLastSession(port, null)} />}
         >
           {t("lastSession")}
         </SectionLabel>
         <Group>
-          <div className="flex min-h-[52px] items-center gap-3 py-2 pr-2 pl-3">
+          <div className="flex min-h-[60px] items-center gap-3 py-2.5 pr-2.5 pl-3">
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[13px] font-semibold">{last.name}</p>
+              <p className="truncate text-[14px] leading-5 font-medium">{last.name}</p>
               {last.reason ? (
                 <p className={cn("text-[12px]", retry === "back" ? "text-muted-foreground" : "text-amber-500")}>
                   {lastSessionReason(last.reason, retry)}
@@ -1477,7 +1643,7 @@ function LastSessionBlock({
               <Button
                 variant="secondary"
                 size="sm"
-                className="h-7 shrink-0 px-3 text-[12px]"
+                className="text-[13px]"
                 onClick={() => send({ cmd: "reconnect" }, port ?? undefined)}
               >
                 {last.reason?.code === "reconnect_failed" ? t("tryAgain") : t("reconnectAction")}
@@ -1487,7 +1653,7 @@ function LastSessionBlock({
               <Button
                 variant="secondary"
                 size="sm"
-                className="h-7 shrink-0 px-3 text-[12px]"
+                className="text-[13px]"
                 onClick={joinAgain}
               >
                 {t("join")}
@@ -1497,7 +1663,7 @@ function LastSessionBlock({
           {copyDir && (
             <>
               <Divider inset={false} />
-              <div className="flex min-h-[52px] items-center gap-3 py-2 pr-2 pl-3">
+              <div className="flex min-h-[52px] items-center gap-3 py-2 pr-2.5 pl-3">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px]">{t("yourCopy")}</p>
                   <Hint label={linkedDir ?? undefined}>
@@ -1512,7 +1678,7 @@ function LastSessionBlock({
                   <Button
                     variant="ghost"
                     size="sm"
-                    className="h-7 shrink-0 px-2.5 text-[12px] text-foreground/80"
+                    className="-mr-0.5 px-2.5 text-[13px] text-foreground/80"
                     onClick={() => revealItemInDir(linkedDir).catch(() => {})}
                   >
                     {t(revealLabel)}
@@ -1522,13 +1688,13 @@ function LastSessionBlock({
                     variant="ghost"
                     size="sm"
                     disabled={!!running}
-                    className="h-7 shrink-0 px-2.5 text-[12px] text-foreground/80"
+                    className="-mr-0.5 px-2.5 text-[13px] text-foreground/80"
                     onClick={() => void saveCopyAs(copyDir)}
                   >
                     <SwapText value={running?.dir === copyDir ? "copying" : "idle"}>
                       {running?.dir === copyDir ? (
                         <span className="inline-flex items-center gap-1.5 tabular-nums">
-                          <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                          <Waiting />
                           {copyPercent(running)}%
                         </span>
                       ) : (
@@ -1560,12 +1726,14 @@ function RelaySessions({
   port: number | null;
 }) {
   const { name, problem, rows } = section;
+  // The label above names the relay for the eye; a status is read out on its own.
+  const spokenName = <span className="sr-only">{name}: </span>;
   return (
     <motion.section
       key={section.relay.peer}
-      initial={{ height: 0, opacity: 0 }}
-      animate={{ height: "auto", opacity: 1 }}
-      exit={{ height: 0, opacity: 0 }}
+      initial={AWAY}
+      animate={HERE}
+      exit={AWAY}
       transition={FOLD}
       className="shrink-0 overflow-hidden"
     >
@@ -1592,24 +1760,30 @@ function RelaySessions({
             ))}
           </AnimatePresence>
           {problem === "down" && (
-            <div role="status" className="flex flex-col gap-0.5 p-3">
-              <p className="text-[12.5px] text-amber-500">{t("relayListDown", { name })}</p>
+            <div role="status" className="p-3">
+              <p className="text-[13px] text-amber-500">
+                {spokenName}
+                {t("relayListDown")}
+              </p>
               <p className="text-[12px] text-muted-foreground">{t("relayListRetry")}</p>
             </div>
           )}
           {(problem === "refused" || problem === "expired") && (
-            <div role="status" className="flex items-center gap-3 p-3">
+            <div role="status" className="flex items-center gap-3 py-3 pr-2.5 pl-3">
               <div className="min-w-0 flex-1">
-                <p className="text-[12.5px] text-amber-500">
-                  {t(problem === "expired" ? "relayListExpired" : "relayListRefused", { name })}
+                <p className="text-[13px] text-amber-500">
+                  {spokenName}
+                  {t(problem === "expired" ? "relayListExpired" : "relayListRefused")}
                 </p>
-                <p className="text-[12px] text-muted-foreground">{t("relayListAskOperator")}</p>
+                <p className="text-[12px] text-pretty text-muted-foreground">
+                  {t("relayListAskOperator")}
+                </p>
               </div>
               <Button
-                variant="ghost"
-                size="xs"
-                className="-my-1 shrink-0 text-foreground/80"
-                onClick={() => invoke("open_settings").catch(() => {})}
+                variant="secondary"
+                size="sm"
+                className="text-[13px]"
+                onClick={() => openSettings("network")}
               >
                 {t("settings")}
               </Button>
@@ -1617,7 +1791,7 @@ function RelaySessions({
           )}
         </Group>
         {section.budgetUsed && rows.length > 0 && (
-          <p className="px-1 text-[11.5px] leading-normal text-amber-500">
+          <p className="px-1 text-[12px] leading-normal text-amber-500">
             {t("relayListNoBudget", { name })}
           </p>
         )}
@@ -1652,7 +1826,7 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
           key="star"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1, transition: { duration: 0.4, delay: 0.6 } }}
-          exit={{ opacity: 0, height: 0, marginTop: -18 }}
+          exit={{ opacity: 0, height: 0, marginTop: -18, marginBottom: 0 }}
           transition={FOLD}
           className="-my-1 flex shrink-0 items-center gap-1 overflow-hidden"
         >
@@ -1664,16 +1838,13 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
               setThanked(true);
               openUrl(REPO_URL);
             }}
-            className={cn(
-              "group flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground disabled:hover:text-muted-foreground",
-              focusRing,
-            )}
+            className={cn(quietLink, "group text-left disabled:hover:text-muted-foreground")}
           >
-            <SwapIcon value={thanked ? "check" : "star"} from={thanked ? 0.85 : 0.25} className="size-3">
+            <SwapIcon value={thanked ? "check" : "star"} from={thanked ? 0.85 : 0.25} className="size-3.5">
               {thanked ? (
-                <DrawnCheck className="size-3 text-found" strokeWidth={2.5} />
+                <DrawnCheck className="size-3.5 text-found" strokeWidth={2.5} />
               ) : (
-                <Star className="size-3" aria-hidden="true" />
+                <Star className="size-3.5" aria-hidden="true" />
               )}
             </SwapIcon>
             <span className="min-w-0 truncate">
@@ -1704,17 +1875,7 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
                 className="ml-auto shrink-0"
               >
                 <Hint label={t("starAskDismiss")}>
-                  <button
-                    type="button"
-                    onClick={finishStarAsk}
-                    aria-label={t("starAskDismiss")}
-                    className={cn(
-                      "grid size-5 place-items-center rounded text-muted-foreground transition-colors hover:text-foreground",
-                      focusRing,
-                    )}
-                  >
-                    <X className="size-3" aria-hidden="true" />
-                  </button>
+                  <CloseButton aria-label={t("starAskDismiss")} onClick={finishStarAsk} />
                 </Hint>
               </motion.span>
             )}
@@ -1723,6 +1884,32 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
       )}
     </AnimatePresence>
   );
+}
+
+/** The height the empty Lobby's middle takes: the free places, what they say, the
+ *  invite button and the Bluetooth line; and with the invite code's field open. */
+const MIDDLE = 240;
+const MIDDLE_INVITE = 290;
+
+/** Whether the middle of the list has `need` pixels: all the room there is, less
+ *  what the sections around it take. Not known before the first layout. */
+function useRoom(need: number) {
+  const list = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const middle = useRef<HTMLDivElement>(null);
+  const [roomy, setRoomy] = useState<boolean | null>(null);
+  useLayoutEffect(() => {
+    const els = [list.current, content.current, middle.current];
+    const measure = () => {
+      const [l, c, m] = els;
+      if (l && c && m) setRoomy(l.clientHeight - c.offsetHeight + m.offsetHeight >= need);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    for (const el of els) if (el) ro.observe(el);
+    return () => ro.disconnect();
+  }, [need]);
+  return { list, content, middle, roomy };
 }
 
 export function Lobby({ state, port }: { state: ExtState; port: number | null }) {
@@ -1746,101 +1933,171 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
   // An empty local network says nothing while a relay has sessions to show.
   const showLan = count > 0 || !sections.some((s) => s.rows.length > 0);
 
+  const empty = count === 0 && showLan;
+  const vpn = useVpn(empty);
+  // The invite code being entered, null while nobody is. Once it names a
+  // session, an empty list says nothing any more: there is one to join.
+  const [invite, setInvite] = useState<string | null>(null);
+  const nobody = empty && !decodeTicket(invite ?? "");
+  const { list, content, middle, roomy } = useRoom(invite === null ? MIDDLE : MIDDLE_INVITE);
+  // Nothing here but an empty network: it gets the middle of the screen, as
+  // long as that has the room. Otherwise it is one row among the others.
+  const centered = nobody && !!roomy && !last && !state.reconnecting && sections.length === 0;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-[18px] px-4 pt-1.5 pb-4">
-      {state.reconnecting && <ReconnectRow log={state.log} port={port} />}
-
-      {/* Show a repair path for an active Windows Firewall block rule. */}
-      <FirewallBlocked />
-
+    <div className="flex min-h-0 flex-1 flex-col">
       <NameCard />
 
-      <AnimatePresence initial={false}>
-        {last && !state.reconnecting && (
-          <LastSessionBlock
-            last={last}
-            canReconnect={!!state.can_reconnect}
-            lastJoin={state.last_join}
-            sessions={state.sessions}
-            port={port}
-          />
-        )}
-      </AnimatePresence>
+      {/* Everything scrolls together; the host card below stays put. */}
+      <FadeScroll ref={list} className="grow">
+        <div ref={content} className="flex flex-[1_0_auto] flex-col gap-[18px] pt-[18px] pb-1">
+          <AnimatePresence initial={false}>
+            {state.reconnecting && (
+              <motion.div
+                key="reconnecting"
+                initial={AWAY}
+                animate={HERE}
+                exit={AWAY}
+                transition={FOLD}
+                className="shrink-0 overflow-hidden"
+              >
+                <ReconnectRow log={state.log} port={port} />
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-      {/* Everything scrolls together; the host card below stays put. A pixel
-          of room on the sides keeps the focus rings unclipped. */}
-      <div className="scroll-slim -mx-1 flex min-h-0 flex-1 flex-col gap-[18px] overflow-y-auto px-1">
-        {/* What the relays announce comes first, before any plan. It scrolls
-            with the list, so several notices never squeeze it. */}
-        <RelayNotices port={port} info={relay?.info} />
-        {showLan && (
-          <section className="flex shrink-0 flex-col gap-2">
-            <SectionLabel>{t("sessionsOnNetwork")}</SectionLabel>
-            <Group>
-              {/* Sessions open and close their rows like people in the roster,
-                  and the empty note folds away as the first one arrives (and back
-                  when the last one goes), so the card grows instead of jumping. */}
+          {/* Show a repair path for an active Windows Firewall block rule. */}
+          <FirewallBlocked />
+
+          <AnimatePresence initial={false}>
+            {last && !state.reconnecting && (
+              <LastSessionBlock
+                last={last}
+                canReconnect={!!state.can_reconnect}
+                lastJoin={state.last_join}
+                sessions={state.sessions}
+                port={port}
+              />
+            )}
+          </AnimatePresence>
+
+          {/* What the relays announce comes before any plan. */}
+          <RelayNotices port={port} info={relay?.info} />
+
+          <div ref={middle} className="flex flex-[1_0_auto] flex-col gap-[18px]">
+            {/* Shares the free room with the one below it, or leaves it all
+                there: the empty Lobby's middle glides up into a list. */}
+            <motion.div
+              aria-hidden="true"
+              initial={false}
+              animate={{ flexGrow: centered ? 0.85 : 0 }}
+              transition={FOLD}
+              className="-mb-[18px]"
+            />
+            {roomy !== null && (
               <AnimatePresence initial={false}>
-                {sessions.map((s, i) => (
-                  <ListSlot key={s.session_id}>
-                    {i > 0 && <Divider />}
-                    <SessionCard
-                      session={s}
-                      probe={state.probe}
-                      error={state.error}
-                      lobbyMountedAt={mountedAt}
-                      port={port}
-                    />
-                  </ListSlot>
-                ))}
-              </AnimatePresence>
-              <AnimatePresence initial={false}>
-                {count === 0 && (
+                {centered ? (
                   <motion.div
-                    key="empty"
-                    initial={{ height: 0, opacity: 0, filter: "blur(4px)" }}
-                    animate={{ height: "auto", opacity: 1, filter: "blur(0px)" }}
-                    exit={{ height: 0, opacity: 0, filter: "blur(4px)" }}
+                    key="nobody"
+                    initial={AWAY}
+                    animate={HERE}
+                    exit={AWAY}
                     transition={FOLD}
                     className="shrink-0 overflow-hidden"
                   >
-                    {/* Quiet on purpose: no permanent discovery spinner. */}
-                    <div className="px-6 py-6 text-center">
-                      <p className="text-[13px] text-muted-foreground">{t("noSessionsYet")}</p>
-                      <VpnHint />
-                      <NearbySearch empty={count === 0} />
-                    </div>
+                    <NobodyHosts vpn={vpn} />
                   </motion.div>
+                ) : (
+                  (count > 0 || nobody) && (
+                    <motion.section
+                      key="lan"
+                      initial={AWAY}
+                      animate={HERE}
+                      exit={AWAY}
+                      transition={FOLD}
+                      className="shrink-0 overflow-hidden"
+                    >
+                      <div className="flex flex-col gap-2">
+                        <SectionLabel>{t("sessionsOnNetwork")}</SectionLabel>
+                        <Group>
+                          {/* Sessions open and close their rows like people in the
+                              roster, and the empty note folds away as the first one
+                              arrives (and back when the last one goes), so the card
+                              grows instead of jumping. */}
+                          <AnimatePresence initial={false}>
+                            {sessions.map((s, i) => (
+                              <ListSlot key={s.session_id}>
+                                {i > 0 && <Divider />}
+                                <SessionCard
+                                  session={s}
+                                  probe={state.probe}
+                                  error={state.error}
+                                  lobbyMountedAt={mountedAt}
+                                  port={port}
+                                />
+                              </ListSlot>
+                            ))}
+                          </AnimatePresence>
+                          <AnimatePresence initial={false}>
+                            {count === 0 && (
+                              <motion.div
+                                key="empty"
+                                initial={{ height: 0, opacity: 0, filter: "blur(4px)" }}
+                                animate={{ height: "auto", opacity: 1, filter: "blur(0px)" }}
+                                exit={{ height: 0, opacity: 0, filter: "blur(4px)" }}
+                                transition={FOLD}
+                                className="shrink-0 overflow-hidden"
+                              >
+                                <div className="flex items-center gap-2.5 px-2.5 py-3">
+                                  <EmptySeat size="lg" />
+                                  <div className="min-w-0 flex-1 text-muted-foreground">
+                                    <p className="text-[13px]">{t("noSessionsYet")}</p>
+                                    {vpn && <p className="mt-0.5 text-[12px] leading-normal">{t("vpnHint")}</p>}
+                                  </div>
+                                </div>
+                              </motion.div>
+                            )}
+                          </AnimatePresence>
+                        </Group>
+                      </div>
+                    </motion.section>
+                  )
                 )}
               </AnimatePresence>
-            </Group>
-          </section>
-        )}
-        <AnimatePresence initial={false}>
-          {sections.map((section) => (
-            <RelaySessions
-              key={section.relay.peer}
-              section={section}
-              state={state}
-              mountedAt={mountedAt}
+            )}
+            <AnimatePresence initial={false}>
+              {sections.map((section) => (
+                <RelaySessions
+                  key={section.relay.peer}
+                  section={section}
+                  state={state}
+                  mountedAt={mountedAt}
+                  port={port}
+                />
+              ))}
+            </AnimatePresence>
+            {/* A session you can't see here is still a session. It stays close
+                under the list it continues. */}
+            <InviteCard
+              code={invite}
+              onCode={setInvite}
+              centered={centered}
+              sessions={state.sessions}
+              probe={state.probe}
+              error={state.error}
               port={port}
             />
-          ))}
-        </AnimatePresence>
-        {/* A session you can't see here is still a session. It stays close
-            under the list it continues. */}
-        <div className="-mt-2.5 shrink-0">
-          <InviteCard sessions={state.sessions} probe={state.probe} error={state.error} port={port} />
+            <NearbySearch empty={empty} quiet={invite !== null} centered={centered} />
+            <div aria-hidden="true" className="-mt-[18px] grow" />
+          </div>
+
+          {/* Blocks outlive the session they were made in: keep them revocable. */}
+          <BanList bans={state.bans ?? []} port={port} gap={18} />
         </div>
-      </div>
+      </FadeScroll>
 
-      <StarAskLine quiet={!!last || !!state.reconnecting} />
-
-      {/* Blocks outlive the session they were made in: keep them revocable. */}
-      <BanList bans={state.bans ?? []} port={port} gap={18} />
-
-      {/* No section label: the card's own Host button already says it. */}
-      <section className="flex shrink-0 flex-col gap-2">
+      <div className="flex shrink-0 flex-col gap-[18px] px-4 pt-3.5 pb-4">
+        <StarAskLine quiet={!!last || !!state.reconnecting} />
         <HostCard
           project={state.project}
           error={state.error}
@@ -1848,7 +2105,7 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
           aborted={state.host_aborted}
           port={port}
         />
-      </section>
+      </div>
     </div>
   );
 }

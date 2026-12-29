@@ -213,7 +213,7 @@ export function listRelays(relays: RelayCode[], lists: Record<string, RelayList>
   return relays.filter((r) => relayKeepsList(r.peer, lists[r.peer]));
 }
 
-/** "Local network and Band relay": the line under the project name.
+/** "Visible on your network and via Band relay": the line under the project name.
  *  The LAN lobby always sees a hosted session; two or more relays are counted,
  *  their names are in the popup. */
 export function hostVisibleText(relays: RelayCode[], hiddenPeers: string[]): string {
