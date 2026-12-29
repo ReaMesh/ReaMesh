@@ -796,6 +796,48 @@ int main() {
       assert(wayBackDest(way, false).empty());
       fs::remove_all(tmp);
     }
+    {
+      // Every take naming the file is pointed at its copy, sections included.
+      const std::string item =
+          "<ITEM\n  <SOURCE WAVE\n    FILE \"/Samples/a.wav\" 1\n  >\n  TAKE\n"
+          "  <SOURCE SECTION\n    <SOURCE WAVE\n      FILE \"/Samples/a.wav\"\n    >\n  >\n"
+          "  TAKE\n  <SOURCE WAVE\n    FILE \"/Samples/a.wav.bak\"\n  >\n>\n";
+      const std::string moved = repointChunkFile(item, "/Samples/a.wav", "/Song/Media/a.wav");
+      const std::vector<std::string> want = {"/Song/Media/a.wav", "/Song/Media/a.wav",
+                                             "/Samples/a.wav.bak"};
+      assert(chunkFilePaths(moved) == want);
+      assert(moved.find("    FILE \"/Song/Media/a.wav\" 1\n") != std::string::npos);
+      assert(repointChunkFile(moved, "/Song/Media/a.wav", "/Samples/a.wav") == item);
+    }
+    {
+      // The downloaded project waits beside its stand-in while REAPER opens it.
+      const fs::path tmp = fs::temp_directory_path() / "reamesh-stand-in";
+      fs::remove_all(tmp);
+      fs::create_directories(tmp);
+      const fs::path rpp = tmp / fsPath("\xC3\x9C" "bung.rpp");
+      const auto put = [&](const char* text) { std::ofstream(rpp, std::ios::binary) << text; };
+      const auto now = [&] { return readFileText(fsUtf8(rpp)); };
+      put("original");
+      assert(swapInStandIn(rpp, "stand-in") && now() == "stand-in");
+      assert(swapOriginalBack(rpp) && now() == "original" && !fs::exists(originalOf(rpp)));
+      assert(swapOriginalBack(rpp));  // nothing left to do
+      // REAPER died while opening: the original comes back.
+      assert(swapInStandIn(rpp, "stand-in"));
+      restoreOpenedOriginals(tmp);
+      assert(now() == "original");
+      // Unless the file was saved since.
+      assert(swapInStandIn(rpp, "stand-in"));
+      put("saved since");
+      fs::last_write_time(rpp, fs::last_write_time(originalOf(rpp)) + std::chrono::seconds(5));
+      restoreOpenedOriginals(tmp);
+      assert(now() == "saved since");
+      // Died between the two renames: no file at all.
+      fs::remove(rpp);
+      restoreOpenedOriginals(tmp);
+      assert(now() == "original");
+      assert(!swapInStandIn(tmp / "missing.rpp", "stand-in"));
+      fs::remove_all(tmp);
+    }
     assert(pathInsideDir("/Songs/Nightfall/Audio/Kick_01.wav", "/Songs/Nightfall") ==
            "Audio/Kick_01.wav");
     assert(pathInsideDir("/Songs/Nightfall/Kick.wav", "/Songs/Nightfall/") == "Kick.wav");

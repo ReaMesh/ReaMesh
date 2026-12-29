@@ -666,6 +666,9 @@ struct Reconnect : LastSession {
   std::chrono::steady_clock::time_point deadline;
 };
 static std::optional<Reconnect> g_reconnect;
+// The rejoin by invite that is under way: a host that isn't back yet is dialed
+// again until the deadline.
+static std::optional<Reconnect> g_redial;
 // Passphrase the current session was joined with, kept for auto-rejoin.
 static std::string g_joinPassphrase;
 // Invite ticket the current session was joined with ("" = discovered on the
@@ -4780,6 +4783,17 @@ static std::vector<std::string> missingMediaIn(const json& fields) {
 // deletion). Caller has verified the referenced media exists.
 static std::set<std::string> lockedItemsByOthers();
 
+// Hand a synced item chunk to REAPER: media paths as this disk spells them and
+// absolute, and the default colour set by hand, since applying a chunk without
+// a COLOR line leaves whatever colour the item has.
+static void writeItemChunk(MediaItem* item, const std::string& guid, const std::string& chunk) {
+  const std::vector<std::string>& dirs = mediaPathDirs();
+  g_caseAlias.erase(guid);
+  const std::string local = dirs.empty() ? chunk : spellPathsForDisk(chunk, fsPath(dirs.front()));
+  setObjectStateChunk(item, absolutizeChunkFiles(local, dirs.empty() ? "" : dirs.front()));
+  if (!itemChunkHasColor(chunk)) SetMediaItemInfo_Value(item, "I_CUSTOMCOLOR", 0.0);
+}
+
 static void applyItem(const std::string& guid, const json& fields, bool freshMedia = false) {
   // Any remote change to this item restores its real (synced) color, so drop a
   // tint record we hold for it: reconcileItemTints will re-stash the FRESH real
@@ -4819,11 +4833,7 @@ static void applyItem(const std::string& guid, const json& fields, bool freshMed
     // The chunk carries the originator's item GUID, so identity is stamped
     // onto newly created items as a side effect.
     const std::string& chunk = fields["chunk"].get_ref<const std::string&>();
-    const std::vector<std::string>& dirs = mediaPathDirs();
-    g_caseAlias.erase(guid);
-    const std::string local = dirs.empty() ? chunk : spellPathsForDisk(chunk, fsPath(dirs.front()));
-    setObjectStateChunk(item, absolutizeChunkFiles(local, dirs.empty() ? "" : dirs.front()));
-    if (!itemChunkHasColor(chunk)) SetMediaItemInfo_Value(item, "I_CUSTOMCOLOR", 0.0);
+    writeItemChunk(item, guid, chunk);
     fileBacked = chunkHasFileSource(chunk);
     // A file-backed chunk landing on a progressive-join placeholder is its
     // media arriving: the stand-in is resolved. (A chunk without a FILE line
@@ -5952,8 +5962,7 @@ static void revertLockedItemEdits(Snapshot& snap) {
         if (moved)
           if (MediaTrack* dst = findTrackByGuid(base->second.track))
             if (GetMediaItem_Track(it) != dst) MoveMediaItemToTrack(it, dst);
-        if (MediaItem* it2 = findItemByGuid(guid))
-          setObjectStateChunk(it2, base->second.chunk);
+        if (MediaItem* it2 = findItemByGuid(guid)) writeItemChunk(it2, guid, base->second.chunk);
       } else {
         // The user deleted a locked item: re-create it from the synced state.
         // applyItem drops the tint record, so restore it afterward (same real
@@ -6125,6 +6134,8 @@ static void jumpTo(double pos) {
 // and only outside a session, where switching the active project would turn
 // it into the shared one. A tab that already has it just comes to the front;
 // otherwise it opens in a tab of its own, leaving the current one alone.
+static void restoreOpenedOriginals(const fs::path& dir);
+
 static void openProjectCopy(const std::string& path) {
   if (g_mode != Mode::Idle && g_mode != Mode::Browsing) {
     g_lastError = logEvent("open_in_session", json::object(),
@@ -6133,6 +6144,7 @@ static void openProjectCopy(const std::string& path) {
   }
   std::error_code ec;
   const fs::path file = fsPath(path);
+  restoreOpenedOriginals(file.parent_path());
   std::string ext = fsUtf8(file.extension());
   std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)tolower(c); });
   if (ext != ".rpp" || !fs::is_regular_file(file, ec) ||
@@ -6421,8 +6433,8 @@ static void followTick() {
     if (MediaTrack* tr = findTrackByGuid(tFocus)) {
       SetOnlyTrackSelected(tr);
       Main_OnCommand(40913, 0);  // vertical scroll selected track into view
+      g_followLastFocus = tFocus;  // only now: a track just added arrives after the beacon
     }
-    g_followLastFocus = tFocus;
   }
   if (tv1 > tv0 &&
       (std::abs(tv0 - g_followV0) > 1e-6 || std::abs(tv1 - g_followV1) > 1e-6)) {
@@ -6519,16 +6531,20 @@ static bool followFxShow(const FollowFx& f, bool show) {
 static void followMirrorFx(const json& target) {
   const json fx = target.contains("fx") && target["fx"].is_object() ? target["fx"] : json();
   const std::string key = fx.is_null() ? std::string() : dumpJson(fx);
-  if (key == g_followLastFx) return;
-  g_followLastFx = key;
-  if (g_noFx) return;
+  if (key == g_followLastFx || g_noFx) return;
   const FollowFx next = parseFollowFx(fx);
   const bool sameChain = next.valid && g_followFxOpen.valid && !next.flt && !g_followFxOpen.flt &&
                          next.track == g_followFxOpen.track && next.item == g_followFxOpen.item &&
                          next.take == g_followFxOpen.take;
-  if (!sameChain) followFxShow(g_followFxOpen, false);
-  g_followFxOpen = FollowFx{};
-  if (followFxShow(next, true)) g_followFxOpen = next;
+  if (!sameChain) {
+    followFxShow(g_followFxOpen, false);
+    g_followFxOpen = FollowFx{};
+  }
+  // An effect they just added arrives after the beacon that names it: the
+  // beacon counts as handled only once the effect was found.
+  if (next.valid && !followFxShow(next, true)) return;
+  g_followFxOpen = next;
+  g_followLastFx = key;
 }
 
 static void stopFollowing() {
@@ -6703,6 +6719,7 @@ static void leaveSession(const char* code, json params, const std::string& text)
     g_handle = nullptr;
   }
   g_mode = Mode::Idle;
+  g_redial.reset();
   g_hostFolderVars.reset();
   g_sessionProjectPath.clear();
   g_snapshot = Snapshot{};
@@ -6736,6 +6753,11 @@ static bool startBrowse() {
   if (g_mode == Mode::Browsing) return true;
   if (g_mode != Mode::Idle) return false;
   std::string staging = std::string(GetResourcePath()) + "/ReaMesh";
+  std::error_code ec;
+  for (fs::directory_iterator it(fsPath(staging), ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code dec;
+    if (it->is_directory(dec)) restoreOpenedOriginals(it->path());
+  }
   // Every project open in this REAPER (all tabs), so the staging sweep can
   // never remove a downloaded copy that is still open here.
   std::string open;
@@ -7085,6 +7107,16 @@ static void onSessionEnded(const json& st) {
   else leaveSession("host_ended", json::object(), "the host ended the session");
 }
 
+// A rejoin by invite didn't reach the host: try again while its time lasts.
+static bool redialHost() {
+  if (!g_redial || std::chrono::steady_clock::now() > g_redial->deadline) return false;
+  Reconnect rc = std::move(*g_redial);
+  leaveSession("", json::object(), "");  // silent: still reconnecting
+  if (!startBrowse()) return true;       // which says why
+  g_reconnect = std::move(rc);
+  return true;
+}
+
 // Browsing-mode tick while an auto-rejoin is pending: rejoin as soon as the
 // session is announced again, give up (back to the plain lobby) on deadline.
 static void reconnectTick() {
@@ -7096,14 +7128,15 @@ static void reconnectTick() {
     return;
   }
   // Ticket-joined session: the host is usually beyond mDNS reach, so its
-  // announce will never show up here: re-dial the ticket instead. The Rust
-  // side keeps dialing + waiting for the pinned host for up to 30s on its own,
-  // which covers a network blip; a host that actually re-hosted has a new
-  // session id and can't be auto-rejoined either way.
+  // announce will never show up here: re-dial the ticket instead. An attempt
+  // that never reaches the host ends after a few seconds and is made again
+  // (redialHost); a host that actually re-hosted has a new session id and
+  // can't be auto-rejoined either way.
   if (!g_reconnect->ticket.empty()) {
     Reconnect rc = *g_reconnect;
     g_reconnect.reset();
-    joinSession("", rc.ticket, rc.sessionName, rc.passphrase, wayBackDest(rc, g_noFx), false);
+    if (joinSession("", rc.ticket, rc.sessionName, rc.passphrase, wayBackDest(rc, g_noFx), false))
+      g_redial = std::move(rc);
     return;
   }
   json sessions = handleJson(reamesh_sessions, json::array());
@@ -7938,6 +7971,69 @@ static void pushLocalPresence() {
   reamesh_set_presence(dumpJson(p).c_str());
 }
 
+// While REAPER opens a rewritten project file, the downloaded original waits
+// beside it under a hidden name, which no manifest lists. The stand-in carries
+// the original's modification time: if REAPER dies in between, that is how
+// restoreOpenedOriginals knows the file is still the stand-in.
+static constexpr const char* kOriginalPrefix = ".reamesh-original-";
+
+static fs::path originalOf(const fs::path& file) {
+  return file.parent_path() / fsPath(kOriginalPrefix + fsUtf8(file.filename()));
+}
+
+// Put `text` in the place of `file`, whole or not at all.
+static bool swapInStandIn(const fs::path& file, const std::string& text) {
+  const fs::path tmp = file.parent_path() / ".reamesh-open.tmp";
+  const fs::path original = originalOf(file);
+  std::error_code ec, ignored;
+  const auto stamp = fs::last_write_time(file, ec);
+  bool ok = !ec;
+  if (ok) {
+    std::ofstream o(tmp, std::ios::binary | std::ios::trunc);
+    o << text;
+    o.close();
+    ok = static_cast<bool>(o);
+  }
+  if (ok) {
+    fs::last_write_time(tmp, stamp, ec);
+    if (!ec) fs::rename(file, original, ec);
+    if (!ec) {
+      fs::rename(tmp, file, ec);
+      if (ec) fs::rename(original, file, ignored);
+    }
+    ok = !ec;
+  }
+  if (!ok) fs::remove(tmp, ignored);
+  return ok;
+}
+
+static bool swapOriginalBack(const fs::path& file) {
+  const fs::path original = originalOf(file);
+  std::error_code ec;
+  if (!fs::exists(original, ec)) return !ec;
+  fs::rename(original, file, ec);
+  return !ec;
+}
+
+// Originals left behind in `dir` by a REAPER that died while opening. A file
+// saved or downloaded since is newer than its original and stays.
+static void restoreOpenedOriginals(const fs::path& dir) {
+  std::error_code ec;
+  std::vector<fs::path> files;
+  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    const std::string name = fsUtf8(it->path().filename());
+    if (name.rfind(kOriginalPrefix, 0) == 0)
+      files.push_back(dir / fsPath(name.substr(strlen(kOriginalPrefix))));
+  }
+  for (const fs::path& file : files) {
+    std::error_code e1, e2, e3;
+    const bool gone = !fs::exists(file, e1) && !e1;
+    const auto a = fs::last_write_time(file, e2);
+    const auto b = fs::last_write_time(originalOf(file), e3);
+    if (gone || (!e2 && !e3 && a == b)) swapOriginalBack(file);
+  }
+}
+
 // Open the finished download in REAPER (Downloading -> ClientActive). In
 // no-FX mode a stripped sibling copy is written and opened instead: the
 // downloaded original stays byte-identical so this peer can still serve it to
@@ -7994,7 +8090,6 @@ static void openDownloadedProject(std::string path) {
   // (a progressive open, respelled media paths) is written over the real path
   // just for the duration of Main_openProject and restored right after:
   // REAPER reads the file once, and the project keeps its real name.
-  std::string original;
   bool restore = false;
   if (rewritten && g_noFx) {
     const fs::path stripped = fsPath(path).parent_path() / ".reamesh-nofx.rpp";
@@ -8009,15 +8104,8 @@ static void openDownloadedProject(std::string path) {
       g_placeholders.clear();  // opening the original: nothing stands in
     }
   } else if (rewritten) {
-    original = readFileText(path);
-    std::ofstream o(fsPath(path), std::ios::binary | std::ios::trunc);
-    if (o && !original.empty()) {
-      o << text;
-      o.close();
-      restore = true;
-    } else {
-      g_placeholders.clear();  // couldn't rewrite: REAPER opens the original as before
-    }
+    restore = swapInStandIn(fsPath(path), text);
+    if (!restore) g_placeholders.clear();  // couldn't rewrite: REAPER opens the original as before
   }
   logEvent("download_complete", json::object(), "download complete. Opening " + path);
   // Main_openProject blocks the main thread for seconds on a big project and
@@ -8030,10 +8118,9 @@ static void openDownloadedProject(std::string path) {
   ctlPublishState();
   g_applyingRemote = true;
   Main_openProject(path.c_str());
-  if (restore) {
-    std::ofstream o(fsPath(path), std::ios::binary | std::ios::trunc);
-    if (o) o << original;
-  }
+  if (restore && !swapOriginalBack(fsPath(path)))
+    logEvent("copy_not_saved", json::object(),
+             "couldn't update your copy of the project: the file is read-only or in use");
   // The loaded project IS the owner's state; baseline it so the load is
   // never diffed as a burst of local edits.
   g_groupNamesAt = -1;  // different project: the cached group names are stale
@@ -8054,6 +8141,7 @@ static void openDownloadedProject(std::string path) {
   // blocks. Queue the missing ones now; the build runs in the background.
   Main_OnCommand(40047, 0);  // Peaks: Build any missing peaks
   g_mode = Mode::ClientActive;
+  g_redial.reset();
   g_lastSession.reset();  // back in, a rejoin included
   // Don't propose anything until the owner's authoritative state has applied
   // and re-baselined us; and don't narrate that settle (the whole project
@@ -8163,6 +8251,8 @@ static void pollDownload() {
                    "the host could not prove it knows the session password");
     else if (msg.find("passphrase") != std::string::npos)
       leaveSession("wrong_password", json::object(), "join failed: " + msg);
+    else if (msg.find("ticket host unreachable") != std::string::npos && redialHost())
+      return;
     else if (msg.find("ticket host unreachable") != std::string::npos)
       leaveSession("ticket_unreachable", json::object(),
                    "couldn't reach the host from that invite code");
@@ -8192,7 +8282,9 @@ static void pollDownload() {
 // pinned out of the sync for good.
 static void updateLoadingState(const json& st) {
   const bool background = jsonBool(st, "background", false);
-  if (g_downloadBackground && !background)
+  // A download that broke off ends here too, with files still missing.
+  if (g_downloadBackground && !background &&
+      jsonNum(st, "files_done", 0) >= jsonNum(st, "files_total", 0))
     logEvent("media_downloaded", json::object(), "all media files are downloaded");
   g_downloadBackground = background;
   const auto now = std::chrono::steady_clock::now();
