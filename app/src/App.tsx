@@ -15,20 +15,31 @@ import { Lobby } from "@/screens/Lobby";
 import { Downloading } from "@/screens/Downloading";
 import { Outdated } from "@/screens/Outdated";
 import { Session } from "@/screens/Session";
+import { Chat } from "@/screens/Chat";
+import { Notes } from "@/screens/Notes";
 import { Settings } from "@/screens/Settings";
 import { Credits } from "@/screens/Credits";
 import { JoinedProjects } from "@/screens/JoinedProjects";
 import { ExtMismatch } from "@/screens/ExtMismatch";
-import { startScanning, send, useActiveInstance, useConnections, onExtAction } from "@/lib/connection";
+import {
+  getActivePort,
+  getConnections,
+  onExtAction,
+  send,
+  setActivePort,
+  startScanning,
+  useActiveInstance,
+  useConnections,
+} from "@/lib/connection";
 import { offerInvite } from "@/lib/invite";
 import { dropAsk, followAsk, useJoinAsk } from "@/lib/joinAsk";
-import { openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
-import { setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
+import { askHudMessage, openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
+import { getOverlaySettings, setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
 import { loadReaperPath, refreshStatus, useExtensionStale, useReaperStatus } from "@/lib/install";
 import { t, useLang } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
 import { localizeLogEntry } from "@/lib/log";
-import { getLastSession, lastSessionAfter, setLastSession } from "@/lib/lastSession";
+import { getLastSession, lastSessionAfter, setLastSession, startsSession } from "@/lib/lastSession";
 import { noteStarAskFrame } from "@/lib/starAsk";
 import { takeLockExplain } from "@/lib/lockExplain";
 import { reveal, saveCopyAs } from "@/lib/savedCopies";
@@ -240,6 +251,27 @@ function useLastSessionFeed(state: ExtState | undefined, port: number | undefine
   return shown;
 }
 
+type Talk = "chat" | "notes";
+
+/** The Chat or the Notes screen over this REAPER's own one. It stays through the
+ *  end of a session, and closes with Back, another REAPER or the next session. */
+function useTalk(state: ExtState | undefined, port: number | undefined) {
+  const [talk, setTalk] = useState<{ screen: Talk; port: number } | null>(null);
+  const before = useRef<{ port: number; state: ExtState } | null>(null);
+  useEffect(() => {
+    const prev = before.current;
+    before.current = port != null && state ? { port, state } : null;
+    if (prev?.port !== port || (state && startsSession(prev?.state ?? null, state))) setTalk(null);
+  }, [state, port]);
+  return {
+    // On the way back into a session the download may ask about its plugins: that
+    // question comes first.
+    talk: talk && talk.port === port && !state?.verify ? talk.screen : null,
+    openTalk: (screen: Talk) => port != null && setTalk({ screen, port }),
+    closeTalk: () => setTalk(null),
+  };
+}
+
 /** Deduplicate control-server errors per REAPER instance. The server replays
  *  its latest state after reconnects, so clearing the key while disconnected
  *  would show dismissed errors again. Why a session ended is on the Lobby's
@@ -365,6 +397,10 @@ function usePluginToasts(state: ExtState | undefined, port: number | undefined) 
         });
         continue;
       }
+      if (e.code === "notes_full") {
+        toast(localizeLogEntry(e));
+        continue;
+      }
       if (!inSession) continue;
       // Progressive join: a snapped-back edit while loading, and the moment
       // editing unlocks. The extension rate-limits the former. An item's media
@@ -454,6 +490,7 @@ export default function App() {
   useErrorToasts(state, activePort, onLastSession);
   useOverrideToasts(state, activePort);
   usePluginToasts(state, activePort);
+  const { talk, openTalk, closeTalk } = useTalk(state, activePort);
 
   // Remember the last connected mode so a closed REAPER gets a clear message
   // instead of looking like a first launch.
@@ -484,6 +521,7 @@ export default function App() {
       dropAsk();
       const m = modeRef.current;
       if (m === "hosting" || m === "client" || m === "downloading") toast(t("inviteWaitsInLobby"));
+      else closeTalk();
     };
     onOpenUrl(take)
       .then((f) => (unlisten = f))
@@ -500,10 +538,19 @@ export default function App() {
   // REAMESH_* actions pressed in REAPER that are the app's to carry out.
   useEffect(
     () =>
-      onExtAction(({ action, show }) => {
+      onExtAction(({ action, show, port }) => {
         if (action === "show") void invoke("focus_main_window").catch(() => {});
         else if (action === "hud" && show !== undefined) setOverlaySetting("hud", show);
         else if (action === "cursors" && show !== undefined) setOverlaySetting("cursors", show);
+        else if (action === "notes" && show !== undefined) setOverlaySetting("notes", show);
+        else if (action === "message") {
+          // The HUD that is up for this REAPER opens its field by itself.
+          if (getOverlaySettings().hud && getActivePort() === port) return;
+          if (!getConnections().instances.find((i) => i.port === port)?.chat?.live) return;
+          askHudMessage(port);
+          setOverlaySetting("hud", true);
+          setActivePort(port);
+        }
       }),
     [],
   );
@@ -734,6 +781,11 @@ export default function App() {
 
   const frame = useRef<HTMLDivElement>(null);
 
+  const { chat, notes } = instance ?? {};
+  // Not in a session and not on the way back into one: what waited for the host
+  // is not going to be sent any more.
+  const between = !inSession && mode !== "downloading" && !state?.reconnecting;
+
   // No setup while the check is pending or in plain-browser development.
   let screen: { key: string; node: React.ReactNode };
   if (creditsOpen) {
@@ -775,6 +827,25 @@ export default function App() {
     screen = { key: "outdated", node: <Outdated info={unsupported} /> };
   } else if (skew !== "same") {
     screen = { key: "mismatch", node: <ExtMismatch skew={skew} reaperLoadedInstalled={stale === false} /> };
+  } else if (!asking && talk === "chat" && chat && (chat.key || chat.unsent.length > 0) && port != null) {
+    screen = {
+      key: "chat",
+      node: <Chat key={chat.key} chat={chat} port={port} between={between} onBack={closeTalk} />,
+    };
+  } else if (!asking && talk === "notes" && notes && (notes.key || notes.unsent.length > 0) && port != null) {
+    screen = {
+      key: "notes",
+      node: (
+        <Notes
+          notes={notes}
+          state={state}
+          port={port}
+          pid={instance?.pid ?? 0}
+          between={between}
+          onBack={closeTalk}
+        />
+      ),
+    };
   } else if (mode === "downloading" || asking) {
     // A question that is still open is not about this download.
     const began = asking || ask?.stage !== "asking";
@@ -785,10 +856,22 @@ export default function App() {
   } else if (mode === "hosting" || mode === "client") {
     screen = {
       key: "session",
-      node: <Session state={state} port={port ?? null} flashPeers={flashPeers} />,
+      node: (
+        <Session
+          state={state}
+          port={port ?? null}
+          flashPeers={flashPeers}
+          chat={chat}
+          notes={notes}
+          onOpenTalk={openTalk}
+        />
+      ),
     };
   } else {
-    screen = { key: "lobby", node: <Lobby state={state} port={port ?? null} /> };
+    screen = {
+      key: "lobby",
+      node: <Lobby state={state} port={port ?? null} chat={chat} notes={notes} onOpenTalk={openTalk} />,
+    };
   }
 
   return (

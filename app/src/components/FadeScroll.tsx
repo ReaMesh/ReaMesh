@@ -10,11 +10,19 @@ const FADE = 28;
  *  nothing looks cut off and an edge without anything behind it stays clean. */
 export function FadeScroll({
   ref,
+  hanging = false,
+  fit = false,
   className,
   children,
 }: {
   /** The element that scrolls. */
   ref?: Ref<HTMLDivElement>;
+  /** From its lower end, where it stays by itself while the page grows: 0 is
+   *  the end, further up is negative. */
+  hanging?: boolean;
+  /** Only as tall as its page while there is room: what comes after it follows
+   *  right below and stays in sight. */
+  fit?: boolean;
   className?: string;
   children: ReactNode;
 }) {
@@ -25,9 +33,10 @@ export function FadeScroll({
     const el = pane.current;
     if (!el || !page.current) return;
     const fade = () => {
-      const above = el.scrollTop;
-      const below = el.scrollHeight - el.clientHeight - above;
-      const px = (hidden: number) => `${Math.min(FADE, Math.max(0, hidden))}px`;
+      const hidden = el.scrollHeight - el.clientHeight;
+      const above = hanging ? hidden + el.scrollTop : el.scrollTop;
+      const below = hidden - above;
+      const px = (past: number) => `${Math.min(FADE, Math.max(0, past))}px`;
       el.style.setProperty("--above", px(above));
       el.style.setProperty("--below", px(below));
     };
@@ -40,13 +49,15 @@ export function FadeScroll({
       el.removeEventListener("scroll", fade);
       ro.disconnect();
     };
-  }, []);
+  }, [hanging]);
   return (
     <div
       ref={pane}
       className={cn(
         // What is scrolled to stops short of the faded edges.
-        "flex min-h-0 flex-1 scroll-py-7 flex-col overflow-x-hidden overflow-y-auto",
+        "flex min-h-0 scroll-py-7 overflow-x-hidden overflow-y-auto",
+        !fit && "flex-1",
+        hanging ? "flex-col-reverse [overflow-anchor:none]" : "flex-col",
         "[mask-image:linear-gradient(transparent,#000_var(--above),#000_calc(100%-var(--below)),transparent)]",
         !isMac && "scroll-slim",
       )}

@@ -15,8 +15,8 @@ import { isMac } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 
 // The small project in the app's pictures: tracks with waveforms, REAPER's window
-// around it, and what ReaMesh adds to it. People's pointers, their name tags and the boxes around
-// items look as they do in REAPER (Style in extension/src/cursor_overlay_mac.mm).
+// around it, and what ReaMesh adds to it. People's pointers, their name tags, the boxes around
+// items and the notes under them look as they do in REAPER (Style in extension/src/cursor_overlay_mac.mm).
 
 export const BAR = 20;
 export const BARS = 17;
@@ -490,6 +490,28 @@ export function Box({
         strokeDasharray={dashed ? "5 4" : undefined}
       />
     </svg>
+  );
+}
+
+/** `hex` mixed with white, as a note's paper is. */
+function paper(hex: string): string {
+  const v = parseInt(hex.slice(1), 16);
+  const mixed = [16, 8, 0].map((shift) => {
+    const c = (v >> shift) & 255;
+    return Math.round(c + (255 - c) * 0.58);
+  });
+  return `rgb(${mixed.join(" ")})`;
+}
+
+/** A note, hanging from the lower edge of an item. */
+export function Slip({ x, y, color, children }: { x: number; y: number; color: string; children: string }) {
+  return (
+    <span
+      className="absolute rounded-b-[5px] px-2 pt-[3px] pb-1 text-[11px] leading-[13px] font-medium whitespace-nowrap text-[#1c1c20] shadow-[0_2px_5px_rgb(0_0_0/0.38)] transition-colors duration-200"
+      style={{ left: x, top: y, backgroundColor: paper(color) }}
+    >
+      {children}
+    </span>
   );
 }
 

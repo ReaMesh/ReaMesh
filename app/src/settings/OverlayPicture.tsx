@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronUp, Flag } from "lucide-react";
+import { ChevronUp, Flag, MessageCircle, StickyNote } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   BAR,
@@ -11,6 +11,7 @@ import {
   Panel,
   Peer,
   RULER,
+  Slip,
   TRACKS,
   Tracks,
   W,
@@ -44,6 +45,8 @@ const EDITED_W = EDITED.bars * BAR - 1;
 
 const BEN_AT = { x: EDITED_X + 58, y: EDITED_Y + 18 };
 const LENA_AT = { x: atBar(2) - 6, y: rowTop(2) + 14 };
+/** Lena's note under it. */
+const NOTE_AT = { x: EDITED_X + 6, y: EDITED_Y + ITEM };
 /** Where a pointer comes in from when it is switched on: just next to its place. */
 const near = ({ x, y }: { x: number; y: number }) => ({ x: x + 14, y: y - 8 });
 
@@ -99,9 +102,13 @@ function OverlayWindow({ people, roster, numbers }: { people: Person[]; roster: 
           </motion.div>
         )}
       </AnimatePresence>
-      <div className="flex h-[22px] items-center justify-center gap-1 border-t border-white/10 text-foreground/65">
-        <Flag className="size-2.5" />
-        <span className="text-[9px] font-medium">{t("markerTool")}</span>
+      <div className="flex h-[22px] items-center gap-2 border-t border-white/10 pr-2 text-foreground/65">
+        <span className="flex flex-1 items-center justify-center gap-1">
+          <Flag className="size-2.5" />
+          <span className="text-[9px] font-medium">{t("markerTool")}</span>
+        </span>
+        <MessageCircle className="size-2.5" />
+        <StickyNote className="size-2.5" />
       </div>
     </div>
   );
@@ -172,10 +179,26 @@ function Scene({ w, h }: { w: number; h: number }) {
         </AnimatePresence>
       </div>
 
-      {/* The project runs out into the page below it, the people in it don't. */}
+      {/* The project runs out into the page below it, the people in it and their
+          note don't. */}
       <div className="absolute inset-x-0 bottom-0 h-[42%] bg-linear-to-t from-background to-transparent" />
 
       <div className="absolute top-0 left-0 origin-top-left" style={{ transform: view }}>
+        <AnimatePresence initial={false}>
+          {overlay.notes && (
+            <motion.div
+              key="note"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.18 }}
+            >
+              <Slip {...NOTE_AT} color={lena.color}>
+                Take 3?
+              </Slip>
+            </motion.div>
+          )}
+        </AnimatePresence>
         <AnimatePresence initial={false}>
           {overlay.cursors && <Peer key="lena" {...person(lena)} from={from(LENA_AT)} to={LENA_AT} />}
           {overlay.cursors && <Peer key="ben" {...person(ben)} from={from(BEN_AT)} to={BEN_AT} />}

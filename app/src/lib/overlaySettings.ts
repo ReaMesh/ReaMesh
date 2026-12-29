@@ -30,6 +30,9 @@ export interface OverlaySettings {
   cursors: boolean;
   /** Send our own cursor to the others. Stored inverted as bit 64. */
   shareCursor: boolean;
+  /** The project's notes as stickies in REAPER's arrange view, drawn by the
+   *  extension. Stored inverted as bit 8. */
+  notes: boolean;
   /** Rosters say "Track 7" even for a named track. Covers the Session screen as
    *  well as the HUD. Bit 128, off by default. */
   trackNumbersOnly: boolean;
@@ -44,12 +47,13 @@ const DEFAULTS: OverlaySettings = {
   rememberPos: true,
   cursors: true,
   shareCursor: true,
+  notes: true,
   trackNumbersOnly: false,
 };
 
-// Bit layout: must match the Rust `OVERLAY_ALL` mask. Bit 8 (time-selection)
-// is retired. The INVERTED bits are set when their setting is off, so
-// existing installs (which never wrote them) have those settings on.
+// Bit layout: must match the Rust `OVERLAY_ALL` mask. The INVERTED bits are set
+// when their setting is off, so existing installs (which never wrote them) have
+// those settings on.
 type Key = keyof OverlaySettings;
 const BITS: Partial<Record<Key, number>> = {
   roster: 1,
@@ -58,6 +62,7 @@ const BITS: Partial<Record<Key, number>> = {
   trackNumbersOnly: 128,
 };
 const INVERTED: Partial<Record<Key, number>> = {
+  notes: 8,
   hud: 16,
   cursors: 32,
   shareCursor: 64,

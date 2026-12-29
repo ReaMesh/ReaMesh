@@ -67,6 +67,12 @@ export function lastSessionAfter(
   return block;
 }
 
+/** This frame begins another session, not a way back into the last one. */
+export function startsSession(before: ExtState | null, now: ExtState): boolean {
+  const busy = (s: ExtState) => s.mode === "hosting" || s.mode === "client" || s.mode === "downloading";
+  return !!before && !busy(before) && !before.reconnecting && busy(now);
+}
+
 const byPort = new Map<number, LastSession>();
 const listeners = new Set<() => void>();
 

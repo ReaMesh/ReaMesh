@@ -1,3 +1,5 @@
+import type { ChatFrame } from "./chat";
+import type { NotesFrame } from "./notes";
 import type { RelayAbout, RelayNotice } from "./relayInfo";
 // Shapes of the JSON the extension's control server sends. One `state`
 // message mirrors the whole extension state; the app holds no other truth.
@@ -236,6 +238,11 @@ export interface ExtState {
    *  few seconds. The HUD shows each once; `self` = this user sent it. Absent
    *  from an older extension. */
   pings?: PingEntry[];
+  /** This user is recording: the HUD holds messages and notes back until the
+   *  take ends. Absent from an older extension, like the next. */
+  recording?: boolean;
+  /** Notes can be drawn and written in this REAPER's arrange view. */
+  notes_draw?: boolean;
   /** Version of the REAPER this extension runs in ("7.42"). Absent from an
    *  older extension. */
   reaper?: string;
@@ -272,6 +279,10 @@ export interface Instance {
   busy?: boolean;
   /** Relay reservations while hosting and the latest relay test. */
   relay?: RelayInfo;
+  /** The running or the last session's chat, and the open project's notes.
+   *  Absent from an older extension. */
+  chat?: ChatFrame;
+  notes?: NotesFrame;
 }
 
 /** One relay as the hosting run sees it. */

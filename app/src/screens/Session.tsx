@@ -22,12 +22,15 @@ import { useSlowLink } from "@/components/LinkNotice";
 import { EmptySeat, PeerAvatar } from "@/components/PeerAvatar";
 import { RelayListingLine } from "@/components/RelayListing";
 import { DrawnCheck, SwapIcon, SwapText } from "@/components/Swap";
+import { ChatRow, NotesRow } from "@/components/TalkRows";
 import { TrackLabel } from "@/components/TrackLabel";
+import { chatShown, shownUnsent, type ChatFrame } from "@/lib/chat";
 import { copyText } from "@/lib/clipboard";
 import { send, useConnections } from "@/lib/connection";
 import { formatPercent } from "@/lib/format";
 import { forgetHostPass, getHostPass } from "@/lib/hostPass";
 import { t } from "@/lib/i18n";
+import type { NotesFrame } from "@/lib/notes";
 import { isMac } from "@/lib/platform";
 import { hostListNote, hostVisibleText, listRelays, useHiddenRelays } from "@/lib/relayLists";
 import type { RelayCode } from "@/lib/relay";
@@ -583,11 +586,18 @@ export function Session({
   state,
   port,
   flashPeers = [],
+  chat,
+  notes,
+  onOpenTalk,
 }: {
   state: ExtState;
   port: number | null;
   /** Peers to highlight once after the user returns to the window. */
   flashPeers?: string[];
+  /** Neither from an older extension: then there are no rows for them. */
+  chat?: ChatFrame;
+  notes?: NotesFrame;
+  onOpenTalk: (screen: "chat" | "notes") => void;
 }) {
   const hosting = state.mode === "hosting";
   const { instances } = useConnections();
@@ -611,6 +621,10 @@ export function Session({
   const others = state.peers.length - 1;
   const alone = others <= 0;
   const hostPass = hosting ? getHostPass(port) : "";
+  const showChat =
+    !!chat && (chatShown(chat, others) || shownUnsent(chat.unsent, ["say"], false).length > 0);
+  const showNotes =
+    !!notes && ((!!notes.key && notes.write) || shownUnsent(notes.unsent, ["add", "text"], false).length > 0);
   const leave = () => {
     setConfirmStop(false);
     setConfirmIncomplete(false);
@@ -712,7 +726,7 @@ export function Session({
         )}
       </header>
 
-      <FadeScroll className="gap-[18px] pt-[18px] pb-1">
+      <FadeScroll fit className="gap-[18px] pt-[18px] pb-1">
         <section className="shrink-0">
           <HintProvider delay={ROSTER_DELAY}>
             <Group aria-label={t("peopleList")}>
@@ -745,7 +759,21 @@ export function Session({
         {hosting && <BanList bans={state.bans ?? []} port={port} gap={18} />}
       </FadeScroll>
 
-      <div className="shrink-0 pt-1">
+      {/* Not in the list: with many people it would be out of sight, and what is
+          unread with it. */}
+      {(showChat || showNotes || chat?.host_old) && (
+        <div className="flex shrink-0 flex-col gap-[18px] px-4 pt-3.5">
+          {(showChat || showNotes) && (
+            <Group>
+              {showChat && <ChatRow chat={chat} onOpen={() => onOpenTalk("chat")} />}
+              {showNotes && <NotesRow notes={notes} onOpen={() => onOpenTalk("notes")} />}
+            </Group>
+          )}
+          {chat?.host_old && <p className="px-1 text-[12px] text-muted-foreground">{t("hostOlderVersion")}</p>}
+        </div>
+      )}
+
+      <div className="mt-auto shrink-0 pt-1">
         <AnimatePresence initial={false}>
           {ticket && reveal && (
             <Fold key="link">

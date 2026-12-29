@@ -505,8 +505,8 @@ void reamesh_overlay_set_remember(int on) {
 
 // Let the panel accept text while REAPER remains the active app.
 // When the field closes, remove key status so keyboard input returns to REAPER.
-void reamesh_overlay_set_interactive(int on) {
-    if (!gOverlay || !gOverlay.panel) return;
+int reamesh_overlay_set_interactive(int on) {
+    if (!gOverlay || !gOverlay.panel) return 0;
     NSPanel *panel = gOverlay.panel;
     if (on) {
         panel.becomesKeyOnlyIfNeeded = NO;
@@ -515,6 +515,7 @@ void reamesh_overlay_set_interactive(int on) {
         panel.becomesKeyOnlyIfNeeded = YES;
         [panel resignKeyWindow];
     }
+    return on && panel.isKeyWindow ? 1 : 0;
 }
 
 // Whether REAPER is the frontmost app right now. The Rust side asks before

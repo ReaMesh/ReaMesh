@@ -324,17 +324,26 @@ pub fn attach(overlay: WebviewWindow, reaper_pid: u32) {
     std::thread::spawn(move || follow_loop(x, overlay, generation));
 }
 
-/// Let the HUD take the keyboard while it shows a text field, and give it back
-/// to REAPER when the field closes. The window is built unfocusable so roster
-/// clicks leave REAPER active; this lifts that for the field's lifetime.
-pub fn set_interactive(overlay: &WebviewWindow, on: bool) {
+/// Let the HUD take the keyboard while it shows a text field, and give it up
+/// again when the field closes, to REAPER with `front`. The window is built
+/// unfocusable so roster clicks leave REAPER active; this lifts that for the
+/// field's lifetime. Returns whether the HUD has the focus now, which the
+/// window manager hands over a moment after it was asked.
+pub fn set_interactive(overlay: &WebviewWindow, on: bool, front: bool) -> bool {
     INTERACTIVE.store(on, Ordering::SeqCst);
     let _ = overlay.set_focusable(on);
     if on {
         let _ = overlay.set_focus();
-    } else {
+        for _ in 0..25 {
+            if overlay.is_focused().unwrap_or(false) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    } else if front {
         activate_reaper(REAPER_PID.load(Ordering::SeqCst));
     }
+    false
 }
 
 /// Stop following. The window itself is closed by the caller.

@@ -275,13 +275,13 @@ fn write_private(p: &Path, body: &str) -> std::io::Result<()> {
 // Bits: roster=1, tint=2 (must match overlaySettings.ts). Bit 2 was the retired "activity feed" toggle, reused for
 // the locked-item tint so existing installs keep it on without a migration.
 // Bit 4 is "remember HUD position" (it was the retired peer-playheads toggle,
-// on by default, so existing installs start with it on as well). Bit 8
-// (time-selection) is retired and masked off. Bit 16 is set when the HUD is
-// switched off altogether (inverted so existing installs keep it on); the
-// webview just stops opening the window. Bits 32 and 64 are set when other
-// people's cursors are hidden in REAPER and when ours is not shared (inverted
-// the same way). Bit 128 is set when the rosters show only track numbers.
-const OVERLAY_ALL: u8 = 0b1111_0111;
+// on by default, so existing installs start with it on as well). Bit 16 is set
+// when the HUD is switched off altogether (inverted so existing installs keep
+// it on); the webview just stops opening the window. Bits 8, 32 and 64 are set
+// when the project's notes are hidden in REAPER, when other people's cursors
+// are, and when ours is not shared (inverted the same way). Bit 128 is set when
+// the rosters show only track numbers.
+const OVERLAY_ALL: u8 = 0b1111_1111;
 const OVERLAY_REMEMBER_POS: u8 = 0b100;
 /// Fresh install: HUD shown, every toggle on.
 const OVERLAY_DEFAULT: u8 = 0b111;
@@ -2106,26 +2106,38 @@ fn ensure_hud_overlay(app: &AppHandle, port: u16, pid: u32) -> Result<(), String
     Ok(())
 }
 
-/// Let the HUD take keystrokes while it shows a text field (the ping note),
-/// and hand them back to REAPER when the field closes. The HUD otherwise never
-/// takes focus, so clicking it doesn't pull REAPER out of the foreground.
+/// Let the HUD take keystrokes while it shows a text field, and hand them back
+/// to REAPER when the field closes. The HUD otherwise never takes focus, so
+/// clicking it doesn't pull REAPER out of the foreground. True once it has the
+/// keyboard: only then may the field show, or what is typed lands in REAPER.
+/// `front` = false closes the field without bringing REAPER forward, for when
+/// the user has gone somewhere else.
 #[tauri::command]
-fn overlay_interactive(app: AppHandle, on: bool) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.run_on_main_thread(move || native_overlay::set_interactive(on));
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = &app;
-        overlay_panel_win::set_interactive(on);
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        if let Some(w) = app.get_webview_window("overlay") {
-            overlay_panel_linux::set_interactive(&w, on);
+async fn overlay_interactive(app: AppHandle, on: bool, front: bool) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(win) = app.get_webview_window("overlay") else { return false };
+        #[cfg(target_os = "macos")]
+        let has_keys = {
+            // The panel never makes ReaMesh the active app: REAPER needs no push.
+            let _ = front;
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = app.run_on_main_thread(move || {
+                let _ = tx.send(native_overlay::set_interactive(on));
+            });
+            rx.recv().unwrap_or(false)
+        };
+        #[cfg(target_os = "windows")]
+        let has_keys = overlay_panel_win::set_interactive(on, front);
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let has_keys = overlay_panel_linux::set_interactive(&win, on, front);
+        if has_keys {
+            let page: &tauri::Webview = win.as_ref();
+            let _ = page.set_focus();
         }
-    }
+        has_keys
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// Close the presence overlay (on leaving/stopping a session).
@@ -2840,7 +2852,7 @@ mod native_overlay {
     extern "C" {
         fn reamesh_overlay_attach(ns_window: *mut c_void, width: f64, reaper_pid: i32);
         fn reamesh_overlay_detach();
-        fn reamesh_overlay_set_interactive(on: i32);
+        fn reamesh_overlay_set_interactive(on: i32) -> i32;
         fn reamesh_overlay_set_remember(on: i32);
     }
 
@@ -2860,8 +2872,8 @@ mod native_overlay {
         unsafe { reamesh_overlay_set_remember(on as i32) };
     }
 
-    pub fn set_interactive(on: bool) {
-        unsafe { reamesh_overlay_set_interactive(on as i32) };
+    pub fn set_interactive(on: bool) -> bool {
+        unsafe { reamesh_overlay_set_interactive(on as i32) != 0 }
     }
 }
 

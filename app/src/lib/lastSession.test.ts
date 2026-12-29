@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCopyRefusal, lastSessionAfter, type LastSession } from "./lastSession";
+import { isCopyRefusal, lastSessionAfter, startsSession, type LastSession } from "./lastSession";
 import type { ExtState, LogEntry } from "./types";
 
 const frame = (over: Partial<ExtState>): ExtState =>
@@ -116,5 +116,16 @@ describe("lastSessionAfter", () => {
   it("compares nothing without a previous frame", () => {
     expect(lastSessionAfter(null, frame({ mode: "idle" }), null)).toBeNull();
     expect(lastSessionAfter(null, frame({ mode: "idle" }), block)).toBe(block);
+  });
+});
+
+describe("startsSession", () => {
+  it("is a session of its own, not the way back into the last one", () => {
+    expect(startsSession(frame({}), frame({ mode: "downloading" }))).toBe(true);
+    expect(startsSession(frame({ mode: "idle" }), host)).toBe(true);
+    expect(startsSession(frame({ reconnecting: true }), frame({ mode: "downloading" }))).toBe(false);
+    expect(startsSession(frame({ mode: "downloading" }), guest)).toBe(false);
+    expect(startsSession(guest, frame({}))).toBe(false);
+    expect(startsSession(null, guest)).toBe(false);
   });
 });

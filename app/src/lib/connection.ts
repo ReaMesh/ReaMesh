@@ -15,6 +15,10 @@ import { changedPorts, ctlListening, openCtlSocket, type CtlStamps } from "./ctl
 import { getRelays, noteRelayInfo, subscribeRelays } from "./relays";
 import { getHiddenRelays, noteRelayLists, subscribeHiddenRelays } from "./relayLists";
 import { getMediaFolder, subscribeMediaFolder } from "./mediaFolder";
+import { getChatSave, onChatSaveSwitched } from "./chatSave";
+import { normalizeChat } from "./chat";
+import { normalizeNotes } from "./notes";
+import { noteDeletesFrame } from "./noteDeletes";
 import { PROTO } from "./version";
 
 const ALL_PORTS = [47415, 47416, 47417, 47418];
@@ -142,6 +146,8 @@ function attach(port: number, ws: WebSocket) {
     sendRelays(port);
     sendRelayListing(port);
     sendMediaFolder(port);
+    sendNotes(port);
+    sendChatSave(port);
     emit();
   };
   ws.onmessage = (ev) => {
@@ -175,8 +181,13 @@ function attach(port: number, ws: WebSocket) {
       // the window, flip a setting). Not state: nothing to store.
       const action = typeof msg.action === "string" ? msg.action : "";
       const show = typeof msg.show === "boolean" ? msg.show : undefined;
-      for (const l of actionListeners) l({ action, show });
+      for (const l of actionListeners) l({ action, show, port });
       return;
+    } else if (msg.type === "chat") {
+      inst.chat = normalizeChat(msg);
+    } else if (msg.type === "notes") {
+      inst.notes = normalizeNotes(msg);
+      noteDeletesFrame(port, inst.notes);
     } else if (msg.type === "relay") {
       // The hosting run's relay reservations, the latest relay test and what
       // the relays said about themselves.
@@ -190,6 +201,7 @@ function attach(port: number, ws: WebSocket) {
   };
   ws.onclose = () => {
     sockets.delete(port);
+    noteDeletesFrame(port, null);
     // Only a port that never answered counts toward the backoff; an instance
     // that was live and went away deserves the fast cadence back.
     if (live.delete(port)) {
@@ -235,7 +247,7 @@ export function startScanning() {
   scan();
   void watchPorts();
   setInterval(scan, RETRY_MS);
-  // Lock marks and cursors are drawn by the extension, so push those toggles to
+  // Lock marks, cursors and notes are drawn by the extension, so push those toggles to
   // every connected instance whenever they change (the initial values ride
   // ws.onopen).
   subscribeOverlaySettings(() => {
@@ -253,6 +265,11 @@ export function startScanning() {
     if (hud !== lastHudSent) {
       lastHudSent = hud;
       for (const p of sockets.keys()) sendHud(p);
+    }
+    const { notes } = getOverlaySettings();
+    if (notes !== lastNotesSent) {
+      lastNotesSent = notes;
+      for (const p of sockets.keys()) sendNotes(p);
     }
   });
 }
@@ -290,14 +307,30 @@ export function sendMediaFolder(port: number) {
   send({ cmd: "set_media_folder", mode, folder: folder.trim() }, port);
 }
 
+// Saving the chat in the project was switched on or off here. Off, a running
+// session's host also takes what is saved out of the project; a choice merely
+// passed on when connecting never does that.
+onChatSaveSwitched(() => {
+  const on = getChatSave();
+  for (const p of sockets.keys()) send({ cmd: "set_chat_save", on, ...(!on && { forget: true }) }, p);
+});
+
+/** Until an extension has heard this, it doesn't save the chat. */
+export function sendChatSave(port: number) {
+  send({ cmd: "set_chat_save", on: getChatSave() }, port);
+}
+
 let lastTintSent: boolean | null = null;
 let lastCursorsSent: string | null = null;
 let lastHudSent: boolean | null = null;
+let lastNotesSent: boolean | null = null;
 
 /** A REAMESH_* action from REAPER for the app to carry out. */
 export interface ExtAction {
   action: string;
   show?: boolean;
+  /** The REAPER it was pressed in. */
+  port: number;
 }
 const actionListeners = new Set<(a: ExtAction) => void>();
 
@@ -317,6 +350,11 @@ export function sendHud(port: number) {
 export function sendCursors(port: number) {
   const { cursors, shareCursor } = getOverlaySettings();
   send({ cmd: "set_cursors", show: cursors, share: shareCursor }, port);
+}
+
+/** Tell the extension whether to show the project's notes in the arrange view. */
+export function sendNotes(port: number) {
+  send({ cmd: "set_notes", show: getOverlaySettings().notes }, port);
 }
 
 /** Tell the extension whether to mark items someone else is editing. */

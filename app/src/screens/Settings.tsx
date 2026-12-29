@@ -24,6 +24,7 @@ import { PathField } from "@/components/PathField";
 import { ProfileFields } from "@/components/ProfileEditor";
 import { DrawnCheck, SwapIcon } from "@/components/Swap";
 import { Hint } from "@/components/Hint";
+import { setChatSave, useChatSave } from "@/lib/chatSave";
 import { inkFor } from "@/lib/colors";
 import { buildDiagnostics } from "@/lib/diagnostics";
 import { LANGUAGES, getLangPref, resolveLang, setLangPref, t, useLang, type LangPref, type MsgKey } from "@/lib/i18n";
@@ -36,7 +37,7 @@ import {
   useExtensionStale,
   useReaperStatus,
 } from "@/lib/install";
-import { useActiveInstance } from "@/lib/connection";
+import { useActiveInstance, useConnections } from "@/lib/connection";
 import {
   checkForUpdate,
   restartToUpdate,
@@ -111,6 +112,7 @@ const PROJECT_TOGGLES: OverlayToggle[] = [
   { key: "tint", label: () => t("olItemTint") },
   { key: "cursors", label: () => t("olCursors") },
   { key: "shareCursor", label: () => t("olShareCursor") },
+  { key: "notes", label: () => t("olNotes") },
 ];
 // The Session screen names tracks as well.
 const NAME_TOGGLES: OverlayToggle[] = [
@@ -843,6 +845,9 @@ function ReaperTopic({
   const version = useAppVersion();
   const [busy, setBusy] = useState(false);
   const [openAtStart, setOpenAtStart] = useState(opensReaper);
+  const chatSave = useChatSave();
+  // The switch is for every REAPER, not only the one on screen.
+  const chatSaved = useConnections().instances.some((i) => i.chat?.host && i.chat.saved);
   const [joinedBytes, setJoinedBytes] = useState<number | null>(null);
   useEffect(() => {
     listJoinedProjects().then(
@@ -1023,6 +1028,15 @@ function ReaperTopic({
       </Group>
 
       <MediaFolderSection />
+
+      <Group>
+        <Row
+          label={t("chatSaveSetting")}
+          sub={t(chatSave && chatSaved ? "chatSaveOffSub" : "chatSaveSub")}
+        >
+          <Switch checked={chatSave} onChange={setChatSave} label={t("chatSaveSetting")} />
+        </Row>
+      </Group>
     </>
   );
 }

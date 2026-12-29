@@ -21,8 +21,9 @@ void reamesh_overlay_detach(void);
 
 // Let the overlay take the keyboard (the marker name field) or give it up.
 // The panel is non-activating, so this never makes ReaMesh the active app:
-// it only makes the panel key, which is what a text field needs.
-void reamesh_overlay_set_interactive(int on);
+// it only makes the panel key, which is what a text field needs. Returns
+// whether the panel has the keyboard now.
+int reamesh_overlay_set_interactive(int on);
 
 // Keep the dragged offset across relaunches (1) or start from the default
 // anchor every session and forget any stored offset (0). Call before attach.

@@ -26,6 +26,7 @@ const CODE_KEYS: Partial<Record<string, MsgKey>> = {
   waiting_media: "logWaitingMedia",
   media_applied: "logMediaApplied",
   tints_healed: "logTintsHealed",
+  notes_full: "notesFull",
   media_copied: "logMediaCopied",
   media_copy_failed: "logMediaCopyFailed",
   media_timeout: "logMediaTimeout",

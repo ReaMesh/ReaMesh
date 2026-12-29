@@ -23,6 +23,7 @@ import { ProfileFields } from "@/components/ProfileEditor";
 import { FirewallBlocked } from "@/components/FirewallNotice";
 import { ListSlot } from "@/components/ListSlot";
 import { DrawnCheck, SwapIcon, SwapText } from "@/components/Swap";
+import { ChatRow, NotesButton } from "@/components/TalkRows";
 import { Hint } from "@/components/Hint";
 import { RelayListingLine } from "@/components/RelayListing";
 import { FOUND_COLOR, inkFor } from "@/lib/colors";
@@ -48,6 +49,8 @@ import { relayHost } from "@/lib/relay";
 import { noticeActive, noticeApplies, noticeWhen, type RelayAbout } from "@/lib/relayInfo";
 import { relayAbout, useRelays } from "@/lib/relays";
 import { localizeLogEntry, reconnectingText } from "@/lib/log";
+import { shownUnsent, type ChatFrame } from "@/lib/chat";
+import type { NotesFrame } from "@/lib/notes";
 import { isCopyRefusal, setLastSession, useLastSession, type LastSession } from "@/lib/lastSession";
 import { REPO_URL, finishStarAsk, starAskDue, useStarAsk } from "@/lib/starAsk";
 import {
@@ -1150,6 +1153,7 @@ function HostCard({
   warning,
   aborted,
   port,
+  notes,
 }: {
   project: string;
   error: ExtState["error"];
@@ -1158,6 +1162,8 @@ function HostCard({
   /** Counts hosts that ended at a cancelled Save As. */
   aborted: ExtState["host_aborted"];
   port: number | null;
+  /** The way to the open project's notes, when it has any. */
+  notes?: React.ReactNode;
 }) {
   const [pass, setPass] = useState("");
   const instance = useActiveInstance();
@@ -1230,11 +1236,14 @@ function HostCard({
     <div className="flex shrink-0 flex-col rounded-xl bg-card p-3 pt-2.5">
       {/* What would be hosted, and who would see it. */}
       <div className="flex min-w-0 flex-col items-start px-0.5">
-        <Hint label={project || undefined} overflowOnly>
-          <h2 data-name className="max-w-full truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]">
-            {project || t("untitledProject")}
-          </h2>
-        </Hint>
+        <div className="flex items-center justify-between gap-2 self-stretch">
+          <Hint label={project || undefined} overflowOnly>
+            <h2 data-name className="min-w-0 truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]">
+              {project || t("untitledProject")}
+            </h2>
+          </Hint>
+          {notes}
+        </div>
         {listChoices.length > 0 ? (
           <RelayListingLine
             relays={listChoices}
@@ -1540,15 +1549,21 @@ function LastSessionBlock({
   lastJoin,
   sessions,
   port,
+  chat,
+  onOpenChat,
 }: {
-  last: LastSession;
+  /** null: a host who stopped, with only the chat left to look at. */
+  last: LastSession | null;
   canReconnect: boolean;
   lastJoin: ExtState["last_join"];
   sessions: SessionAd[];
   port: number | null;
+  /** The session's chat, when there is something in it. */
+  chat: ChatFrame | null;
+  onOpenChat: () => void;
 }) {
   const running = useRunningCopy();
-  const copyDir = last.dir ? copyDirName(last.dir) : "";
+  const copyDir = last?.dir ? copyDirName(last.dir) : "";
   // A folder of the user's stays where it is, and "save as" of a temporary copy
   // leaves one behind.
   const saved = useSavedAs(copyDir);
@@ -1558,7 +1573,7 @@ function LastSessionBlock({
     void refreshLinkedCopies();
   }, []);
   const kept = !!copyDir && !!copies?.some((c) => c.kept && copyDirName(c.path) === copyDir);
-  const linkedDir = saved ?? (last.linked || kept ? last.dir : null);
+  const linkedDir = saved ?? (last && (last.linked || kept) ? last.dir : null);
   // The folder itself is what's in the way: from here on the dialog has to ask.
   // Through the session's own card, or for a host beyond this network through
   // the invite card, with the code that led here.
@@ -1569,15 +1584,20 @@ function LastSessionBlock({
         ? "unreachable"
         : "gone";
   // Nothing went wrong when the host ended it, or once it is open again.
-  const calm = last.reason?.code === "host_ended" || retry === "back";
+  const calm = last?.reason?.code === "host_ended" || retry === "back";
   const joinAgain =
-    isCopyRefusal(last.reason) && lastJoin
+    last && isCopyRefusal(last.reason) && lastJoin
       ? sessions.some((s) => s.session_id === lastJoin.session_id)
         ? () => joinAsks.get(lastJoin.session_id)?.()
         : lastJoin.ticket
           ? () => offerInvite(lastJoin.ticket)
           : null
       : null;
+  const close = () => {
+    if (port == null) return;
+    setLastSession(port, null);
+    if (chat) send({ cmd: "chat_close", key: chat.key }, port);
+  };
   return (
     <motion.section
       key="last"
@@ -1589,43 +1609,47 @@ function LastSessionBlock({
     >
       <div className="flex flex-col gap-2">
         <SectionLabel
-          aside={<SectionClose onClick={() => port != null && setLastSession(port, null)} />}
+          // Closed already, but for messages that were never sent: those go one
+          // by one, on the Chat screen.
+          aside={(last || chat?.key) && <SectionClose onClick={close} />}
         >
           {t("lastSession")}
         </SectionLabel>
         <Group>
-          <div className="flex min-h-[60px] items-center gap-3 py-2.5 pr-2.5 pl-3">
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[14px] leading-5 font-medium">{last.name}</p>
-              {last.reason ? (
-                <p className={cn("text-[12px]", calm ? "text-muted-foreground" : "text-amber-500")}>
-                  {lastSessionReason(last.reason, retry)}
-                </p>
-              ) : (
-                <p className="text-[12px] text-muted-foreground">{t("lastSessionLeft")}</p>
+          {last && (
+            <div className="flex min-h-[60px] items-center gap-3 py-2.5 pr-2.5 pl-3">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-[14px] leading-5 font-medium">{last.name}</p>
+                {last.reason ? (
+                  <p className={cn("text-[12px]", calm ? "text-muted-foreground" : "text-amber-500")}>
+                    {lastSessionReason(last.reason, retry)}
+                  </p>
+                ) : (
+                  <p className="text-[12px] text-muted-foreground">{t("lastSessionLeft")}</p>
+                )}
+              </div>
+              {canReconnect && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="text-[13px]"
+                  onClick={() => send({ cmd: "reconnect" }, port ?? undefined)}
+                >
+                  {last.reason?.code === "reconnect_failed" ? t("tryAgain") : t("reconnectAction")}
+                </Button>
+              )}
+              {joinAgain && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="text-[13px]"
+                  onClick={joinAgain}
+                >
+                  {t("join")}
+                </Button>
               )}
             </div>
-            {canReconnect && (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="text-[13px]"
-                onClick={() => send({ cmd: "reconnect" }, port ?? undefined)}
-              >
-                {last.reason?.code === "reconnect_failed" ? t("tryAgain") : t("reconnectAction")}
-              </Button>
-            )}
-            {joinAgain && (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="text-[13px]"
-                onClick={joinAgain}
-              >
-                {t("join")}
-              </Button>
-            )}
-          </div>
+          )}
           {copyDir && (
             <>
               <Divider inset={false} />
@@ -1670,6 +1694,12 @@ function LastSessionBlock({
                   </Button>
                 )}
               </div>
+            </>
+          )}
+          {chat && (
+            <>
+              {last && <Divider inset={false} />}
+              <ChatRow chat={chat} between onOpen={onOpenChat} />
             </>
           )}
         </Group>
@@ -1877,10 +1907,30 @@ function useRoom(need: number) {
   return { list, content, middle, roomy };
 }
 
-export function Lobby({ state, port }: { state: ExtState; port: number | null }) {
+export function Lobby({
+  state,
+  port,
+  chat,
+  notes,
+  onOpenTalk,
+}: {
+  state: ExtState;
+  port: number | null;
+  /** Neither from an older extension. */
+  chat?: ChatFrame;
+  notes?: NotesFrame;
+  onOpenTalk: (screen: "chat" | "notes") => void;
+}) {
   // Sessions discovered after this timestamp get a one-time highlight.
   const mountedAt = useRef(Date.now()).current;
   const last = useLastSession(port);
+  const between = !state.reconnecting;
+  const lastChat =
+    chat && (chat.items.length > 0 || shownUnsent(chat.unsent, ["say"], between).length > 0) ? chat : null;
+  const lastShown = between && (!!last || !!lastChat);
+  const showNotes =
+    !!notes &&
+    ((!!notes.key && notes.items.length > 0) || shownUnsent(notes.unsent, ["add", "text"], between).length > 0);
   // The relays' lists are read as long as this screen is up, and no longer.
   useRelayWatch("lobby", true, port, send);
   const relays = useRelays();
@@ -1907,7 +1957,7 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
   const { list, content, middle, roomy } = useRoom(invite === null ? MIDDLE : MIDDLE_INVITE);
   // Nothing here but an empty network: it gets the middle of the screen, as
   // long as that has the room. Otherwise it is one row among the others.
-  const centered = nobody && !!roomy && !last && !state.reconnecting && sections.length === 0;
+  const centered = nobody && !!roomy && !lastShown && !state.reconnecting && sections.length === 0;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -1935,13 +1985,15 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
           <FirewallBlocked />
 
           <AnimatePresence initial={false}>
-            {last && !state.reconnecting && (
+            {lastShown && (
               <LastSessionBlock
                 last={last}
                 canReconnect={!!state.can_reconnect}
                 lastJoin={state.last_join}
                 sessions={state.sessions}
                 port={port}
+                chat={lastChat}
+                onOpenChat={() => onOpenTalk("chat")}
               />
             )}
           </AnimatePresence>
@@ -2060,13 +2112,14 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
       </FadeScroll>
 
       <div className="flex shrink-0 flex-col gap-[18px] px-4 pt-3.5 pb-4">
-        <StarAskLine quiet={!!last || !!state.reconnecting} />
+        <StarAskLine quiet={lastShown || !!state.reconnecting} />
         <HostCard
           project={state.project}
           error={state.error}
           warning={state.host_warning}
           aborted={state.host_aborted}
           port={port}
+          notes={showNotes && <NotesButton notes={notes} onOpen={() => onOpenTalk("notes")} />}
         />
       </div>
     </div>

@@ -308,13 +308,15 @@ pub fn attach(hwnd: isize, scale: f64, reaper_pid: u32) {
     std::thread::spawn(follow_loop);
 }
 
-/// Let the HUD take the keyboard for its text field (on), or give it back to
-/// REAPER (off). NOACTIVATE comes off only for as long as the field is open;
-/// while it is the foreground window the follow loop counts it as REAPER.
-pub fn set_interactive(on: bool) {
+/// Let the HUD take the keyboard for its text field (on), or give it up again
+/// (off), to REAPER with `front`. NOACTIVATE comes off only for as long as the
+/// field is open; while it is the foreground window the follow loop counts it
+/// as REAPER. Returns whether the HUD is in the foreground now: Windows may
+/// refuse that when nobody clicked the HUD.
+pub fn set_interactive(on: bool, front: bool) -> bool {
     let hwnd = OVERLAY.load(Ordering::SeqCst);
     if hwnd == 0 {
-        return;
+        return false;
     }
     let overlay = HWND(hwnd as *mut _);
     unsafe {
@@ -323,11 +325,21 @@ pub fn set_interactive(on: bool) {
         if on {
             SetWindowLongPtrW(overlay, GWL_EXSTYLE, ex & !noactivate);
             let _ = SetForegroundWindow(overlay);
-        } else {
-            SetWindowLongPtrW(overlay, GWL_EXSTYLE, ex | noactivate);
+            // In between, there may be no foreground window at all.
+            for _ in 0..10 {
+                if GetForegroundWindow() == overlay {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            return false;
+        }
+        SetWindowLongPtrW(overlay, GWL_EXSTYLE, ex | noactivate);
+        if front {
             let _ = activate_reaper(REAPER_PID.load(Ordering::SeqCst));
         }
     }
+    false
 }
 
 /// Stop following. The window itself is closed by the caller.

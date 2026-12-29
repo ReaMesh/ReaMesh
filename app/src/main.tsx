@@ -164,9 +164,12 @@ if (import.meta.env.DEV && params.get("mock") === "tauri") {
   };
 }
 // No webview context menu (Reload / Inspect Element) in any window. Text fields
-// keep theirs, for copy and paste.
+// keep theirs, for copy and paste, and so does text that has been selected.
 window.addEventListener("contextmenu", (e) => {
-  if (e.target instanceof Element && e.target.closest("input, textarea")) return;
+  if (e.target instanceof Element) {
+    if (e.target.closest("input, textarea")) return;
+    if (e.target.closest(".select-text") && window.getSelection()?.toString()) return;
+  }
   e.preventDefault();
 });
 

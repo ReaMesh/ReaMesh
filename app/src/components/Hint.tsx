@@ -39,9 +39,14 @@ export function HintProvider({
   );
 }
 
-/** Text that actually ran out of room, on the element or a truncating child. */
+/** Text that actually ran out of room, on the element or a truncating child:
+ *  too wide for its line, or more lines than are shown. */
 function isClipped(el: Element) {
-  return [el, ...el.querySelectorAll(".truncate")].some((n) => n.scrollWidth > n.clientWidth);
+  return [el, ...el.querySelectorAll(".truncate")].some(
+    (n) =>
+      n.scrollWidth > n.clientWidth ||
+      (n.matches('[class*="line-clamp-"]') && n.scrollHeight > n.clientHeight + 1),
+  );
 }
 
 /** Wraps one element and shows `label` on hover / keyboard focus. The child must

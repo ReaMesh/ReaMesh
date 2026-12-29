@@ -6,9 +6,9 @@
 // The OS window is sized to hug the card exactly (see the ResizeObserver
 // below) so its transparent area never swallows clicks meant for REAPER.
 
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
-import { BookmarkPlus, ChevronUp, Eye, Flag, MessageSquareText } from "lucide-react";
+import { BookmarkPlus, ChevronUp, Eye, Flag, MessageCircle, MessageSquareText, StickyNote } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
@@ -17,14 +17,20 @@ import { HostCrown } from "@/components/HostCrown";
 import { PeerAvatar } from "@/components/PeerAvatar";
 import { DrawnCheck, SwapIcon } from "@/components/Swap";
 import { TrackLabel } from "@/components/TrackLabel";
+import { author, chatShown, messageTooLong, newest, unreadMessages } from "@/lib/chat";
+import { useChatDraft } from "@/lib/drafts";
+import type { HudRow } from "@/lib/hudRows";
 import { t, useLang } from "@/lib/i18n";
 import { takeLockExplain } from "@/lib/lockExplain";
 import { localizeLogEntry, reconnectingText } from "@/lib/log";
 import { displayName, nameNumber, type ExtState, type Peer, type PingEntry } from "@/lib/types";
 import { lastSessionAfter } from "@/lib/lastSession";
+import { notesWritable } from "@/lib/notes";
+import { takeHudMessage } from "@/lib/overlay";
 import { copyDirName } from "@/lib/savedCopies";
 import { useOverlaySettings } from "@/lib/overlaySettings";
 import { cn } from "@/lib/utils";
+import { useHudRows } from "./useHudRows";
 import { useOverlayState } from "./useOverlayState";
 
 const WIDTH = 232;
@@ -180,26 +186,24 @@ function PeerRow({
 
 const STACK_MAX = 4;
 
-/// How long a ping stays on screen (hovering holds it), and how many at once.
-const PING_SHOW_MS = 8000;
-const PING_MAX = 3;
-/// After the pointer leaves a held ping, it stays at least this much longer.
-const PING_LINGER_MS = 2000;
 /// How long the Ping button shows its check.
 const PINGED_MS = 1500;
 
-type ShownPing = PingEntry & { key: string; until: number; kept?: boolean };
+/// How many messages stand below the open chat field.
+const HISTORY = 3;
 
 /** One ping: who sent it, what, and where. The row jumps there; the button
  *  keeps it as a normal (synced) marker. */
 function PingRow({
   ping,
+  kept,
   sender,
   canKeep,
   onJump,
   onKeep,
 }: {
-  ping: ShownPing;
+  ping: PingEntry;
+  kept?: boolean;
   sender: Peer;
   canKeep: boolean;
   onJump: () => void;
@@ -223,16 +227,16 @@ function PingRow({
         </button>
       </Hint>
       {canKeep && (
-        <Hint label={ping.kept ? t("pingKept") : t("pingKeep")}>
+        <Hint label={kept ? t("pingKept") : t("pingKeep")}>
           <button
             type="button"
             onClick={onKeep}
-            disabled={ping.kept}
-            aria-label={ping.kept ? t("pingKept") : t("pingKeep")}
+            disabled={kept}
+            aria-label={kept ? t("pingKept") : t("pingKeep")}
             className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:text-found disabled:hover:bg-transparent"
           >
-            <SwapIcon value={ping.kept ? "check" : "keep"} from={ping.kept ? 0.85 : 0.25} className="size-3.5">
-              {ping.kept ? (
+            <SwapIcon value={kept ? "check" : "keep"} from={kept ? 0.85 : 0.25} className="size-3.5">
+              {kept ? (
                 <DrawnCheck className="size-3.5" />
               ) : (
                 <BookmarkPlus className="size-3.5" aria-hidden="true" />
@@ -241,6 +245,152 @@ function PingRow({
           </button>
         </Hint>
       )}
+    </div>
+  );
+}
+
+/** A message, or a note with its place: two lines of it, and under the pointer up
+ *  to six before it scrolls. */
+function TextRow({
+  peer,
+  text,
+  label,
+  dimmed,
+  onClick,
+}: {
+  peer: Peer;
+  text: string;
+  label?: string;
+  dimmed?: boolean;
+  onClick?: () => void;
+}) {
+  const row = (
+    <>
+      <PeerAvatar peer={peer} size="xs" />
+      <span
+        className={cn(
+          "scroll-slim mt-0.5 line-clamp-2 min-w-0 flex-1 text-[12px] leading-4 break-words whitespace-pre-wrap group-hover/text:block group-hover/text:max-h-24 group-hover/text:overflow-y-auto",
+          dimmed && "opacity-45",
+        )}
+      >
+        {text}
+      </span>
+      {label && (
+        <span className="shrink-0 pt-[3px] text-[11px] tabular-nums text-muted-foreground">{label}</span>
+      )}
+    </>
+  );
+  const className = "group/text flex w-full items-start gap-2 rounded-md px-1 py-[5px] text-left";
+  if (!onClick) return <div className={className}>{row}</div>;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        className,
+        "transition-colors outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+      )}
+    >
+      {row}
+    </button>
+  );
+}
+
+/** One of the icons next to Ping. */
+function FooterIcon({
+  label,
+  onClick,
+  disabled,
+  checked = false,
+  dot,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  /** The host has what was sent. */
+  checked?: boolean;
+  /** Someone's colour: they wrote something that hasn't been read. */
+  dot?: string;
+  children: ReactNode;
+}) {
+  return (
+    <Hint label={label}>
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={disabled}
+        aria-label={label}
+        className="relative grid size-7 shrink-0 place-items-center rounded-md text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-40 [&_svg]:size-3.5"
+      >
+        <SwapIcon value={checked ? "check" : "icon"} from={checked ? 0.85 : 0.25} className="size-3.5">
+          {checked ? <DrawnCheck className="text-found" /> : children}
+        </SwapIcon>
+        {dot && (
+          <span
+            aria-hidden="true"
+            className="absolute top-1 right-1 size-1.5 rounded-full"
+            style={{ backgroundColor: dot }}
+          />
+        )}
+      </button>
+    </Hint>
+  );
+}
+
+/** A text field in the footer's place. Enter sends, Esc throws the text away. */
+function FooterField({
+  icon,
+  label,
+  placeholder,
+  value,
+  maxLength,
+  onChange,
+  onEnter,
+  onEscape,
+  onSpace,
+  onBlur,
+}: {
+  icon: ReactNode;
+  label: string;
+  placeholder: string;
+  value: string;
+  maxLength?: number;
+  onChange: (text: string) => void;
+  onEnter: () => void;
+  onEscape: () => void;
+  /** The space bar in an empty field. */
+  onSpace?: () => void;
+  onBlur: () => void;
+}) {
+  return (
+    <div className="flex h-7 items-center gap-1 pl-1">
+      <span className="shrink-0 text-foreground/65 [&_svg]:size-3.5">{icon}</span>
+      <input
+        autoFocus
+        value={value}
+        maxLength={maxLength}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          // What an input method is composing with is not for us.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          const act =
+            e.key === "Enter"
+              ? onEnter
+              : e.key === "Escape"
+                ? onEscape
+                : e.key === " " && !value
+                  ? onSpace
+                  : undefined;
+          if (!act) return;
+          e.preventDefault();
+          act();
+        }}
+        onBlur={onBlur}
+        placeholder={placeholder}
+        aria-label={label}
+        className="h-6 min-w-0 flex-1 bg-transparent px-1 text-[11.5px] outline-none placeholder:text-muted-foreground"
+      />
     </div>
   );
 }
@@ -302,8 +452,11 @@ function AvatarStack({ peers }: { peers: Peer[] }) {
 }
 
 export function Overlay({ port }: { port: number | null }) {
-  const { state, send } = useOverlayState(port);
+  const onAction = useRef<(action: string) => void>(() => {});
+  const { state, chat, notes, send } = useOverlayState(port, onAction);
   const [collapsed, setCollapsed] = useState(false);
+  // The text field that stands in the footer's place, for a ping or the chat.
+  const [field, setField] = useState<"ping" | "chat" | null>(null);
   const settings = useOverlaySettings();
   const cardRef = useRef<HTMLDivElement>(null);
   useLang(); // re-render on language change
@@ -440,69 +593,41 @@ export function Overlay({ port }: { port: number | null }) {
       explain: takeLockExplain(),
     });
   }, [overridden, state]);
+  // And why a note could not be stuck.
+  const lastLog = useRef<string | null>(null);
+  useEffect(() => {
+    if (!state) return;
+    const before = lastLog.current;
+    const log = (lastLog.current = JSON.stringify(state.log));
+    const last = state.log[state.log.length - 1];
+    if (before !== null && before !== log && last?.code === "notes_full") {
+      setLockNotice({ text: localizeLogEntry(last), explain: false });
+    }
+  }, [state]);
   useEffect(() => {
     if (!lockNotice) return;
     const id = setTimeout(() => setLockNotice(null), lockNotice.explain ? 9000 : 4500);
     return () => clearTimeout(id);
   }, [lockNotice]);
 
-  // ---- pings: "look here" from someone, shown for a few seconds ----
-  // Each ping shows once (keyed by its time + id, so a REAPER restart's fresh
-  // ids can't collide with old ones) and goes after PING_SHOW_MS unless the
-  // pointer rests on it. Nothing of it is ever written into the project.
-  const [shownPings, setShownPings] = useState<ShownPing[]>([]);
-  const seenPings = useRef(new Set<string>());
-  const pingHover = useRef(false);
-  const pings = state?.pings;
-  useEffect(() => {
-    if (!pings?.length) return;
-    const now = Date.now();
-    const fresh: ShownPing[] = [];
-    for (const p of pings) {
-      const key = `${p.at}:${p.id}`;
-      if (seenPings.current.has(key)) continue;
-      seenPings.current.add(key);
-      // A HUD that connects late shows only what is still current.
-      if (now - p.at < PING_SHOW_MS)
-        fresh.push({ ...p, key, until: Math.max(now, p.at) + PING_SHOW_MS });
-    }
-    if (fresh.length) setShownPings((prev) => [...prev, ...fresh].slice(-PING_MAX));
-  }, [pings]);
-  useEffect(() => {
-    if (!shownPings.length) return;
-    const id = setInterval(() => {
-      if (pingHover.current) return;
-      const now = Date.now();
-      setShownPings((prev) => {
-        const next = prev.filter((p) => p.until > now);
-        return next.length === prev.length ? prev : next;
-      });
-    }, 250);
-    return () => clearInterval(id);
-  }, [shownPings.length]);
-  const releasePings = () => {
-    pingHover.current = false;
-    const min = Date.now() + PING_LINGER_MS;
-    setShownPings((prev) => prev.map((p) => (p.until < min ? { ...p, until: min } : p)));
+  // ---- pings, messages and notes from the others, shown for a few seconds ----
+  const { rows, checked, hold, release, keep } = useHudRows(state, chat, notes, collapsed, field === "chat");
+  const pingSender = (key: string, p: PingEntry): Peer =>
+    (p.self && peers.find((x) => x.is_self)) || author({ who: key, name: p.by, color: p.color });
+  // A jump of one's own ends following: the other person's next move would only
+  // pull the view away again.
+  const jump = (cmd: Record<string, unknown>) => {
+    if (followingId) stopFollowing();
+    send(cmd);
   };
-  const pingSender = (p: ShownPing): Peer =>
-    (p.self && peers.find((x) => x.is_self)) || {
-      id: p.key,
-      name: p.by,
-      color: /^#[0-9a-fA-F]{6}$/.test(p.color) ? p.color : "#8a8a8a",
-      is_self: false,
-      is_owner: false,
-    };
-  const jumpToPing = (p: ShownPing) => send({ cmd: "jump_to", pos: p.pos });
-  const keepPing = (p: ShownPing) => {
+  const keepPing = (key: string, p: PingEntry) => {
     send({ cmd: "add_marker", name: p.name, pos: p.pos, color: p.color });
-    setShownPings((prev) => prev.map((x) => (x.key === p.key ? { ...x, kept: true } : x)));
+    keep(key);
   };
   // A view-only join (no effects, or media still arriving) can't add markers.
   const canKeep = !!state && !state.nofx && !loading;
-  const latestPing = shownPings[shownPings.length - 1];
 
-  // ---- roster bar: pings + follow mode ----
+  // ---- roster bar: pings, chat, notes + follow mode ----
   const self = peers.find((p) => p.is_self);
   const followingId = self?.follow || "";
   const followTarget = followingId ? peers.find((p) => p.id === followingId) : undefined;
@@ -522,21 +647,82 @@ export function Overlay({ port }: { port: number | null }) {
     send({ cmd: "share_marker", name: note.trim() || displayName(self) });
     setPinged(true);
   };
-  // The note field: the HUD takes the keyboard only while it is open.
-  const [noting, setNoting] = useState(false);
   const [note, setNote] = useState("");
-  const noteRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!noting) return;
-    invoke("overlay_interactive", { on: true })
-      .then(() => noteRef.current?.focus())
-      .catch(() => {});
-    return () => void invoke("overlay_interactive", { on: false }).catch(() => {});
-  }, [noting]);
-  const closeNote = () => {
-    setNoting(false);
-    setNote("");
+  const draft = useChatDraft(chat, send);
+  // The HUD takes the keyboard only while a field is open. The field shows once
+  // it has it, or the first keys would still go to REAPER.
+  const typing = useRef(false);
+  const openField = async (which: "ping" | "chat") => {
+    if (typing.current) return;
+    typing.current = true;
+    const ready = await invoke<boolean>("overlay_interactive", { on: true, front: true }).catch(() => true);
+    if (ready === false) return closeField(document.hasFocus());
+    setCollapsed(false);
+    setField(which);
   };
+  // `front` brings REAPER back to the front. Not when the field closes because
+  // the user went to another window.
+  const closeField = (front: boolean) => {
+    if (!typing.current) return; // the blur of a field that is already closing
+    typing.current = false;
+    setField(null);
+    setNote("");
+    invoke("overlay_interactive", { on: false, front }).catch(() => {});
+  };
+  // A click elsewhere in the HUD leaves the page focused, with no field to type in.
+  const blurField = () => closeField(document.hasFocus());
+
+  const chatLive = !!chat?.live;
+  useEffect(() => {
+    if (field && (ended || (field === "chat" && !chatLive))) closeField(document.hasFocus());
+  }, [field, ended, chatLive]);
+  onAction.current = (action) => {
+    if (action === "message" && chatLive) void openField("chat");
+  };
+  // The action switched this HUD on, or over to this REAPER.
+  useEffect(() => {
+    if (chatLive && port && takeHudMessage(port)) void openField("chat");
+  }, [chatLive, port]);
+
+  const showChat = chatLive && chatShown(chat, peers.length - 1);
+  const unread = chat ? unreadMessages(chat) : [];
+  const lastUnread = unread[unread.length - 1];
+  const history = chat
+    ? [
+        ...chat.items.map((m) => ({ id: m.id, text: m.text, peer: author(m), pending: false })),
+        ...chat.pending.map((m) => ({
+          id: m.id,
+          text: m.text,
+          peer: self ?? author({ who: chat.me, name: "", color: "" }),
+          pending: true,
+        })),
+      ].slice(-HISTORY)
+    : [];
+  // Read once every unread one stands below the open field.
+  const allShown = unread.length > 0 && unread.every((m) => history.some((h) => h.id === m.id));
+  const readTo = field === "chat" && chat && allShown ? newest(chat) : 0;
+  useEffect(() => {
+    if (readTo) send({ cmd: "chat_read", key: chat?.key, n: readTo });
+  }, [readTo, chat?.key, send]);
+  const sendMessage = () => {
+    if (messageTooLong(draft.text)) return;
+    draft.submit();
+    closeField(true);
+  };
+  const canNote = notesWritable(notes);
+
+  // Collapsed, what arrived only leaves a mark in the header.
+  const lastRow = rows[rows.length - 1];
+  const markOf = (r: HudRow) => {
+    if (r.kind === "ping") return { peer: pingSender(r.key, r.ping), icon: Flag, label: "pingFrom" as const };
+    if (r.kind === "note") return { peer: author(r.note), icon: StickyNote, label: "noteFrom" as const };
+    return { peer: author(r.msg), icon: MessageCircle, label: "messageFrom" as const };
+  };
+  const mark = lastRow
+    ? markOf(lastRow)
+    : lastUnread
+      ? { peer: author(lastUnread), icon: MessageCircle, label: "messageFrom" as const }
+      : null;
   // Pointing at someone else while following switches to them.
   const follow = (peer: Peer) => send({ cmd: "follow", peer_id: peer.id });
   const stopFollowing = () => send({ cmd: "follow", peer_id: "" });
@@ -617,26 +803,26 @@ export function Overlay({ port }: { port: number | null }) {
                   )}
                 </AnimatePresence>
               </div>
-              {/* Collapsed: a ping doesn't unfold the HUD; a flag in the sender's
-                  colour says one is waiting, and a click opens it. */}
+              {/* Collapsed: what others send doesn't unfold the HUD; a mark in the
+                  sender's colour says it is waiting, and a click opens it. */}
               <AnimatePresence initial={false}>
-                {collapsed && latestPing && (
+                {collapsed && mark && (
                   <motion.div
-                    key="ping-flag"
+                    key={mark.label}
                     initial={{ opacity: 0, scale: 0.6 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 0.6 }}
                     transition={{ type: "spring", stiffness: 420, damping: 30 }}
                   >
-                    <Hint label={t("pingFrom", { name: displayName(pingSender(latestPing)) })}>
+                    <Hint label={t(mark.label, { name: displayName(mark.peer) })}>
                       <button
                         type="button"
                         onClick={() => setCollapsed(false)}
-                        aria-label={t("pingFrom", { name: displayName(pingSender(latestPing)) })}
+                        aria-label={t(mark.label, { name: displayName(mark.peer) })}
                         className="grid size-6 shrink-0 place-items-center rounded-md transition-colors outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-ring"
-                        style={{ color: pingSender(latestPing).color }}
+                        style={{ color: mark.peer.color }}
                       >
-                        <Flag className="size-3.5" aria-hidden="true" />
+                        <mark.icon className="size-3.5" aria-hidden="true" />
                       </button>
                     </Hint>
                   </motion.div>
@@ -769,112 +955,189 @@ export function Overlay({ port }: { port: number | null }) {
                   )}
 
                   <div className="border-t border-white/10 px-1.5 py-1">
-                    {followTarget ? (
-                      // Following someone: say whom, and end it with one click.
-                      <div className="flex h-7 items-center gap-2 pl-1 text-found">
-                        <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium">
-                          {t("followingName", { name: displayName(followTarget) })}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={stopFollowing}
-                          className="h-6 shrink-0 rounded px-1.5 text-[11.5px] font-semibold transition-colors outline-none hover:bg-found/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          {t("endFollow")}
-                        </button>
-                      </div>
-                    ) : noting ? (
-                      <form
-                        className="flex h-7 items-center gap-1 pl-1"
-                        onSubmit={(e) => {
-                          e.preventDefault();
+                    {field === "ping" ? (
+                      <FooterField
+                        icon={<Flag aria-hidden="true" />}
+                        label={t("pingNote")}
+                        placeholder={t("pingNotePlaceholder")}
+                        value={note}
+                        maxLength={PING_NOTE_MAX}
+                        onChange={setNote}
+                        onEnter={() => {
                           sendPing(note);
-                          closeNote();
+                          closeField(true);
                         }}
-                      >
-                        <Flag className="size-3.5 shrink-0 text-foreground/65" aria-hidden="true" />
-                        <input
-                          ref={noteRef}
-                          autoFocus
-                          value={note}
-                          maxLength={PING_NOTE_MAX}
-                          onChange={(e) => setNote(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") {
-                              e.preventDefault();
-                              closeNote();
-                            }
+                        onEscape={() => closeField(true)}
+                        onBlur={blurField}
+                      />
+                    ) : field === "chat" ? (
+                      <>
+                        <FooterField
+                          icon={<MessageCircle aria-hidden="true" />}
+                          label={t("writeMessage")}
+                          placeholder={t("writeMessagePlaceholder")}
+                          // One line here: a draft from the app may have several.
+                          value={draft.text.replace(/\n/g, " ")}
+                          onChange={draft.setText}
+                          onEnter={sendMessage}
+                          onEscape={() => {
+                            draft.setText("");
+                            closeField(true);
                           }}
-                          onBlur={closeNote}
-                          placeholder={t("pingNotePlaceholder")}
-                          aria-label={t("pingNote")}
-                          className="h-6 min-w-0 flex-1 bg-transparent px-1 text-[11.5px] outline-none placeholder:text-muted-foreground"
+                          onSpace={() => closeField(true)}
+                          onBlur={blurField}
                         />
-                      </form>
+                        {messageTooLong(draft.text) && (
+                          <p className="px-1 pb-1 text-[11px] text-red-400">{t("messageTooLong")}</p>
+                        )}
+                      </>
                     ) : (
                       <div className="flex items-center gap-0.5">
-                        <Hint label={t("shareMarkerTitle")}>
-                          <button
-                            type="button"
-                            onClick={() => sendPing()}
-                            className="flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        {followTarget ? (
+                          // Following someone: say whom, and end it with one click.
+                          <div className="flex h-7 min-w-0 flex-1 items-center gap-2 pl-1 text-found">
+                            {canNote && <Eye className="size-3.5 shrink-0" aria-hidden="true" />}
+                            <span
+                              className="min-w-0 flex-1 truncate text-[11.5px] font-medium"
+                              aria-label={t("followingName", { name: displayName(followTarget) })}
+                            >
+                              {canNote
+                                ? displayName(followTarget)
+                                : t("followingName", { name: displayName(followTarget) })}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={stopFollowing}
+                              className="h-6 shrink-0 rounded px-1.5 text-[11.5px] font-semibold transition-colors outline-none hover:bg-found/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            >
+                              {t("endFollow")}
+                            </button>
+                          </div>
+                        ) : (
+                          <Hint label={t("shareMarkerTitle")}>
+                            <button
+                              type="button"
+                              onClick={() => sendPing()}
+                              className="flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                            >
+                              <SwapIcon value={pinged ? "check" : "flag"} from={pinged ? 0.85 : 0.25} className="size-3.5">
+                                {pinged ? (
+                                  <DrawnCheck className="size-3.5 text-found" />
+                                ) : (
+                                  <Flag className="size-3.5" aria-hidden="true" />
+                                )}
+                              </SwapIcon>
+                              {t("markerTool")}
+                            </button>
+                          </Hint>
+                        )}
+                        {showChat && (
+                          <FooterIcon
+                            label={
+                              unread.length > 0
+                                ? `${t("writeMessage")}, ${t("unreadCount", { count: unread.length })}`
+                                : t("writeMessage")
+                            }
+                            onClick={() => void openField("chat")}
+                            checked={checked === "chat"}
+                            dot={lastUnread && author(lastUnread).color}
                           >
-                            <SwapIcon value={pinged ? "check" : "flag"} from={pinged ? 0.85 : 0.25} className="size-3.5">
-                              {pinged ? (
-                                <DrawnCheck className="size-3.5 text-found" />
-                              ) : (
-                                <Flag className="size-3.5" aria-hidden="true" />
-                              )}
-                            </SwapIcon>
-                            {t("markerTool")}
-                          </button>
-                        </Hint>
-                        <Hint label={t("pingNote")}>
-                          <button
-                            type="button"
-                            onClick={() => setNoting(true)}
-                            disabled={pinged}
-                            aria-label={t("pingNote")}
-                            className="grid size-7 shrink-0 place-items-center rounded-md text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-40"
+                            <MessageCircle aria-hidden="true" />
+                          </FooterIcon>
+                        )}
+                        {canNote ? (
+                          <FooterIcon
+                            label={t("writeNote")}
+                            onClick={() => send({ cmd: "note_begin", key: notes.key })}
+                            checked={checked === "note"}
                           >
-                            <MessageSquareText className="size-3.5" aria-hidden="true" />
-                          </button>
-                        </Hint>
+                            <StickyNote aria-hidden="true" />
+                          </FooterIcon>
+                        ) : (
+                          // A host without notes: a ping can carry a few words instead.
+                          !followTarget && (
+                            <FooterIcon
+                              label={t("pingNote")}
+                              onClick={() => void openField("ping")}
+                              disabled={pinged}
+                            >
+                              <MessageSquareText aria-hidden="true" />
+                            </FooterIcon>
+                          )
+                        )}
                       </div>
                     )}
                   </div>
+                  <AnimatePresence initial={false}>
+                    {field === "chat" && history.length > 0 && (
+                      <motion.div
+                        key="history"
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={FOLD}
+                        className="overflow-hidden"
+                      >
+                        <div className="border-t border-white/10 px-1.5 py-[3px]">
+                          {history.map((m) => (
+                            <TextRow key={m.id} peer={m.peer} text={m.text} dimmed={m.pending} />
+                          ))}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                   {/* Below the footer, so a new one never moves anything under the pointer. */}
                   <AnimatePresence initial={false}>
-                    {shownPings.length > 0 && (
+                    {rows.length > 0 && (
                       <motion.div
-                        key="pings"
+                        key="rows"
                         role="status"
                         initial={{ height: 0, opacity: 0 }}
                         animate={{ height: "auto", opacity: 1 }}
                         exit={{ height: 0, opacity: 0 }}
                         transition={FOLD}
                         className="overflow-hidden"
-                        onMouseEnter={() => (pingHover.current = true)}
-                        onMouseLeave={releasePings}
+                        onMouseEnter={hold}
+                        onMouseLeave={release}
                       >
                         <div className="border-t border-white/10 py-0.5">
                           <AnimatePresence initial={false}>
-                            {shownPings.map((p) => (
+                            {rows.map((r) => (
                               <motion.div
-                                key={p.key}
+                                key={r.key}
                                 initial={{ height: 0, opacity: 0 }}
                                 animate={{ height: "auto", opacity: 1 }}
                                 exit={{ height: 0, opacity: 0 }}
                                 transition={FOLD}
                                 className="overflow-hidden"
                               >
-                                <PingRow
-                                  ping={p}
-                                  sender={pingSender(p)}
-                                  canKeep={canKeep}
-                                  onJump={() => jumpToPing(p)}
-                                  onKeep={() => keepPing(p)}
-                                />
+                                {r.kind === "ping" ? (
+                                  <PingRow
+                                    ping={r.ping}
+                                    kept={r.kept}
+                                    sender={pingSender(r.key, r.ping)}
+                                    canKeep={canKeep}
+                                    onJump={() => jump({ cmd: "jump_to", pos: r.ping.pos })}
+                                    onKeep={() => keepPing(r.key, r.ping)}
+                                  />
+                                ) : (
+                                  <div className="px-1.5">
+                                    {r.kind === "message" ? (
+                                      <TextRow
+                                        peer={author(r.msg)}
+                                        text={r.msg.text}
+                                        onClick={() => void openField("chat")}
+                                      />
+                                    ) : (
+                                      <TextRow
+                                        peer={author(r.note)}
+                                        text={r.note.text}
+                                        label={r.note.label}
+                                        onClick={() => jump({ cmd: "note_jump", key: notes?.key, id: r.note.id })}
+                                      />
+                                    )}
+                                  </div>
+                                )}
                               </motion.div>
                             ))}
                           </AnimatePresence>
