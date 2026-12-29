@@ -550,7 +550,7 @@ function SessionRow({
           <div className="min-w-0 flex-1">
             <div className={cn("flex items-center gap-1.5", dimmed && "opacity-45")}>
               <Hint label={name} overflowOnly>
-                <span className="truncate text-[14px] leading-5 font-medium">{name}</span>
+                <span data-name className="truncate text-[14px] leading-5 font-medium">{name}</span>
               </Hint>
               {locked && <LockIcon />}
             </div>
@@ -1294,7 +1294,7 @@ function HostCard({
       {/* What would be hosted, and who would see it. */}
       <div className="flex min-w-0 flex-col items-start px-0.5">
         <Hint label={project || undefined} overflowOnly>
-          <h2 className="max-w-full truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]">
+          <h2 data-name className="max-w-full truncate text-[17px] leading-6 font-semibold tracking-[-0.01em]">
             {project || t("untitledProject")}
           </h2>
         </Hint>

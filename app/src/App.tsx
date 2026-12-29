@@ -7,6 +7,7 @@ import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
+import { NameFlight } from "@/components/NameFlight";
 import { PeerAvatar } from "@/components/PeerAvatar";
 import { TitleBar } from "@/components/TitleBar";
 import { BeforeReaper } from "@/screens/BeforeReaper";
@@ -706,6 +707,8 @@ export default function App() {
   // setup can't help there.
   if (setup && state && (unsupported || skew !== "same" || inSession || mode === "downloading")) setSetup(false);
 
+  const frame = useRef<HTMLDivElement>(null);
+
   // No setup while the check is pending or in plain-browser development.
   let screen: { key: string; node: React.ReactNode };
   if (creditsOpen) {
@@ -762,7 +765,7 @@ export default function App() {
   }
 
   return (
-    <div className="relative flex h-full flex-col">
+    <div ref={frame} className="relative flex h-full flex-col">
       <TitleBar
         onOpenSettings={() => {
           // Open first, refresh after: the screen must appear even if the
@@ -863,6 +866,7 @@ export default function App() {
           {screen.node}
         </motion.main>
       </AnimatePresence>
+      <NameFlight root={frame} screen={screen.key} name={state?.session ?? ""} />
       <RelayLinkDialog hosting={state?.mode === "hosting"} />
       <Toaster />
     </div>

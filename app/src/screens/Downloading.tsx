@@ -356,7 +356,7 @@ export function Downloading({
           </AnimatePresence>
         </div>
         <Hint label={state.session || undefined} overflowOnly>
-          <ScreenTitle className="mt-1 truncate">{state.session || t("sessionFallback")}</ScreenTitle>
+          <ScreenTitle data-name className="mt-1 truncate">{state.session || t("sessionFallback")}</ScreenTitle>
         </Hint>
         {/* Read out from here, without the bytes that change all the time. */}
         <p className="sr-only" role="status" aria-live="polite">

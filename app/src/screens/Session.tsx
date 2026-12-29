@@ -672,7 +672,7 @@ export function Session({
           code comes a moment after the session. */}
       <header className="min-h-15 shrink-0 px-5 pt-2">
         <Hint label={title} overflowOnly>
-          <ScreenTitle className="mb-1 truncate">{title}</ScreenTitle>
+          <ScreenTitle data-name className="mb-1 truncate">{title}</ScreenTitle>
         </Hint>
         {hosting ? (
           <Reach
