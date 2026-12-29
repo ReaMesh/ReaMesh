@@ -6417,11 +6417,15 @@ static void pingFromAction() {
   sharePing(name.empty() ? std::string("Ping") : name);
 }
 
+static void stopFollowing();
+
 // A ping's "jump there": move the edit cursor and scroll the arrange view to
-// it (a rolling transport follows, like click-to-follow).
+// it (a rolling transport follows, like click-to-follow). It ends following,
+// which would pull the view back.
 static void jumpTo(double pos) {
   if (g_mode != Mode::Hosting && g_mode != Mode::ClientActive) return;
   if (!std::isfinite(pos) || pos < 0) return;
+  stopFollowing();
   SetEditCurPos(pos, true, true);
   UpdateArrange();
 }
@@ -6488,8 +6492,6 @@ static void addMarkerAt(const std::string& rawName, double pos, const std::strin
 //
 // What the REAMESH_* actions do beyond host/leave/ping. Each does nothing
 // outside the state it makes sense in (no session, no ping yet, no app).
-
-static void stopFollowing();
 
 static bool inSession() {
   return (g_mode == Mode::Hosting || g_mode == Mode::ClientActive) && g_handle;
