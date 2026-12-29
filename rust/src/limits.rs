@@ -385,6 +385,74 @@ pub(crate) fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
+/// Whether `c` draws over the character before it, or draws nothing itself and
+/// only shapes its neighbours (joiners, variation selectors).
+fn combining(c: char) -> bool {
+    matches!(c,
+        '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{0591}'..='\u{05BD}'
+        | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{06D6}'..='\u{06DC}'
+        | '\u{06DF}'..='\u{06E4}' | '\u{06E7}' | '\u{06E8}' | '\u{06EA}'..='\u{06ED}'
+        | '\u{08CA}'..='\u{08E1}' | '\u{08E3}'..='\u{08FF}'
+        | '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}'
+        | '\u{0F18}' | '\u{0F19}' | '\u{0F35}' | '\u{0F37}' | '\u{0F39}' | '\u{0F71}'..='\u{0F7E}'
+        | '\u{0F80}'..='\u{0F84}' | '\u{0F86}' | '\u{0F87}' | '\u{0F8D}'..='\u{0FBC}' | '\u{0FC6}'
+        | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{200C}' | '\u{200D}'
+        | '\u{20D0}'..='\u{20FF}' | '\u{302A}'..='\u{302F}' | '\u{3099}' | '\u{309A}'
+        | '\u{A8E0}'..='\u{A8F1}' | '\u{FE00}'..='\u{FE0F}' | '\u{FE20}'..='\u{FE2F}'
+        | '\u{E0100}'..='\u{E01EF}')
+}
+
+/// The letters inside a flag like England's, which follow a black flag.
+fn flag_letter(c: char) -> bool {
+    matches!(c, '\u{E0020}'..='\u{E007F}')
+}
+
+/// Whether anything of `s` can be seen: not only spaces, marks without a letter
+/// and characters that are drawn as nothing.
+pub(crate) fn shows_something(s: &str) -> bool {
+    s.chars().any(|c| {
+        let blank = matches!(c, '\u{115F}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{FFA0}');
+        !blank && !c.is_whitespace() && !combining(c)
+    })
+}
+
+/// Most combining characters kept in a row (stacked accents that climb over
+/// the lines above).
+const MAX_COMBINING: usize = 8;
+
+/// Text a person wrote, as it is shown to others: line breaks stay, other
+/// control characters, direction overrides and invisible characters go, except
+/// the ones emoji and some scripts need. Never shortens what can be seen.
+pub(crate) fn clean_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut stacked = 0;
+    for c in s.replace("\r\n", "\n").chars() {
+        let c = match c {
+            '\r' | '\u{2028}' | '\u{2029}' => '\n',
+            '\t' => ' ',
+            _ => c,
+        };
+        let in_flag = flag_letter(c) && out.ends_with(|last| last == '\u{1F3F4}' || flag_letter(last));
+        if combining(c) || in_flag {
+            stacked += 1;
+            if stacked <= MAX_COMBINING {
+                out.push(c);
+            }
+            continue;
+        }
+        let hidden = matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}');
+        if hidden || (c.is_control() && c != '\n') {
+            continue;
+        }
+        stacked = 0;
+        out.push(c);
+    }
+    out
+}
+
 /// A plausible announced salt: hex, 16..=128 characters (hosts send 32).
 pub(crate) fn valid_salt(s: &str) -> bool {
     (16..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -636,6 +704,42 @@ mod tests {
         assert!(!m.contains_key("k0")); // the stalest went
         evict_for(&mut m, "k1", 3, |v| *v); // present: nothing to do
         assert_eq!(m.len(), 3);
+    }
+
+    #[test]
+    fn clean_text_keeps_what_can_be_seen() {
+        for same in ["Grüße, 日本語!", "a\nb", "👩\u{200D}👩\u{200D}👧 ❤\u{FE0F}", "می\u{200C}خواهم", "e\u{0301}"] {
+            assert_eq!(clean_text(same), same);
+        }
+        // England's flag, and the form of a character in a Japanese name.
+        for same in ["\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}!", "\u{845B}\u{E0100}\u{98FE}"] {
+            assert_eq!(clean_text(same), same);
+        }
+        assert_eq!(clean_text("a\r\nb\rc\u{2028}d\te"), "a\nb\nc\nd e");
+        assert_eq!(clean_text("a\0\u{7}\u{1b}[31mb\u{85}"), "a[31mb");
+        assert_eq!(clean_text("\u{202E}evil\u{2066}\u{200B}\u{FEFF}\u{E0041}"), "evil");
+        let tall = format!("x{}y{}", "\u{0336}".repeat(50), "\u{0301}".repeat(3));
+        let want = format!("x{}y{}", "\u{0336}".repeat(8), "\u{0301}".repeat(3));
+        assert_eq!(clean_text(&tall), want);
+        // Hidden characters in between don't start a new stack.
+        let split = format!("x{}", "\u{0336}\u{200B}".repeat(50));
+        assert_eq!(clean_text(&split), format!("x{}", "\u{0336}".repeat(8)));
+        assert_eq!(clean_text(&clean_text(&tall)), clean_text(&tall));
+        for mark in ["\u{08F0}", "\u{0F39}", "\u{A8E0}", "\u{3099}", "\u{E0100}"] {
+            assert_eq!(clean_text(&format!("x{}", mark.repeat(50))), format!("x{}", mark.repeat(8)));
+        }
+        let long_flag = format!("\u{1F3F4}{}", "\u{E0067}".repeat(50));
+        assert_eq!(clean_text(&long_flag).chars().count(), 9);
+    }
+
+    #[test]
+    fn text_without_anything_to_see_is_empty() {
+        for nothing in ["", " \n\u{A0}\u{3000}", "\u{200D}", "\u{FE0F}\u{200C}", "\u{0301}", "\u{3164}", "\u{2800} \u{FFA0}"] {
+            assert!(!shows_something(nothing), "{nothing:?}");
+        }
+        for something in [".", "\u{200D}a", "\u{1F3F4}", "\u{B9D0}"] {
+            assert!(shows_something(something), "{something:?}");
+        }
     }
 
     #[test]

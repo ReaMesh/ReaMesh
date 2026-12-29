@@ -102,11 +102,17 @@ fn establish_pass(
     let owner = host(session_name, project_dir.to_str().unwrap(), "Song.rpp", pass)
         .expect("host failed");
     let client = join(staging.to_str().unwrap()).expect("join failed");
-    let sid = session_id_of(&owner);
+    connect(&owner, &client, pass);
+    (owner, client)
+}
+
+/// `client` joins `owner`'s session and both see each other in it.
+fn connect(owner: &Reamesh, client: &Reamesh, pass: &str) {
+    let sid = session_id_of(owner);
 
     // mDNS with explicit-dial fallback (sandboxed/multicast-less environments).
     let discovered = wait_until(Duration::from_secs(20), || {
-        interconnect(&owner, &client);
+        interconnect(owner, client);
         client.sessions_json().contains(&sid)
     });
     assert!(discovered, "client never saw the session announcement");
@@ -123,7 +129,6 @@ fn establish_pass(
         owner.connected_peers() >= 1 && client.connected_peers() >= 1
     });
     assert!(meshed, "session topic mesh never formed");
-    (owner, client)
 }
 
 /// Read tracks["<guid>"]["<field>"] out of a snapshot_json string.
@@ -2728,4 +2733,286 @@ fn a_join_into_a_linked_folder_waits_for_the_hosts_hashes() {
     let _ = fs::remove_dir_all(project);
     let _ = fs::remove_dir_all(staging);
     let _ = fs::remove_dir_all(saved);
+}
+
+// ---------- chat and notes ----------
+
+fn chat_of(p: &Reamesh) -> Value {
+    serde_json::from_str(&p.chat_json()).unwrap()
+}
+
+fn notes_of(p: &Reamesh) -> Value {
+    serde_json::from_str(&p.notes_poll(0)).unwrap()
+}
+
+/// The messages somebody sees, as `[text]`.
+fn heard(p: &Reamesh) -> Vec<String> {
+    chat_of(p)["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|m| m["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn talk_id(n: u32) -> String {
+    format!("{n:032x}")
+}
+
+fn say(p: &Reamesh, n: u32, text: &str) -> bool {
+    p.talk_cmd(&serde_json::json!({ "op": "say", "id": talk_id(n), "text": text }).to_string())
+}
+
+fn add_note(p: &Reamesh, n: u32, text: &str) -> bool {
+    let place = serde_json::json!({ "t": 1.5, "q": 3 });
+    p.talk_cmd(&serde_json::json!({ "op": "add", "id": talk_id(n), "text": text, "place": place }).to_string())
+}
+
+/// Until the chat takes messages on both sides.
+fn wait_for_talk(owner: &Reamesh, client: &Reamesh) {
+    let live = wait_until(Duration::from_secs(15), || {
+        chat_of(client)["live"] == true
+            && notes_of(client)["complete"] == true
+            && owner.peers_json().contains(client.local_peer_id())
+    });
+    assert!(live, "chat never got ready: {}", client.chat_json());
+}
+
+/// Until both have the same messages and notes and nothing is on its way.
+fn wait_for_same(owner: &Reamesh, client: &Reamesh, messages: usize, notes: usize) {
+    // Asks for the notes like the extension: with the revision it has.
+    let poll = |p: &Reamesh, kept: &mut Value| {
+        let new = p.notes_poll(kept["rev"].as_u64().unwrap_or(0));
+        if !new.is_empty() {
+            *kept = serde_json::from_str(&new).unwrap();
+        }
+    };
+    let (mut on, mut cn) = (Value::Null, Value::Null);
+    let same = wait_until(Duration::from_secs(20), || {
+        let (o, c) = (chat_of(owner), chat_of(client));
+        poll(owner, &mut on);
+        poll(client, &mut cn);
+        c["pending"] == serde_json::json!([])
+            && o["items"] == c["items"]
+            && on["store"] == cn["store"]
+            && c["items"].as_array().unwrap().len() == messages
+            && cn["notes"].as_array().unwrap().len() == notes
+    });
+    assert!(
+        same,
+        "never the same: {} {} / {} {}",
+        owner.chat_json(),
+        owner.notes_poll(0),
+        client.chat_json(),
+        client.notes_poll(0)
+    );
+}
+
+fn talk_round_trip(pass: &str) {
+    let project = temp_dir("proj-talk");
+    let staging = temp_dir("staging-talk");
+    make_project(&project);
+    reamesh::set_profile("Tester", "#a1b2c3");
+    let (owner, client) = establish_pass("talk-test", &project, &staging, pass);
+    wait_for_talk(&owner, &client);
+
+    assert!(say(&owner, 1, "hello"));
+    assert!(say(&client, 2, "hi there"));
+    assert!(add_note(&client, 3, "snare too loud"));
+    assert!(add_note(&owner, 4, "from the host"));
+    // Seen at once on the writer's own screen.
+    assert_eq!(notes_of(&client)["notes"].as_array().unwrap().iter().filter(|n| n["mine"] == true).count(), 1);
+    wait_for_same(&owner, &client, 2, 2);
+    let items = chat_of(&owner)["items"].clone();
+    assert_eq!(items[1]["name"], "Tester");
+    assert_eq!(items[1]["color"], "#a1b2c3");
+    assert_eq!(items[1]["who"], chat_of(&client)["me"]);
+    assert_ne!(items[0]["who"], items[1]["who"]);
+    assert!(!client.chat_json().contains(owner.local_peer_id()), "nobody's lasting id goes into the project");
+
+    // Refused at once: somebody else's words, and clearing as a guest.
+    let edit = serde_json::json!({ "op": "text", "id": talk_id(4), "text": "mine now" }).to_string();
+    assert!(!client.talk_cmd(&edit));
+    assert!(!client.talk_cmd(r#"{"op":"clear"}"#));
+    // A changed client sends them all the same, and signs as the host.
+    let forged = serde_json::json!({ "k": "ops", "run": "77", "list": [
+        { "s": 1, "op": "text", "id": talk_id(4), "text": "mine now" },
+        { "s": 2, "op": "clear" },
+        { "s": 3, "op": "del", "id": talk_id(4) },
+        { "s": 4, "op": "say", "id": talk_id(5), "text": "signed", "who": items[0]["who"], "name": "Host" },
+    ]});
+    client.send_raw_talk(&forged.to_string());
+    // Only the host's word counts as the host's.
+    let log = serde_json::json!({ "k": "log", "from": 0, "head": 9999, "cleared": 9999, "list": [], "res": {} });
+    client.send_raw_talk(&log.to_string());
+    wait_for_same(&owner, &client, 3, 2);
+    let items = chat_of(&owner)["items"].clone();
+    assert_eq!(items[2]["text"], "signed");
+    assert_eq!((&items[2]["who"], &items[2]["name"]), (&items[1]["who"], &serde_json::json!("Tester")));
+    assert!(owner.notes_poll(0).contains("from the host"));
+
+    // The host clears for everyone; the notes stay.
+    assert!(owner.talk_cmd(r#"{"op":"clear"}"#));
+    assert!(owner.talk_cmd(&serde_json::json!({ "op": "done", "id": talk_id(3), "done": true }).to_string()));
+    wait_for_same(&owner, &client, 0, 2);
+
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+#[test]
+fn chat_and_notes_round_trip() {
+    talk_round_trip("");
+}
+
+/// The same with a passphrase: every message goes sealed, or nobody reads it.
+#[test]
+fn chat_and_notes_round_trip_sealed() {
+    talk_round_trip("hunter2");
+}
+
+/// Whatever gets lost comes again, and counts once.
+#[test]
+fn lost_talk_is_made_up_for() {
+    let project = temp_dir("proj-talk-lost");
+    let staging = temp_dir("staging-talk-lost");
+    make_project(&project);
+    let (owner, client) = establish("talk-lost", &project, &staging);
+    wait_for_talk(&owner, &client);
+
+    // The host's answer doesn't arrive: the message stays on its way.
+    client.lose_talk(true);
+    assert!(say(&client, 1, "did you get this?"));
+    assert!(wait_until(Duration::from_secs(10), || heard(&owner) == ["did you get this?"]));
+    assert!(say(&owner, 2, "yes"));
+    std::thread::sleep(Duration::from_millis(2500)); // sent once more meanwhile
+    assert_eq!(chat_of(&client)["pending"][0]["text"], "did you get this?");
+    assert!(heard(&client).is_empty());
+    client.lose_talk(false);
+    wait_for_same(&owner, &client, 2, 0);
+
+    // The message itself doesn't arrive.
+    owner.lose_talk(true);
+    assert!(say(&client, 3, "and this?"));
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(heard(&owner).len(), 2);
+    owner.lose_talk(false);
+    wait_for_same(&owner, &client, 3, 0);
+
+    // Leaving right after writing: the host still gets it.
+    assert!(add_note(&client, 4, "last words"));
+    drop(client);
+    assert!(
+        wait_until(Duration::from_secs(5), || owner.notes_poll(0).contains("last words")),
+        "a note written while leaving was lost"
+    );
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+/// Who comes later gets everything, and who comes back goes on where they were.
+#[test]
+fn late_and_returning_guests_get_the_talk() {
+    let project = temp_dir("proj-talk-late");
+    let staging = temp_dir("staging-talk-late");
+    let staging2 = temp_dir("staging-talk-late2");
+    make_project(&project);
+    let (owner, client) = establish("talk-late", &project, &staging);
+    wait_for_talk(&owner, &client);
+    assert!(say(&owner, 1, "one"));
+    assert!(add_note(&client, 2, "a note"));
+    wait_for_same(&owner, &client, 1, 1);
+
+    let late = join(staging2.to_str().unwrap()).expect("join failed");
+    connect(&owner, &late, "");
+    wait_for_talk(&owner, &late);
+    wait_for_same(&owner, &late, 1, 1);
+    assert!(say(&late, 3, "two"));
+    wait_for_same(&owner, &late, 2, 1);
+    wait_for_same(&owner, &client, 2, 1);
+    let read = chat_of(&late)["read"].as_u64().unwrap();
+    assert_eq!(read, 2, "what was there before is no news");
+    // One guest can't speak for the host to another (the checks below).
+    let log = serde_json::json!({ "k": "log", "from": 0, "head": 9999, "cleared": 9999, "list": [], "res": {} });
+    late.send_raw_talk(&log.to_string());
+
+    // Thrown out with a message on its way, and back in.
+    owner.lose_talk(true);
+    assert!(say(&client, 4, "three"));
+    assert!(owner.moderate(client.local_peer_id(), false));
+    assert!(wait_until(Duration::from_secs(10), || status_of(&client)["state"] == "ended"));
+    assert!(wait_until(Duration::from_secs(5), || chat_of(&client)["live"] == false));
+    // Written before the end was noticed: it waits like the one before it.
+    assert!(say(&client, 5, "four"));
+    owner.lose_talk(false);
+    assert!(say(&owner, 6, "meanwhile"));
+    assert!(client.join_session_of(&session_id_of(&owner), owner.local_peer_id(), ""), "rejoin refused");
+    assert!(wait_until(Duration::from_secs(30), || status_of(&client)["state"] == "ready"));
+    wait_for_same(&owner, &client, 5, 1);
+    assert_eq!(heard(&client), ["one", "two", "meanwhile", "three", "four"]);
+
+    drop(late);
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+    let _ = fs::remove_dir_all(staging2);
+}
+
+/// A guest with a build from before the chat: the host knows who can't read
+/// along, and a new note reaches that guest as a ping.
+#[test]
+fn a_guest_without_chat_gets_notes_as_pings() {
+    let project = temp_dir("proj-talk-old");
+    let staging = temp_dir("staging-talk-old");
+    make_project(&project);
+    reamesh::set_profile("Lena", "#a1b2c3");
+    let owner = host("talk-old", project.to_str().unwrap(), "Song.rpp", "").expect("host failed");
+    let client = join(staging.to_str().unwrap()).expect("join failed");
+    client.without_talk();
+    connect(&owner, &client, "");
+    assert!(
+        wait_until(Duration::from_secs(10), || chat_of(&owner)["old"] == serde_json::json!(["Lena"])),
+        "{}",
+        owner.chat_json()
+    );
+    assert!(add_note(&owner, 1, "snare too loud"));
+    let mut pings = Value::Null;
+    let arrived = wait_until(Duration::from_secs(10), || {
+        pings = serde_json::from_str(&client.drain_markers()).unwrap();
+        pings[0]["name"] == "snare too loud"
+    });
+    assert!(arrived, "the note never arrived as a ping");
+    assert_eq!(pings[0]["pos"], 1.5);
+
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+/// A host with a build from before the chat takes nothing, and the guest knows.
+#[test]
+fn a_host_without_chat_is_noticed() {
+    let project = temp_dir("proj-talk-oldhost");
+    let staging = temp_dir("staging-talk-oldhost");
+    make_project(&project);
+    let owner = host("talk-oldhost", project.to_str().unwrap(), "Song.rpp", "").expect("host failed");
+    owner.without_talk();
+    let client = join(staging.to_str().unwrap()).expect("join failed");
+    connect(&owner, &client, "");
+    assert!(wait_until(Duration::from_secs(10), || chat_of(&client)["host_old"] == true), "{}", client.chat_json());
+    assert_eq!(chat_of(&client)["live"], false);
+    assert!(!say(&client, 1, "anyone?"));
+    assert!(!add_note(&client, 2, "x"));
+    let notes = notes_of(&client);
+    assert_eq!((&notes["write"], &notes["complete"]), (&serde_json::json!(false), &serde_json::json!(false)));
+
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
 }

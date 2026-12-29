@@ -273,6 +273,44 @@ bool reamesh_send_cursor(struct ReameshHandle *handle, const char *cursor_json);
 char *reamesh_drain_cursors(struct ReameshHandle *handle);
 
 /**
+ * The open project's notes and saved chat, as they are in its ext state:
+ * `{"key","pid","notes":{"<key>":"<value>"},"chat":{"<key>":"<value>"}}`.
+ * `handle` null = outside a session: they replace what was there, and
+ * `reamesh_host` takes them over. With a session's handle only the project's
+ * key is taken.
+ */
+bool reamesh_notes_load(struct ReameshHandle *handle, const char *json);
+
+/**
+ * The notes to draw and everything to write into the project, or "" when
+ * nothing changed since `rev`: `{"rev","key","complete","write","waiting",
+ * "notes":[…],"store":{"notes","gone"},"chat":{"save","store","gone"}}`.
+ * `waiting` = the host hasn't answered an own change yet. `save` = the user's
+ * setting, for every project that is open; null while the app hasn't said it.
+ * `handle` null = the open project without a session. Free with
+ * `reamesh_free_string`.
+ */
+char *reamesh_notes_poll(struct ReameshHandle *handle, uint64_t rev);
+
+/**
+ * One change to the notes made in REAPER: `{"op":"add","id","text","place"}`,
+ * `{"op":"text","id","text"}`, `{"op":"done","id","done"}`,
+ * `{"op":"move","id","place"}` or `{"op":"del","id"}`. `handle` null = the open
+ * project without a session. False = refused at once. With `"closed":true` the
+ * words of a note are only listed as not sent: its project isn't open any more.
+ * `{"op":"gone","key","notes"}` tells that a project's tab was closed or something
+ * else was opened in it, `notes` being the ones in its file (left out: nobody has
+ * saved it since the session).
+ */
+bool reamesh_talk_cmd(struct ReameshHandle *handle, const char *json);
+
+/**
+ * Where the notes are in the song right now, for the ReaMesh app:
+ * `{"<id>":{"pos","label","free"}}`, always all of them.
+ */
+void reamesh_notes_places(struct ReameshHandle *_handle, const char *json);
+
+/**
  * Owner-side moderation: make `peer_id` leave the session (`ban` false: a
  * kick, it may rejoin at once) or keep it out for 30 minutes (`ban` true).
  * Returns whether the request was accepted (owner only, not for self).

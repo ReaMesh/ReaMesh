@@ -34,6 +34,8 @@ mod ctl;
 mod limits;
 mod relay;
 mod relay_list;
+mod talk;
+mod talk_desk;
 
 pub use relay::set_relays;
 pub use relay_list::{set_listing as set_relay_listing, watch as relay_watch};
@@ -76,7 +78,7 @@ use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering, AtomicU64};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -229,6 +231,12 @@ const TAG_CURSOR: u8 = b'C';
 /// arrives as a normal edit when the gesture ends. Sent at most ~30 times a
 /// second while values change. MAC'd like a beacon; additive like 'C'.
 const TAG_LIVE: u8 = b'V';
+/// Chat and notes: `'T'` + JSON, a guest's changes on their way to the host or
+/// the host's log for everyone (see `talk.rs`). Only the network task publishes
+/// it. Additive like 'C', and so are the beacon's `talk` and `notes` that say
+/// who understands it, and the `note` id in a ping that carries a new note to
+/// older builds.
+const TAG_TALK: u8 = b'T';
 /// If the extension's main-thread presence feed (`set_presence`, called every
 /// timer tick) has been silent this long while the network thread still runs,
 /// REAPER's main thread is stuck (modal dialog, plugin hang): the beacon
@@ -822,7 +830,16 @@ struct Shared {
     /// Relayed connections established so far (tests read it through
     /// `Reamesh::relayed_connections`).
     relayed_conns: AtomicU64,
+    /// Chat and notes of the session this handle is in.
+    talk: Mutex<Option<Arc<talk_desk::Session>>>,
+    /// Test hooks: `TALK_LOSE`, `TALK_NONE`.
+    talk_test: AtomicU8,
 }
+
+/// Lose every chat and notes message that arrives.
+const TALK_LOSE: u8 = 1;
+/// Be a build from before chat and notes.
+const TALK_NONE: u8 = 2;
 
 /// The parts of the owner's invite link that aren't its addresses.
 #[derive(Clone, Debug, Default)]
@@ -895,6 +912,10 @@ struct PeerPresence {
     /// What this peer is recording right now (see `sanitize_rec`), Null when
     /// not recording: the arrange layer grows a box for it.
     rec: JsonValue,
+    /// How far this peer's chat and notes are; None = a build without them.
+    talk: Option<u64>,
+    /// Its build takes notes.
+    notes: bool,
     last_seen: Instant,
     /// Verified beacons received from this peer so far (tests read the rate
     /// through `Reamesh::beacon_count`; nothing on the wire depends on it).
@@ -1343,6 +1364,8 @@ pub fn set_presence(json: &str) {
 // Settings can delete the stored key; the next session creates a new identity.
 
 static IDENTITY_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The path that was registered, which is the first slot's.
+static IDENTITY_BASE: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Held for the life of the process: the advisory lock marking our identity
 /// slot as in use (see `claim_identity_slot`).
 static IDENTITY_LOCK: Mutex<Option<fs::File>> = Mutex::new(None);
@@ -1363,6 +1386,7 @@ pub fn set_identity_path(path: &str) {
     let (slot, lock) = claim_identity_slot(Path::new(path));
     *IDENTITY_LOCK.lock().unwrap() = lock;
     *IDENTITY_PATH.lock().unwrap() = Some(slot);
+    *IDENTITY_BASE.lock().unwrap() = Some(path.into());
 }
 
 /// The identity file the n-th concurrent instance uses: `base` itself for the
@@ -1471,6 +1495,31 @@ fn identity_keypair() -> libp2p::identity::Keypair {
         Some(p) => load_or_create_identity_at(&p),
         None => libp2p::identity::Keypair::generate_ed25519(),
     }
+}
+
+/// This install's peer id without a session: the one its next session will have.
+pub(crate) fn install_id() -> String {
+    static EPHEMERAL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| identity_keypair().public().to_peer_id().to_string());
+    if IDENTITY_PATH.lock().unwrap().is_none() {
+        return EPHEMERAL.clone();
+    }
+    identity_keypair().public().to_peer_id().to_string()
+}
+
+/// The peer ids of all slots used on this install so far: whichever REAPER was
+/// started first, they are the same user.
+pub(crate) fn install_ids() -> Vec<String> {
+    let base = IDENTITY_BASE.lock().unwrap().clone();
+    base.map_or_else(Vec::new, |base| identities_at(&base))
+}
+
+fn identities_at(base: &Path) -> Vec<String> {
+    (1..=IDENTITY_SLOTS)
+        .filter_map(|n| fs::read(identity_slot_path(base, n)).ok())
+        .filter_map(|bytes| libp2p::identity::Keypair::from_protobuf_encoding(&bytes).ok())
+        .map(|key| key.public().to_peer_id().to_string())
+        .collect()
 }
 
 /// Resolver config for `/dns/` relay addresses. hickory's system reader
@@ -2167,6 +2216,8 @@ enum Command {
     /// Test hook: stop listening to the LAN lobby (a peer that isn't on the
     /// host's network, even when the in-process test runs it on loopback).
     LeaveLobby,
+    /// Test hook: publish this as a chat and notes message.
+    RawTalk(String),
     Shutdown,
 }
 
@@ -2292,7 +2343,7 @@ impl Reamesh {
             project_path: None,
             dir: None,
             kept_copy: None,
-            session_id: Some(session_id),
+            session_id: Some(session_id.clone()),
             session_name: Some(session_name.to_string()),
             message: None,
             end_reason: None,
@@ -2309,6 +2360,8 @@ impl Reamesh {
         *r.shared.auth_token.lock().unwrap() = token;
         *r.shared.ticket_extra.lock().unwrap() = ticket_extra;
         *r.shared.owner_peer.lock().unwrap() = r.local_peer_id.clone();
+        *r.shared.talk.lock().unwrap() =
+            Some(talk_desk::host(&session_id, session_name, &r.local_peer_id));
         {
             let files = files_for_hash;
             let cmd_tx = r.cmd_tx.clone();
@@ -2423,6 +2476,8 @@ impl Reamesh {
             ticket_extra: Mutex::new(TicketExtra::default()),
             links: Mutex::new(HashMap::new()),
             relayed_conns: AtomicU64::new(0),
+            talk: Mutex::new(None),
+            talk_test: AtomicU8::new(0),
             force_revert: Mutex::new(Vec::new()),
             probe_result: Mutex::new(None),
             proposal_seq: AtomicU64::new(0),
@@ -3050,10 +3105,52 @@ impl Reamesh {
         self.cmd_tx.send(Command::ShareMarker { name, pos }).is_ok()
     }
 
+    /// The session's notes (see `reamesh_notes_poll`), "" when nothing changed
+    /// since `rev`.
+    pub fn notes_poll(&self, rev: u64) -> String {
+        talk_desk::poll(self.talk_session().as_ref(), rev)
+    }
+
+    /// One change to the notes or the chat (see `reamesh_talk_cmd`).
+    pub fn talk_cmd(&self, op_json: &str) -> bool {
+        let op = serde_json::from_str(op_json).unwrap_or(JsonValue::Null);
+        talk_desk::change(self.talk_session().as_ref(), op)
+    }
+
+    fn talk_session(&self) -> Option<Arc<talk_desk::Session>> {
+        self.shared.talk.lock().unwrap().clone()
+    }
+
+    /// The session's messages as `[{n,id,who,name,color,ts,text}]`, what this
+    /// user still has under way, and whether the host saves them (tests; the app
+    /// gets its frame from the control server).
+    #[doc(hidden)]
+    pub fn chat_json(&self) -> String {
+        self.talk_session().map_or_else(|| "{}".into(), |s| s.chat().to_string())
+    }
+
+    /// Test hook: lose every chat and notes message that arrives here.
+    #[doc(hidden)]
+    pub fn lose_talk(&self, on: bool) {
+        self.shared.talk_test.store(if on { TALK_LOSE } else { 0 }, Ordering::Relaxed);
+    }
+
     /// Test hook: whether a connection to this peer is open.
     #[doc(hidden)]
     pub fn linked_to(&self, peer: &str) -> bool {
         self.shared.links.lock().unwrap().keys().any(|p| p.to_string() == peer)
+    }
+
+    /// Test hook: be a build from before chat and notes.
+    #[doc(hidden)]
+    pub fn without_talk(&self) {
+        self.shared.talk_test.store(TALK_NONE, Ordering::Relaxed);
+    }
+
+    /// Test hook: publish `body` as a chat and notes message.
+    #[doc(hidden)]
+    pub fn send_raw_talk(&self, body: &str) {
+        let _ = self.cmd_tx.send(Command::RawTalk(body.to_string()));
     }
 
     /// Owner-side moderation: make `peer_id` leave the session now (`ban` =
@@ -3471,8 +3568,16 @@ impl Reamesh {
     }
 }
 
+/// How long leaving waits for the host to confirm what was just written.
+const LEAVE_WAIT: Duration = Duration::from_millis(500);
+
 impl Drop for Reamesh {
     fn drop(&mut self) {
+        let talk = self.shared.talk.lock().unwrap().clone();
+        let leaving = Instant::now();
+        while talk.as_ref().is_some_and(|t| t.talk().waiting()) && leaving.elapsed() < LEAVE_WAIT {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.cmd_tx.send(Command::Shutdown);
         // Wait (bounded) for the network task to exit on its own: tearing the
         // runtime down would cancel it at its next await, before the owner's
@@ -3484,6 +3589,11 @@ impl Drop for Reamesh {
         }
         // The network task clears this on its way out; it may not have got there.
         drop_held_commit(&self.shared);
+        // Asked again: the host may have let us in while this was on its way.
+        let talk = self.shared.talk.lock().unwrap().clone();
+        if let Some(t) = talk {
+            talk_desk::leave(&t);
+        }
     }
 }
 
@@ -3833,7 +3943,7 @@ fn referenced_files(files: Vec<FileMeta>, dir: &Path, project_file: &str, live_t
             }
         }
         for text in texts.drain(..) {
-            let hay = expand_haystack(&text);
+            let hay = expand_haystack(&without_talk_blocks(&text));
             for m in ac.find_overlapping_iter(&hay) {
                 let i = m.pattern().as_usize();
                 if !keep[i] {
@@ -3850,6 +3960,30 @@ fn referenced_files(files: Vec<FileMeta>, dir: &Path, project_file: &str, live_t
         }
     }
     files.into_iter().zip(keep).filter_map(|(f, k)| k.then_some(f)).collect()
+}
+
+/// Project text without the ext state blocks chat and notes are kept in: what
+/// people write to each other never makes the host share a file. REAPER writes
+/// the section names in capitals.
+fn without_talk_blocks(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut depth = 0;
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        let t = line.trim_ascii();
+        let tag = t.split(|b| b.is_ascii_whitespace()).next().unwrap_or_default();
+        if depth > 0 {
+            depth += match t.first() {
+                Some(b'<') => 1,
+                Some(b'>') => -1,
+                _ => 0,
+            };
+        } else if tag.eq_ignore_ascii_case(b"<REAMESHNOTES") || tag.eq_ignore_ascii_case(b"<REAMESHCHAT") {
+            depth = 1;
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    out
 }
 
 /// Project text prepared for the name search in `referenced_files`: the text
@@ -4325,7 +4459,7 @@ fn write_link(dir: &Path, link: &CopyLink) -> std::io::Result<()> {
 fn project_id_of(meta: &str) -> Option<String> {
     let v: JsonValue = serde_json::from_str(meta).ok()?;
     let id = v.get("project")?.as_str()?;
-    (id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| id.to_string())
+    talk::id_ok(id).then(|| id.to_string())
 }
 
 /// A folder the user chose for this project, for one join.
@@ -5383,31 +5517,126 @@ fn publish_presence(swarm: &mut Swarm<Behaviour>, shared: &Shared, topic: &gossi
         &shared.auth_token.lock().unwrap().clone(),
         &swarm.local_peer_id().to_string(),
     );
+    let mut beacon = json!({
+        "name": name,
+        "color": color,
+        "focus": live.focus,
+        "play": live.play,
+        "v0": live.v0,
+        "v1": live.v1,
+        "playing": live.playing,
+        "follow": live.follow,
+        "sel": live.sel,
+        "fx": live.fx,
+        // This beacon is sent by the *network* thread; the main-thread
+        // presence feed going quiet while it still runs is exactly
+        // "REAPER isn't responding".
+        "frozen": main_thread_stale(),
+        "view": live.view,
+        "rec": live.rec,
+        "mac": mac,
+    });
+    if shared.talk_test.load(Ordering::Relaxed) & TALK_NONE == 0
+        && let Some(session) = &*shared.talk.lock().unwrap()
+    {
+        beacon["talk"] = json!(session.talk().number());
+        beacon["notes"] = json!(1);
+    }
     let mut data = vec![TAG_PRESENCE];
-    data.extend_from_slice(
-        json!({
-            "name": name,
-            "color": color,
-            "focus": live.focus,
-            "play": live.play,
-            "v0": live.v0,
-            "v1": live.v1,
-            "playing": live.playing,
-            "follow": live.follow,
-            "sel": live.sel,
-            "fx": live.fx,
-            // This beacon is sent by the *network* thread; the main-thread
-            // presence feed going quiet while it still runs is exactly
-            // "REAPER isn't responding".
-            "frozen": main_thread_stale(),
-            "view": live.view,
-            "rec": live.rec,
-            "mac": mac,
-        })
-        .to_string()
-        .as_bytes(),
-    );
+    data.extend_from_slice(beacon.to_string().as_bytes());
     let _ = publish_session(swarm, shared, topic, &data);
+}
+
+/// A ping (see `TAG_MARKER`); `note` is the id of the note it announces.
+fn marker_msg(swarm: &Swarm<Behaviour>, shared: &Shared, name: &str, pos: f64, note: Option<&str>) -> Vec<u8> {
+    let (by, color) = PROFILE.lock().unwrap().clone();
+    let mac = presence_mac(
+        &shared.auth_token.lock().unwrap().clone(),
+        &swarm.local_peer_id().to_string(),
+    );
+    let mut marker = json!({ "name": name, "pos": pos, "by": by, "color": color, "mac": mac });
+    if let Some(id) = note {
+        marker["note"] = json!(id);
+    }
+    let mut data = vec![TAG_MARKER];
+    data.extend_from_slice(marker.to_string().as_bytes());
+    data
+}
+
+/// Chat and notes: look who is here and publish what is due. Runs on the fast
+/// timer, so changes made close together go out as one message; what gets lost
+/// comes again (see `talk.rs`), so nothing is queued for a retry.
+fn talk_tick(swarm: &mut Swarm<Behaviour>, shared: &Shared, topic: Option<&gossipsub::IdentTopic>) {
+    let Some(session) = shared.talk.lock().unwrap().clone() else { return };
+    if shared.talk_test.load(Ordering::Relaxed) & TALK_NONE != 0 {
+        return;
+    }
+    let owner = shared.owner_peer.lock().unwrap().clone();
+    let people: Vec<talk::Seen> = shared
+        .peers_info
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, p)| p.last_seen.elapsed() < PRESENCE_STALE)
+        .map(|(id, p)| talk::Seen {
+            peer: id.clone(),
+            name: p.name.clone(),
+            owner: *id == owner,
+            talk: p.talk,
+            notes: p.notes,
+        })
+        .collect();
+    let over = matches!(shared.status.lock().unwrap().state.as_str(), "ended" | "failed");
+    let (out, announce) = {
+        let mut t = session.talk();
+        t.see(topic.is_some() && !over, &people);
+        (t.outgoing(talk_desk::now()), t.take_announce())
+    };
+    let Some(topic) = topic else { return };
+    if let Some(msg) = out {
+        let mut data = vec![TAG_TALK];
+        data.extend_from_slice(msg.to_string().as_bytes());
+        let _ = publish_session(swarm, shared, topic, &data);
+    }
+    for note in announce {
+        let data = marker_msg(swarm, shared, &note.text, note.pos, Some(&note.id));
+        let _ = publish_session(swarm, shared, topic, &data);
+    }
+}
+
+/// A chat and notes message from `src`, the authenticated sender.
+fn talk_message(shared: &Shared, src: &str, body: &[u8]) {
+    let Some(session) = shared.talk.lock().unwrap().clone() else { return };
+    if shared.talk_test.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let host = session.talk().part() == talk::Part::Host;
+    // Only the host's log counts, and only the host takes changes.
+    let most = if host { talk::OPS_BYTES } else { talk::LOG_BYTES };
+    if body.len() > most || (!host && src != *shared.owner_peer.lock().unwrap()) {
+        return;
+    }
+    let Ok(v) = serde_json::from_slice::<JsonValue>(body) else { return };
+    match v.get("k").and_then(|k| k.as_str()) {
+        Some("ops") if host => {
+            let person = shared
+                .peers_info
+                .lock()
+                .unwrap()
+                .get(src)
+                .filter(|p| p.last_seen.elapsed() < PRESENCE_STALE)
+                .map(|p| {
+                    let color = if p.color.is_empty() { default_color(src) } else { p.color.clone() };
+                    (p.name.clone(), color)
+                });
+            session.talk().take_ops(src, person, &v, talk_desk::now(), unix_ms_now());
+        }
+        Some("log") if !host => {
+            let settled = session.talk().take_log(&v);
+            talk_desk::settled(&session, settled);
+        }
+        _ => {}
+    }
 }
 
 fn set_status(shared: &Shared, f: impl FnOnce(&mut StatusState)) {
@@ -7045,17 +7274,7 @@ async fn run_network(
                     }
                 }
                 Some(Command::ShareMarker { name, pos }) => {
-                    let (by, color) = PROFILE.lock().unwrap().clone();
-                    let mac = presence_mac(
-                        &shared.auth_token.lock().unwrap().clone(),
-                        &swarm.local_peer_id().to_string(),
-                    );
-                    let mut data = vec![TAG_MARKER];
-                    data.extend_from_slice(
-                        json!({ "name": name, "pos": pos, "by": by, "color": color, "mac": mac })
-                            .to_string()
-                            .as_bytes(),
-                    );
+                    let data = marker_msg(&swarm, &shared, &name, pos, None);
                     match sess_topic.clone() {
                         Some(t) => {
                             // Retry like a proposal if the mesh isn't up yet:
@@ -7143,6 +7362,13 @@ async fn run_network(
                 Some(Command::LeaveLobby) => {
                     swarm.behaviour_mut().lobby.inner_mut().unsubscribe(&lobby);
                 }
+                Some(Command::RawTalk(body)) => {
+                    if let Some(t) = sess_topic.clone() {
+                        let mut data = vec![TAG_TALK];
+                        data.extend_from_slice(body.as_bytes());
+                        let _ = publish_session(&mut swarm, &shared, &t, &data);
+                    }
+                }
                 Some(Command::Shutdown) | None => {
                     // Farewell, then keep driving the swarm briefly so it
                     // actually leaves the socket before the runtime is torn
@@ -7152,6 +7378,8 @@ async fn run_network(
                     // from their rosters immediately instead of waiting out
                     // the presence staleness window.
                     if let Some(t) = sess_topic.clone() {
+                        // The last words and notes go first.
+                        talk_tick(&mut swarm, &shared, Some(&t));
                         if hosting.is_some() {
                             let _ = publish_session(&mut swarm, &shared, &t, &[TAG_SESSION_END]);
                             // Take the card out of every Lobby now instead of
@@ -7223,6 +7451,7 @@ async fn run_network(
                         publish_presence(&mut swarm, &shared, &t);
                     }
                 }
+                talk_tick(&mut swarm, &shared, sess_topic.as_ref());
             }
             _ = tick.tick() => {
                 tick_count += 1;
@@ -7969,12 +8198,15 @@ async fn run_network(
                                             frozen: v.get("frozen").and_then(|x| x.as_bool()).unwrap_or(false),
                                             view: v.get("view").and_then(|x| x.as_bool()).unwrap_or(false),
                                             rec: sanitize_rec(v.get("rec")),
+                                            talk: v.get("talk").and_then(|x| x.as_u64()),
+                                            notes: v.get("notes").and_then(|x| x.as_u64()) == Some(1),
                                             last_seen: Instant::now(),
                                             beacons,
                                         },
                                     );
                                 }
                             }
+                            (Some(&TAG_TALK), _) => talk_message(&shared, &src.to_string(), &plain[1..]),
                             (Some(&TAG_LIVE), _) => {
                                 if plain.len() <= LIVE_MAX_BYTES
                                     && let Ok(v) = serde_json::from_slice::<JsonValue>(&plain[1..])
@@ -8060,6 +8292,12 @@ async fn run_network(
                                         eprintln!(
                                             "[reamesh] dropped unauthenticated shared marker from {src}"
                                         );
+                                        continue;
+                                    }
+                                    // The note itself arrives here too.
+                                    if v.get("note").is_some()
+                                        && shared.talk_test.load(Ordering::Relaxed) & TALK_NONE == 0
+                                    {
                                         continue;
                                     }
                                     let mut inbox = shared.marker_inbox.lock().unwrap();
@@ -8432,7 +8670,8 @@ async fn run_network(
                                 // a legitimate session member, so join the topic
                                 // now (an Error response never subscribes; the
                                 // wrong-passphrase peer stays invisible).
-                                if matches!(response, XferResponse::Manifest { .. }) && sess_topic.is_none()
+                                if let XferResponse::Manifest { meta, .. } = &response
+                                    && sess_topic.is_none()
                                     && let Some(dl) = &download
                                 {
                                     let t = session_topic(&dl.session_id);
@@ -8444,6 +8683,16 @@ async fn run_network(
                                     // the pre-join idle time must not count.
                                     last_owner_seen = Instant::now();
                                     owner_heard = Instant::now();
+                                    let mut talk = shared.talk.lock().unwrap();
+                                    let session = talk_desk::join(
+                                        &dl.session_id,
+                                        &dl.session_name,
+                                        &me.to_string(),
+                                        &dl.owner.to_string(),
+                                        project_id_of(meta).as_deref(),
+                                        talk.take(),
+                                    );
+                                    *talk = Some(session);
                                 }
                                 handle_download_manifest(&shared, &mut download, &plan_tx, response);
                             } else if download.as_ref().is_some_and(|dl| dl.inflight.contains_key(&request_id)) {
@@ -10579,6 +10828,70 @@ pub extern "C" fn reamesh_drain_cursors(handle: *mut Reamesh) -> *mut c_char {
     into_c_string(out)
 }
 
+/// The open project's notes and saved chat, as they are in its ext state:
+/// `{"key","pid","notes":{"<key>":"<value>"},"chat":{"<key>":"<value>"}}`.
+/// `handle` null = outside a session: they replace what was there, and
+/// `reamesh_host` takes them over. With a session's handle only the project's
+/// key is taken.
+#[unsafe(no_mangle)]
+pub extern "C" fn reamesh_notes_load(handle: *mut Reamesh, json: *const c_char) -> bool {
+    let Some(v) = cstr_arg(json).and_then(|j| serde_json::from_str::<JsonValue>(&j).ok()) else {
+        return false;
+    };
+    let r = unsafe { handle.as_ref() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        talk_desk::load(r.and_then(|r| r.talk_session()).as_ref(), &v)
+    }))
+    .is_ok()
+}
+
+/// The notes to draw and everything to write into the project, or "" when
+/// nothing changed since `rev`: `{"rev","key","complete","write","waiting",
+/// "notes":[…],"store":{"notes","gone"},"chat":{"save","store","gone"}}`.
+/// `waiting` = the host hasn't answered an own change yet. `save` = the user's
+/// setting, for every project that is open; null while the app hasn't said it.
+/// `handle` null = the open project without a session. Free with
+/// `reamesh_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn reamesh_notes_poll(handle: *mut Reamesh, rev: u64) -> *mut c_char {
+    let r = unsafe { handle.as_ref() };
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        talk_desk::poll(r.and_then(|r| r.talk_session()).as_ref(), rev)
+    }))
+    .unwrap_or_default();
+    into_c_string(out)
+}
+
+/// One change to the notes made in REAPER: `{"op":"add","id","text","place"}`,
+/// `{"op":"text","id","text"}`, `{"op":"done","id","done"}`,
+/// `{"op":"move","id","place"}` or `{"op":"del","id"}`. `handle` null = the open
+/// project without a session. False = refused at once. With `"closed":true` the
+/// words of a note are only listed as not sent: its project isn't open any more.
+/// `{"op":"gone","key","notes"}` tells that a project's tab was closed or something
+/// else was opened in it, `notes` being the ones in its file (left out: nobody has
+/// saved it since the session).
+#[unsafe(no_mangle)]
+pub extern "C" fn reamesh_talk_cmd(handle: *mut Reamesh, json: *const c_char) -> bool {
+    let Some(op) = cstr_arg(json).and_then(|j| serde_json::from_str::<JsonValue>(&j).ok()) else {
+        return false;
+    };
+    let r = unsafe { handle.as_ref() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        talk_desk::change(r.and_then(|r| r.talk_session()).as_ref(), op)
+    }))
+    .unwrap_or(false)
+}
+
+/// Where the notes are in the song right now, for the ReaMesh app:
+/// `{"<id>":{"pos","label","free"}}`, always all of them.
+#[unsafe(no_mangle)]
+pub extern "C" fn reamesh_notes_places(_handle: *mut Reamesh, json: *const c_char) {
+    let Some(v) = cstr_arg(json).and_then(|j| serde_json::from_str::<JsonValue>(&j).ok()) else {
+        return;
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| talk_desk::set_places(v)));
+}
+
 /// Owner-side moderation: make `peer_id` leave the session (`ban` false: a
 /// kick, it may rejoin at once) or keep it out for 30 minutes (`ban` true).
 /// Returns whether the request was accepted (owner only, not for self).
@@ -10811,6 +11124,26 @@ mod tests {
         // The live doc references media the saved project doesn't know yet.
         let live = "<ITEM\n  <SOURCE WAVE\n    FILE \"Unused/outtake.wav\"\n  >\n>\n";
         assert!(kept(referenced_files(files, &dir, "Song.rpp", live)).contains(&"Unused/outtake.wav".to_string()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_and_chat_never_share_a_file() {
+        let dir = std::env::temp_dir().join(format!("reamesh-talk-refs-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Were the blocks searched, the long lines would even be decoded.
+        let words = b64(b"listen to Private/mix.wav and Audio/kick.wav");
+        for (notes, chat) in [("REAMESHNOTES", "REAMESHCHAT"), ("ReaMeshNotes", "ReaMeshChat")] {
+            let rpp = format!(
+                "<REAPER_PROJECT\n  <EXTSTATE\n    <{notes}\n      0A 1:Private/mix.wav\n      {words}\n    >\n    <{chat}\n      0B_0 Private/mix.wav\n    >\n    <OTHER\n      KEY Audio/loop.wav\n    >\n  >\n  <TRACK\n    <ITEM\n      <SOURCE WAVE\n        FILE \"Audio/kick.wav\"\n      >\n    >\n  >\n>\n"
+            );
+            fs::write(dir.join("Song.rpp"), rpp).unwrap();
+            let files = metas(&["Song.rpp", "Audio/kick.wav", "Audio/loop.wav", "Private/mix.wav"]);
+            assert_eq!(
+                kept(referenced_files(files, &dir, "Song.rpp", "")),
+                ["Song.rpp", "Audio/kick.wav", "Audio/loop.wav"]
+            );
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -11184,14 +11517,15 @@ mod tests {
         let k1 = load_or_create_identity_at(&p1);
         let k2 = load_or_create_identity_at(&p2);
         assert_ne!(k1.public().to_peer_id(), k2.public().to_peer_id());
+        assert_eq!(identities_at(&base), [k1, k2].map(|k| k.public().to_peer_id().to_string()));
         // Releasing the primary lock hands the primary identity to the next
         // instance (a restarted first REAPER keeps its old peer id).
         drop(l1);
         let (p3, _l3) = claim_identity_slot(&base);
         assert_eq!(p3, base);
         assert_eq!(
-            load_or_create_identity_at(&p3).public().to_peer_id(),
-            k1.public().to_peer_id()
+            load_or_create_identity_at(&p3).public().to_peer_id().to_string(),
+            identities_at(&base)[0]
         );
         drop(l2);
         let _ = fs::remove_dir_all(&dir);

@@ -21,6 +21,9 @@ tokio-tungstenite = "0.30"
 yrs = "0.26"
 blake3 = "1.5"
 zstd = "0.14"
+# Notes and saved chat go into the project file as base64. Already in the tree
+# through libp2p.
+base64 = "0.22"
 # Memory-hard KDF for the session passphrase token: the per-session salt is
 # announced publicly, so a plain fast hash would be brute-forceable offline.
 argon2 = "0.6"

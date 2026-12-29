@@ -20,6 +20,18 @@
 //! whenever the hosting run's relay status, a test result, what a relay said or
 //! a session list changes, and to every new client.
 //!
+//! Chat and notes live in the core as well (`talk_desk.rs`), and their commands
+//! are handled there: `chat_send` (`{key,id,text}`), `chat_read` (`{key,n}`),
+//! `chat_clear`, `chat_forget` (remove the hosted project's saved chat),
+//! `chat_close` (forget the last session's chat), `note_done` (`{key,id,done}`),
+//! `note_delete` (`{key,ids}`), `unsent_drop` (`{id}`) and `set_chat_save`
+//! (`{on,forget}`; `forget` = switched off by hand, which removes the hosted
+//! project's saved chat too). `key` is the one of the frame the user was looking
+//! at; a command with another one is dropped, also the ones that are the
+//! extension's (`note_begin`, `note_jump`, `note_edit`, `note_move`). Whenever
+//! something changes, and to every new client, the server sends a
+//! `{"type":"chat", …}` and a `{"type":"notes", …}` frame.
+//!
 //! Multiple REAPER instances on one machine (the documented dev setup) each
 //! bind the first free port in `CTL_PORTS`; the app scans the whole range and
 //! offers an instance picker when more than one answers.
@@ -47,6 +59,7 @@ use std::time::{Duration, Instant};
 
 use libp2p::futures::{SinkExt, StreamExt};
 use serde_json::{Value as JsonValue, json};
+use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
@@ -204,6 +217,9 @@ fn origin_allowed(origin: Option<&str>) -> bool {
 }
 
 struct CtlShared {
+    /// The newest chat and notes frames. They can be large and change often, so
+    /// they don't go through the queue of a client that is slow to read.
+    talk: [watch::Sender<String>; 2],
     inbound: Mutex<VecDeque<String>>,
     clients: Mutex<Vec<ClientTx>>,
     /// Last state published by the extension; replayed to newly-connected
@@ -246,6 +262,7 @@ pub fn start() -> u16 {
         return ctl.port.load(Ordering::Relaxed);
     }
     let shared = Arc::new(CtlShared {
+        talk: [watch::Sender::new(String::new()), watch::Sender::new(String::new())],
         inbound: Mutex::new(VecDeque::new()),
         clients: Mutex::new(Vec::new()),
         last_state: Mutex::new(String::new()),
@@ -357,6 +374,30 @@ pub fn start() -> u16 {
                                 if generation != sent {
                                     sent = generation;
                                     broadcast(&shared.clients, &msg);
+                                }
+                            }
+                        });
+                    }
+                    // So do chat and notes. Several changes at once make one
+                    // frame, and only the frame that differs is sent.
+                    {
+                        let shared = shared.clone();
+                        tokio::spawn(async move {
+                            let mut seen = 0u64;
+                            let mut iv = tokio::time::interval(Duration::from_millis(100));
+                            loop {
+                                iv.tick().await;
+                                let now = crate::talk::changes();
+                                if now == seen {
+                                    continue;
+                                }
+                                seen = now;
+                                for (frame, sent) in crate::talk_desk::frames().into_iter().zip(&shared.talk) {
+                                    sent.send_if_modified(|sent| {
+                                        let new = frame != *sent;
+                                        *sent = frame;
+                                        new
+                                    });
                                 }
                             }
                         });
@@ -537,22 +578,33 @@ async fn accept_loop(listener: tokio::net::TcpListener, shared: Arc<CtlShared>) 
                 let _ = tx.try_send(crate::relay::ctl_message().1);
                 clients.push(tx);
             }
+            let [mut chat, mut notes] = shared.talk.each_ref().map(|frame| {
+                let mut frame = frame.subscribe();
+                frame.mark_changed(); // the one that is there is new to this client
+                frame
+            });
             loop {
-                tokio::select! {
+                let out = tokio::select! {
+                    biased;
                     out = rx.recv() => match out {
-                        Some(s) => {
-                            if ws_tx.send(Message::Text(s.into())).await.is_err() {
-                                break;
-                            }
-                        }
+                        Some(s) => s,
                         // Dropped from the client list (its buffer filled up).
                         None => break,
                     },
+                    Ok(()) = chat.changed() => chat.borrow_and_update().clone(),
+                    Ok(()) = notes.changed() => notes.borrow_and_update().clone(),
                     inbound = ws_rx.next() => match inbound {
-                        Some(Ok(Message::Text(t))) => handle_inbound(&shared, t.to_string()),
+                        Some(Ok(Message::Text(t))) => {
+                            handle_inbound(&shared, t.to_string());
+                            continue;
+                        }
                         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                        Some(Ok(_)) => {} // binary/ping/pong: ignored
+                        Some(Ok(_)) => continue, // binary/ping/pong: ignored
                     },
+                };
+                // Empty: no chat or notes frame has been made yet.
+                if !out.is_empty() && ws_tx.send(Message::Text(out.into())).await.is_err() {
+                    break;
                 }
             }
             // Dead senders are pruned on the next publish.
@@ -618,6 +670,7 @@ fn handle_inbound(shared: &CtlShared, msg: String) {
                 crate::relay_list::set_listing(&hidden);
                 return;
             }
+            Some(cmd) if crate::talk_desk::command(cmd, &v) => return,
             _ => {}
         }
     }

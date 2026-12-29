@@ -57,6 +57,15 @@ static std::string jsonStr(const std::string& js, const std::string& key) {
   return e == std::string::npos ? "" : js.substr(p, e - p);
 }
 
+static bool pollNotes(ReameshHandle* h, const char* needle, int seconds) {
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (take(reamesh_notes_poll(h, 0)).find(needle) != std::string::npos) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  return false;
+}
+
 int main() {
   const auto base = fs::temp_directory_path() / ("reamesh-smoke-" + std::to_string(getpid()));
   const auto proj = base / "project";
@@ -69,6 +78,34 @@ int main() {
   {
     std::ofstream wav(proj / "Audio" / "kick.wav", std::ios::binary);
     for (int i = 0; i < 1500000; ++i) wav.put((char)(i % 251));
+  }
+
+  printf("notes without a session...\n");
+  const std::string note = "00000000000000000000000000000001";
+  const std::string add = "{\"op\":\"add\",\"id\":\"" + note +
+      "\",\"text\":\"snare\",\"place\":{\"t\":1.5,\"q\":3}}";
+  if (reamesh_talk_cmd(nullptr, add.c_str())) {
+    fprintf(stderr, "FAIL: a note without a project\n");
+    return 1;
+  }
+  if (!reamesh_notes_load(nullptr,
+          "{\"key\":\"P\",\"pid\":\"0123456789abcdef0123456789abcdef\",\"notes\":{},\"chat\":{}}") ||
+      reamesh_notes_load(nullptr, nullptr) || !reamesh_talk_cmd(nullptr, add.c_str()) ||
+      reamesh_talk_cmd(nullptr, nullptr) || !pollNotes(nullptr, "\"text\":\"snare\"", 1)) {
+    fprintf(stderr, "FAIL: notes of the open project\n");
+    return 1;
+  }
+  reamesh_notes_places(nullptr, ("{\"" + note + "\":{\"pos\":1.5,\"label\":\"1.3.00\",\"free\":true}}").c_str());
+  reamesh_notes_places(nullptr, nullptr);
+  {
+    // Nothing new since that number: nothing to do.
+    std::string polled = take(reamesh_notes_poll(nullptr, 0));
+    size_t at = polled.find("\"rev\":");
+    uint64_t rev = at == std::string::npos ? 0 : strtoull(polled.c_str() + at + 6, nullptr, 10);
+    if (!rev || !take(reamesh_notes_poll(nullptr, rev)).empty()) {
+      fprintf(stderr, "FAIL: notes poll with a known revision: %s\n", polled.c_str());
+      return 1;
+    }
   }
 
   printf("hosting...\n");
@@ -143,6 +180,16 @@ int main() {
     return 1;
   }
 
+  printf("notes in the session...\n");
+  if (!pollNotes(client, "\"text\":\"snare\"", 15) ||
+      !reamesh_talk_cmd(client, ("{\"op\":\"done\",\"id\":\"" + note + "\",\"done\":true}").c_str()) ||
+      reamesh_talk_cmd(client, ("{\"op\":\"del\",\"id\":\"" + note + "\"}").c_str()) ||
+      !pollNotes(owner, "\"done\":true", 10)) {
+    fprintf(stderr, "FAIL: notes never made it through the session (owner: %s, client: %s)\n",
+            take(reamesh_notes_poll(owner, 0)).c_str(), take(reamesh_notes_poll(client, 0)).c_str());
+    return 1;
+  }
+
   printf("owner pushes a track...\n");
   reamesh_push_local(owner,
       "{\"tracks\":{\"{SMOKE-1}\":{\"present\":true,\"index\":0,\"name\":\"Vox\","
@@ -201,6 +248,6 @@ int main() {
   reamesh_shutdown(client);
   reamesh_shutdown(owner);
   fs::remove_all(base);
-  printf("OK: %s, file transfer, track + item round trips, media fetch, no echo\n", found ? "discovery" : "invite-link join");
+  printf("OK: %s, file transfer, track + item round trips, media fetch, notes, no echo\n", found ? "discovery" : "invite-link join");
   return 0;
 }
