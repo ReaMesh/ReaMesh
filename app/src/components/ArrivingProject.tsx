@@ -205,6 +205,7 @@ export function ArrivingProject({
   senders,
   file,
   pale,
+  face = false,
   className,
 }: {
   phase: ArrivingPhase;
@@ -216,6 +217,8 @@ export function ArrivingProject({
   file: string;
   /** Nothing arrives any more. */
   pale: boolean;
+  /** The host's face, below the picture, is what waits for the host. */
+  face?: boolean;
   className?: string;
 }) {
   const [ref, size] = useSize();
@@ -290,7 +293,7 @@ export function ArrivingProject({
       </motion.div>
 
       <AnimatePresence>
-        {!arriving && phase !== "arrived" && (
+        {!arriving && phase !== "arrived" && !(face && phase === "connecting") && (
           <motion.div
             key="tile"
             className={cn("absolute grid place-items-center", TILE_LOOK)}

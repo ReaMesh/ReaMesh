@@ -1,42 +1,34 @@
-// Show the host, project size, and local plugin availability before joining.
+// The question before a join, the first page of the join screen: who hosts it, what
+// comes with it and what this machine can load of it. The screen around it is
+// screens/Downloading.tsx, which carries on with the same picture after "Join".
 // The extension verifies the manifest's plugin list against the downloaded project.
 // The caution about plugin code is for a host never joined before: said on
 // every join, it stops being read.
 
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFact,
-  DialogFacts,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { SwapText } from "@/components/Swap";
+import { DialogFact, DialogFacts } from "@/components/ui/dialog";
 import { Hint } from "@/components/Hint";
-import { useActiveInstance } from "@/lib/connection";
+import { send, useActiveInstance } from "@/lib/connection";
 import { findLink, joinInto, linkLabel, linkStateOf, type LinkedCopy, type LinkState } from "@/lib/copyLink";
 import { formatBytes, reaperVersionKey } from "@/lib/format";
+import { joinSent, type JoinAsk } from "@/lib/joinAsk";
 import { noticeApplies, noticeLine } from "@/lib/relayInfo";
 import { t } from "@/lib/i18n";
-import { hostSeenCount } from "@/lib/knownHosts";
+import { hostSeenCount, recordHostJoin } from "@/lib/knownHosts";
 import { formatMismatch, parseFxName, pluginStatus, useInstalledPlugins, type PluginStatus } from "@/lib/plugins";
 import { pluginSite } from "@/lib/pluginSites";
 import { refreshLinkedCopies } from "@/lib/savedCopies";
-import type { SessionPreview } from "@/lib/types";
+import type { ExtState, SessionPreview } from "@/lib/types";
 import { cn, focusRing } from "@/lib/utils";
 
 /** A plugin list: name, then vendor, one plugin per row. Tall enough for
  *  eight rows; a longer list scrolls with the ninth row half in view, so the
  *  cut never hides that there is more. */
-export function PluginBox({ children, className }: { children: React.ReactNode; className?: string }) {
+export function PluginBox({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <div className={cn("scroll-slim relative max-h-[216px] overflow-y-auto rounded-xl bg-white/[0.04] p-1.5", className)}>
       {children}
@@ -162,7 +154,7 @@ function PluginList({ plugins, tracks, nofx }: { plugins: string[]; tracks?: num
   return (
     <div
       data-off={nofx || undefined}
-      className="group shrink-0 rounded-xl bg-white/[0.04] p-2 transition-opacity duration-300 data-[off]:opacity-40"
+      className="group shrink-0 rounded-xl bg-card p-2 transition-opacity duration-300 data-[off]:opacity-40"
     >
       {missing.length > 0 && (
         <>
@@ -213,7 +205,7 @@ function Choice({
   options: [{ label: string; title?: string }, { label: string; title?: string }];
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex gap-1 rounded-[10px] bg-white/[0.04] p-1">
+    <div role="radiogroup" aria-label={label} className="flex gap-1 rounded-[10px] bg-card p-1">
       {[false, true].map((v) => (
         <Hint key={String(v)} label={options[v ? 1 : 0].title}>
           <button
@@ -227,7 +219,6 @@ function Choice({
               focusRing,
             )}
           >
-            {/* bg-secondary sat almost on the dialog's own colour. */}
             {value === v && (
               <motion.span
                 layoutId={layoutId}
@@ -244,7 +235,7 @@ function Choice({
 }
 
 /** The linked copy this session would go into and how it compares, looked up as
- *  the dialog opens. `undefined` until that is known. */
+ *  the question opens. `undefined` until that is known. */
 function useCopyLink(open: boolean, hostId: string | undefined, preview: SessionPreview | null | undefined) {
   const [found, setFound] = useState<{ copy: LinkedCopy; state: LinkState } | null | undefined>();
   const project = preview?.meta?.project;
@@ -271,98 +262,108 @@ function useCopyLink(open: boolean, hostId: string | undefined, preview: Session
 
 const LINK_STATE_TEXT = { same: "linkUpToDate", update: "linkWillUpdate", conflict: "linkChanged" } as const;
 
-export function TrustDialog({
-  open,
-  onOpenChange,
-  name,
-  hostId,
-  hostName,
-  bytes,
-  via,
-  preview,
-  viaInvite = false,
-  onJoin,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** Session display name. */
-  name: string;
-  /** The host's lasting peer id: keys the "joined N times" memory. */
-  hostId?: string;
-  /** The host's self-reported display name ("" / undefined = none claimed). */
-  hostName?: string;
-  /** Announce-level size (fallback when the preview lacks it). */
-  bytes?: number;
-  /** Found on a relay's list: which relays, and the operator's name for the
-   *  host's key. The host's name above is the host's own word, this is the
-   *  relay's, so both are shown. */
-  via?: { names: string; keyLabel: string };
-  /** Manifest preview from a successful probe (may be null on older hosts). */
-  preview?: SessionPreview | null;
-  /** Joining by invite code, the path that can run over the host's relay. */
-  viaInvite?: boolean;
-  /** `into` is what the `join` command needs for a linked copy. */
-  onJoin: (nofx: boolean, into: { dest?: string; overwrite?: boolean }) => void;
-}) {
+/** Everything the question knows and what was picked so far. `asking` until Join
+ *  is pressed. */
+export function useJoinQuestion(ask: JoinAsk | null, state: ExtState) {
+  const asking = ask?.stage === "asking";
   const [nofx, setNofx] = useState(false);
   // A temporary copy until asked otherwise, every time.
   const [overwrite, setOverwrite] = useState(false);
-  useEffect(() => {
-    if (open) setOverwrite(false);
-  }, [open]);
-  const found = useCopyLink(open, hostId, preview);
+  // The session may still say more about itself while the question stands.
+  const live = ask && state.sessions.find((s) => s.session_id === ask.session && s.owner === ask.hostId);
+  const contested = !!live?.contested;
+  const probe = ask && state.probe?.session_id === ask.session ? state.probe.preview : null;
+  const preview = probe ?? ask?.preview;
+  const found = useCopyLink(asking, ask?.hostId, preview);
   const into = joinInto(found?.copy ?? null, found?.state ?? null, { nofx, overwrite });
-  const totalBytes = preview?.bytes ?? bytes ?? 0;
-  const plugins = preview?.meta?.plugins;
-  // Read when the dialog opens: the count is a memory of trusting this identity.
-  const seen = useMemo(() => (open && hostId ? hostSeenCount(hostId) : 0), [open, hostId]);
-  const caution = seen === 0;
+  // Read once: Join counts as well.
+  const seen = useMemo(() => (ask?.hostId ? hostSeenCount(ask.hostId) : 0), [ask?.hostId]);
+  // The download would refuse to start for lack of room, so say it here. That is
+  // asked of a temporary copy; a linked folder is left to the download itself.
+  const noRoom = !into.dest && preview?.enough === false;
+  const ready = asking && !noRoom && found !== undefined;
 
+  const join = () => {
+    if (!ask || !ready) return;
+    // "You've joined this host N times" is a memory of trusting this identity.
+    recordHostJoin(ask.hostId);
+    send(
+      { cmd: "join", ...ask.target, session_name: ask.name, passphrase: ask.pass, nofx, ...into },
+      ask.port ?? undefined,
+    );
+    joinSent();
+  };
+
+  return {
+    asking,
+    /** Two devices claim a contested session: neither gets a name. */
+    host: ask && {
+      name: contested ? "" : (live?.owner_name || ask.hostName) ?? "",
+      color: live?.owner_color || ask.hostColor,
+    },
+    contested,
+    seen,
+    via: ask?.via,
+    viaInvite: ask?.code !== undefined,
+    bytes: preview?.bytes ?? ask?.bytes ?? 0,
+    preview,
+    found,
+    noRoom,
+    nofx,
+    setNofx,
+    overwrite,
+    setOverwrite,
+    ready,
+    join,
+  };
+}
+
+type Question = ReturnType<typeof useJoinQuestion>;
+
+/** What could change the decision. Below the project's name: who hosts it, whether
+ *  you know them, and how big it is. In the cards only what applies: how it comes
+ *  here, room that is missing, a copy that is already here, a REAPER version that
+ *  doesn't match, and the plugins. */
+export function QuestionBody({ q }: { q: Question }) {
+  const { host, seen, via, preview, found, nofx, bytes } = q;
+  const localReaper = useActiveInstance()?.state?.reaper;
   // A host on another REAPER version: state chunks are REAPER's own format, so
   // a newer host's project may not load faithfully here (and the other way
   // round for edits). Silent when either side doesn't report a version.
   const hostReaper = preview?.meta?.reaper;
-  const localReaper = useActiveInstance()?.state?.reaper;
+  const mismatch = !!hostReaper && !!localReaper && hostReaper !== localReaper;
+  // The relay carries the download for now: it costs that relay's traffic, and
+  // may be slower.
+  const relayed = preview?.link === "relay" && (preview.needed ?? bytes) > 0;
   // What the host's relay announces. On the LAN the relay plays no part.
-  const relayNotices = viaInvite
+  const notices = q.viaInvite
     ? (Array.isArray(preview?.meta?.relay_notices) ? preview.meta.relay_notices : [])
         .filter((n) => typeof n?.text === "string" && noticeApplies(n))
         .slice(0, 3)
     : [];
-  const mismatch = !!hostReaper && !!localReaper && hostReaper !== localReaper;
-
-  // The download would refuse to start for lack of room, so say it here. That is
-  // asked of a temporary copy; a linked folder is left to the download itself.
-  const noRoom = !into.dest && preview?.enough === false;
+  const plugins = preview?.meta?.plugins ?? [];
+  // Next to what it is measured against, once there is something to measure.
+  const sizeBelow = bytes > 0 && (q.noRoom || relayed);
+  const copy = !nofx && found;
+  const facts = !!via || sizeBelow || !!copy || mismatch || notices.length > 0;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      {/* Facts and plugins scroll together when the window is too short for
-          them: the choices and the buttons never leave the panel. */}
-      <DialogContent
-        className="flex flex-col gap-3.5 overflow-hidden"
-        {...(caution ? {} : { "aria-describedby": undefined })}
-      >
-        <DialogHeader className="shrink-0">
-          <DialogTitle className="line-clamp-2 wrap-anywhere">{t("trustTitle", { name })}</DialogTitle>
-          {caution && <DialogDescription>{t(nofx ? "trustBodyNoFx" : "trustBody")}</DialogDescription>}
-        </DialogHeader>
+    <>
+      <p className="flex justify-center gap-3 pt-1 text-[13px] leading-5 text-muted-foreground tabular-nums">
+        {host?.name && <span className="truncate text-foreground/75">{host.name}</span>}
+        <span className={cn("shrink-0", seen === 0 && "text-amber-500")}>
+          {seen > 0 ? t("hostSeenTimes", { count: seen }) : t("hostSeenNever")}
+        </span>
+        {bytes > 0 && !sizeBelow && <span className="shrink-0">{formatBytes(bytes)}</span>}
+      </p>
+      {q.contested && <p className="text-[13px] leading-5 text-amber-500">{t("sessionContested")}</p>}
+      {seen === 0 && (
+        <p className="text-[13px] leading-5 text-muted-foreground">{t(nofx ? "trustBodyNoFx" : "trustBody")}</p>
+      )}
 
-        <div className="scroll-slim flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto">
-          {/* Only what could change the decision: who hosts it, how big it is,
-              whether it fits, what happens to a copy of it, and a REAPER version
-              that doesn't match. */}
-          <DialogFacts className="shrink-0">
-            {(hostName || hostId) && (
-              <DialogFact label={t("trustHostLabel")}>
-                {hostName && <span className="min-w-0 truncate">{hostName}</span>}
-                {hostId && (
-                  <span className={cn("shrink-0 font-normal", seen > 0 ? "text-muted-foreground" : "text-amber-500")}>
-                    {seen > 0 ? t("hostSeenTimes", { count: seen }) : t("hostSeenNever")}
-                  </span>
-                )}
-              </DialogFact>
-            )}
+      <div className="flex flex-col gap-2 pt-4 text-left">
+        {facts && (
+          <DialogFacts className="bg-card">
             {via && (
               <DialogFact label={t("trustViaLabel")}>
                 <span className="flex min-w-0 flex-col items-end">
@@ -375,40 +376,34 @@ export function TrustDialog({
                 </span>
               </DialogFact>
             )}
-            {totalBytes > 0 && (
+            {sizeBelow && (
               <DialogFact label={t("trustSizeLabel")}>
-                <span className="tabular-nums">{formatBytes(totalBytes)}</span>
-                {/* The relay carries the download for now: it costs that
-                    relay's traffic, and may be slower. */}
-                {preview?.link === "relay" && (preview.needed ?? totalBytes) > 0 && (
+                <span className="tabular-nums">{formatBytes(bytes)}</span>
+                {relayed && (
                   <Hint label={t("trustViaRelayHint")}>
-                    <span className="shrink-0 font-normal text-muted-foreground">
-                      {t("trustViaRelay")}
-                    </span>
+                    <span className="shrink-0 font-normal text-muted-foreground">{t("trustViaRelay")}</span>
                   </Hint>
                 )}
               </DialogFact>
             )}
-            {noRoom && (
+            {q.noRoom && (
               <DialogFact label={t("hostFreeLabel")}>
-                <span className="tabular-nums">{formatBytes(preview.free ?? 0)}</span>
+                <span className="tabular-nums">{formatBytes(preview?.free ?? 0)}</span>
                 <span className="font-normal text-red-400">{t("hostFreeShort")}</span>
               </DialogFact>
             )}
-            {found && !nofx && (
+            {copy && (
               <DialogFact label={t("yourCopy")}>
-                <Hint label={found.copy.path}>
-                  <span className="min-w-0 truncate">
-                    {linkLabel(found.copy)}
-                  </span>
+                <Hint label={copy.copy.path}>
+                  <span className="min-w-0 truncate">{linkLabel(copy.copy)}</span>
                 </Hint>
                 <span
                   className={cn(
                     "shrink-0 font-normal",
-                    found.state === "conflict" ? "text-amber-500" : "text-muted-foreground",
+                    copy.state === "conflict" ? "text-amber-500" : "text-muted-foreground",
                   )}
                 >
-                  {t(LINK_STATE_TEXT[found.state])}
+                  {t(LINK_STATE_TEXT[copy.state])}
                 </span>
               </DialogFact>
             )}
@@ -428,62 +423,56 @@ export function TrustDialog({
                 </Hint>
               </DialogFact>
             )}
-            {relayNotices.map((n) => (
+            {notices.map((n) => (
               <DialogFact key={n.text} label={t("relayNoticeJoin")}>
                 {noticeLine(n)}
               </DialogFact>
             ))}
           </DialogFacts>
+        )}
+        {plugins.length > 0 && <PluginList plugins={plugins} tracks={preview?.meta?.plugin_tracks} nofx={nofx} />}
+      </div>
+    </>
+  );
+}
 
-          {plugins && plugins.length > 0 && (
-            <PluginList plugins={plugins} tracks={preview?.meta?.plugin_tracks} nofx={nofx} />
-          )}
-        </div>
-
-        {/* An equal choice, not a fine-print link: without effects no plugin
-            code runs and the project opens view-only. */}
-        <div className="shrink-0">
-          <Choice
-            label={t("joinModeLabel")}
-            layoutId="join-mode-pill"
-            value={nofx}
-            onChange={setNofx}
-            options={[{ label: t("joinWithFx") }, { label: t("joinWithoutFx"), title: t("joinNoFxHint") }]}
-          />
-        </div>
-
-        {/* Your own changes and the host's can't both stay in that folder. A view-
-            only join never goes there, so it doesn't come up. */}
-        <AnimatePresence initial={false}>
-          {found?.state === "conflict" && !nofx && (
-            <motion.div
-              key="link-choice"
-              initial={{ height: 0, marginTop: -14, opacity: 0 }}
-              animate={{ height: "auto", marginTop: 0, opacity: 1 }}
-              exit={{ height: 0, marginTop: -14, opacity: 0 }}
-              transition={FOLD}
-              className="shrink-0 overflow-hidden"
-            >
+/** What there is to pick, right above the buttons. */
+export function QuestionChoices({ q }: { q: Question }) {
+  return (
+    <>
+      {/* An equal choice, not a fine-print link: without effects no plugin
+          code runs and the project opens view-only. */}
+      <Choice
+        label={t("joinModeLabel")}
+        layoutId="join-mode-pill"
+        value={q.nofx}
+        onChange={q.setNofx}
+        options={[{ label: t("joinWithFx") }, { label: t("joinWithoutFx"), title: t("joinNoFxHint") }]}
+      />
+      {/* Your own changes and the host's can't both stay in that folder. A view-
+          only join never goes there, so it doesn't come up. */}
+      <AnimatePresence initial={false}>
+        {q.found?.state === "conflict" && !q.nofx && (
+          <motion.div
+            key="link-choice"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={FOLD}
+            className="overflow-hidden"
+          >
+            <div className="pt-2">
               <Choice
                 label={t("linkChoiceLabel")}
                 layoutId="link-mode-pill"
-                value={overwrite}
-                onChange={setOverwrite}
+                value={q.overwrite}
+                onChange={q.setOverwrite}
                 options={[{ label: t("linkTemporary") }, { label: t("linkOverwrite"), title: t("linkOverwriteHint") }]}
               />
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        <DialogFooter className="shrink-0">
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>
-            {t("cancel")}
-          </Button>
-          <Button data-default disabled={noRoom || found === undefined} onClick={() => onJoin(nofx, into)}>
-            <SwapText value={nofx ? "view" : "join"}>{t(nofx ? "joinViewOnly" : "joinAnyway")}</SwapText>
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
   );
 }

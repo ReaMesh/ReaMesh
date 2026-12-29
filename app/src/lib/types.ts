@@ -47,7 +47,7 @@ export interface SessionPreview {
   bytes?: number;
   project_file?: string;
   /** `reaper` is the host's REAPER version ("7.42"; absent from an older
-   *  host): the trust dialog warns when it differs from the local one. */
+   *  host): the join question warns when it differs from the local one. */
   meta?: {
     v?: number;
     tracks?: number;

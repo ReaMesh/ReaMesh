@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Crown } from "lucide-react";
 import {
   AnimatePresence,
@@ -18,24 +18,31 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ArcRing } from "@/components/ArcRing";
 import { ArrivingProject, type ArrivingPhase } from "@/components/ArrivingProject";
+import { FadeScroll } from "@/components/FadeScroll";
 import { BottomBar, ScreenTitle } from "@/components/Group";
+import { PluginBox, PluginRow, QuestionBody, QuestionChoices, useJoinQuestion } from "@/components/JoinQuestion";
 import { SlowHostLine } from "@/components/LinkNotice";
-import { PeerAvatar } from "@/components/PeerAvatar";
+import { HostFace, PeerAvatar } from "@/components/PeerAvatar";
 import { SwapText } from "@/components/Swap";
-import { PluginBox, PluginRow } from "@/components/TrustDialog";
 import { Hint } from "@/components/Hint";
-import { send } from "@/lib/connection";
+import { send, useActiveInstance } from "@/lib/connection";
+import { FG_COLOR } from "@/lib/colors";
 import { formatBytes, formatPercent, useTransfer } from "@/lib/format";
 import { resolveLang, t } from "@/lib/i18n";
+import { dropAsk, type JoinAsk } from "@/lib/joinAsk";
 import { displayName, type ExtState, type Peer } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
-// Three stages: connecting, downloading, and opening the project in REAPER.
+// The question whether to join (components/JoinQuestion.tsx), then three stages:
+// connecting, downloading, and opening the project in REAPER.
 // Phase 3 is the brief completion state owned by App.
 function phaseIndex(state: ExtState): number {
+  // The question, or REAPER hasn't begun yet: what it says is about another session.
+  if (state.mode !== "downloading") return 0;
   // The open waits for an answer: nothing happens in REAPER yet.
   if (state.verify) return 1;
   // The extension publishes one final downloading frame before handling a
@@ -247,6 +254,97 @@ function eta(remaining: number, rate: number): string | null {
   return t("etaAboutMinutes", { m: Math.round(s / 60) });
 }
 
+/** How the question turns into the download: the spring the Lobby's cards fold on. */
+const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
+const SWAP = {
+  initial: { opacity: 0 },
+  animate: { opacity: 1, transition: { duration: 0.25, delay: 0.08 } },
+  exit: { opacity: 0, filter: "blur(4px)", transition: { duration: 0.14 } },
+} as const;
+
+/** One of two things in the same place, `id` says which. Its height follows, so what
+ *  is above and below glides instead of jumping. With `scroll` it can be lower than
+ *  what is in it. */
+function Turn({
+  id,
+  scroll,
+  className,
+  children,
+}: {
+  id: string;
+  scroll?: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  const [height, setHeight] = useState<number | "auto">("auto");
+  const seen = useRef<ResizeObserver>(null);
+  // Of the two, only the one that stays is measured.
+  const measure = (el: HTMLDivElement | null) => {
+    if (!el) return;
+    seen.current?.disconnect();
+    seen.current = new ResizeObserver(() => setHeight(el.offsetHeight));
+    seen.current.observe(el);
+  };
+  useEffect(() => () => seen.current?.disconnect(), []);
+  return (
+    <motion.div
+      initial={false}
+      animate={{ height }}
+      transition={FOLD}
+      className={cn("relative flex flex-col", scroll ? "min-h-16 shrink overflow-clip" : "shrink-0", className)}
+    >
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.div key={id} {...SWAP} className={cn("flex w-full flex-col", scroll && "min-h-0 flex-1")}>
+          {scroll ? (
+            <FadeScroll>
+              <div ref={measure}>{children}</div>
+            </FadeScroll>
+          ) : (
+            <div ref={measure}>{children}</div>
+          )}
+        </motion.div>
+      </AnimatePresence>
+    </motion.div>
+  );
+}
+
+/** Return and Escape, wherever the focus is. A control that has it keeps Return, and
+ *  a dialog on top keeps both. */
+function useAnswerKeys(on: boolean, yes: () => void, no: () => void) {
+  const answer = useRef({ yes, no });
+  answer.current = { yes, no };
+  useEffect(() => {
+    if (!on) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.repeat || document.querySelector("[role=dialog]")) return;
+      if (e.key === "Escape") answer.current.no();
+      else if (e.key === "Enter" && !(e.target as Element).closest?.("button, a, input")) answer.current.yes();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [on]);
+}
+
+/** REAPER was told to join but hasn't begun. When it refuses, or doesn't react, this
+ *  screen has nothing to show: the Lobby is where the reason is read. */
+const JOIN_TIMEOUT_MS = 10_000;
+
+function useRefusedJoin(sent: boolean, error: ExtState["error"]) {
+  const key = error ? JSON.stringify(error) : "";
+  const before = useRef(key);
+  useEffect(() => {
+    if (!sent) before.current = key;
+    else if (key && key !== before.current) dropAsk();
+  }, [sent, key]);
+  // A dialog open in REAPER keeps the join waiting, and the app says so.
+  const busy = !!useActiveInstance()?.busy;
+  useEffect(() => {
+    if (!sent || busy) return;
+    const id = setTimeout(dropAsk, JOIN_TIMEOUT_MS);
+    return () => clearTimeout(id);
+  }, [sent, busy]);
+}
+
 const LINE_SWAP = {
   initial: { opacity: 0, filter: "blur(2px)" },
   animate: { opacity: 1, filter: "blur(0px)" },
@@ -259,15 +357,40 @@ const LINE_SWAP = {
 export function Downloading({
   state,
   done = false,
+  ask = null,
   port,
 }: {
   state: ExtState;
   done?: boolean;
+  /** The question this join began with. None for a rejoin. */
+  ask?: JoinAsk | null;
   port?: number | null;
 }) {
+  const q = useJoinQuestion(ask, state);
+  const { asking } = q;
+  const begun = state.mode !== "browsing" && state.mode !== "idle";
+  useRefusedJoin(ask?.stage === "sent", state.error);
+  // Cancel takes the place of Join: the second click of a double-click isn't for it.
+  const joinedAt = useRef(0);
+  const join = () => {
+    joinedAt.current = Date.now();
+    q.join();
+  };
+  const cancel = () => {
+    if (Date.now() - joinedAt.current < 500) return;
+    if (!asking) send({ cmd: "leave" }, port ?? undefined);
+    dropAsk();
+  };
+  useAnswerKeys(asking, join, dropAsk);
+  // The screen itself has the focus, not a button that then looks picked.
+  const page = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (asking) page.current?.focus({ preventScroll: true });
+  }, [asking]);
+
   const phase = done ? 3 : phaseIndex(state);
   const lang = resolveLang();
-  const progress = state.progress || 0;
+  const progress = begun ? state.progress || 0 : 0;
   const doneBytes = state.done_bytes || 0;
   const total = state.total_bytes || 0;
   const { rate, stalled } = useTransfer(doneBytes, total);
@@ -293,7 +416,7 @@ export function Downloading({
             ? "arrived"
             : "arriving";
 
-  const people = othersIn(state);
+  const people = begun ? othersIn(state) : [];
   const sending = sendingNow(state);
   const file = fileName(state.current_file);
 
@@ -316,8 +439,57 @@ export function Downloading({
   // Only animate when the status type changes. ETA updates stay in place.
   const lineKey = phase === 1 ? (remainingTime ? "eta" : "dl") : String(phase);
 
+  const name = ask?.name || state.session || t("sessionFallback");
+  const status = (
+    // As high as the longest warning, so nothing around it ever moves.
+    <div className="relative mt-1.5 h-[58px] px-1 text-[13px] leading-5 tabular-nums">
+      <AnimatePresence mode="popLayout" initial={false}>
+        {stuck ? (
+          <motion.p key="stuck" aria-hidden="true" className="text-balance text-amber-500" {...LINE_SWAP}>
+            {line}
+          </motion.p>
+        ) : (
+          <motion.div key="line" className="flex flex-wrap justify-center" {...LINE_SWAP}>
+            <span
+              aria-hidden="true"
+              className={cn(
+                "transition-colors duration-200",
+                detail ? "text-foreground/75" : "text-muted-foreground",
+              )}
+            >
+              <SwapText value={lineKey}>{line}</SwapText>
+            </span>
+            <AnimatePresence initial={false}>
+              {detail && (
+                <motion.span
+                  key="detail"
+                  className="overflow-hidden whitespace-nowrap text-muted-foreground"
+                  initial={{ width: 0, opacity: 0 }}
+                  animate={{ width: "auto", opacity: 1 }}
+                  exit={{ width: 0, opacity: 0 }}
+                  transition={{ duration: 0.25, ease: EASE_OUT }}
+                >
+                  <span className={cn(line && "pl-3")}>{detail}</span>
+                </motion.span>
+              )}
+            </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {/* The host answers pings from the manifest on, so a slow VPN hop shows
+          here before the first minute of "why is this taking so long". */}
+      {phase === 1 && <SlowHostLine peers={state.peers} />}
+    </div>
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto text-center">
+    <div
+      ref={page}
+      tabIndex={-1}
+      role="group"
+      aria-labelledby="join-title"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto text-center outline-none"
+    >
       {/* Takes what the text leaves, up to the height of the project drawn in it. */}
       <div
         role="progressbar"
@@ -325,7 +497,8 @@ export function Downloading({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={phase === 1 ? Math.round(progress * 100) : undefined}
-        className="flex max-h-[110vw] min-h-[132px] flex-1 flex-col"
+        aria-hidden={asking || undefined}
+        className={cn("flex max-h-[110vw] flex-1 flex-col", asking ? "min-h-[96px]" : "min-h-[132px]")}
       >
         <ArrivingProject
           phase={picture}
@@ -333,14 +506,41 @@ export function Downloading({
           senders={people.filter((p) => sending.has(p.id))}
           file={file}
           pale={stuck}
+          face={!!q.host}
           className="flex-1"
         />
       </div>
 
       <div className="relative shrink-0 px-5">
         {/* Over the end of the picture, so the waits without a number leave no hole. */}
-        <div aria-hidden="true" className="-mt-8 flex h-14 items-end justify-center">
+        <div aria-hidden="true" className="relative -mt-8 h-14">
           <AnimatePresence initial={false}>
+            {picture === "connecting" && q.host && (
+              <motion.div
+                key="host"
+                exit={{ opacity: 0, scale: 0.7, transition: { duration: 0.18 } }}
+                className="absolute inset-x-0 bottom-1.5 mx-auto grid size-14 place-items-center"
+              >
+                <HostFace
+                  name={q.host.name}
+                  color={q.host.color}
+                  className="size-full text-[20px] shadow-[0_0_0_4px_var(--background)]"
+                />
+                {/* Who the wait is for. */}
+                <AnimatePresence>
+                  {!asking && (
+                    <motion.span
+                      key="ring"
+                      initial={{ opacity: 0 }}
+                      animate={{ opacity: 1 }}
+                      className="absolute -inset-1 rounded-full"
+                    >
+                      <ArcRing size={64} radius={30.5} strokeWidth={2.5} spinning color={FG_COLOR} track={false} />
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+              </motion.div>
+            )}
             {(picture === "arriving" || picture === "arrived") && !state.verify && (
               <motion.p
                 key="percent"
@@ -348,79 +548,70 @@ export function Downloading({
                 animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
                 exit={{ opacity: 0, filter: "blur(4px)", transition: { duration: 0.15 } }}
                 transition={{ duration: 0.28, ease: EASE_OUT }}
-                className="text-[48px] leading-[52px] font-semibold tracking-[-0.03em] tabular-nums [word-spacing:-0.05em]"
+                className="absolute inset-x-0 bottom-0 text-[48px] leading-[52px] font-semibold tracking-[-0.03em] tabular-nums [word-spacing:-0.05em]"
               >
                 <GlidingPercent share={share} />
               </motion.p>
             )}
           </AnimatePresence>
         </div>
-        <Hint label={state.session || undefined} overflowOnly>
-          <ScreenTitle data-name className="mt-1 truncate">{state.session || t("sessionFallback")}</ScreenTitle>
+        <Hint label={name} overflowOnly>
+          <ScreenTitle id="join-title" data-name className="mt-1 truncate">
+            {name}
+          </ScreenTitle>
         </Hint>
         {/* Read out from here, without the bytes that change all the time. */}
         <p className="sr-only" role="status" aria-live="polite">
-          {line}
+          {!asking && line}
         </p>
         {phase === 1 && file && <p className="sr-only">{file}</p>}
-        {/* As high as the longest warning, so nothing around it ever moves. */}
-        <div className="relative mt-1.5 h-[58px] text-[13px] leading-5 tabular-nums">
-          <AnimatePresence mode="popLayout" initial={false}>
-            {stuck ? (
-              <motion.p key="stuck" aria-hidden="true" className="text-balance text-amber-500" {...LINE_SWAP}>
-                {line}
-              </motion.p>
-            ) : (
-              <motion.div key="line" className="flex flex-wrap justify-center" {...LINE_SWAP}>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "transition-colors duration-200",
-                    detail ? "text-foreground/75" : "text-muted-foreground",
-                  )}
-                >
-                  <SwapText value={lineKey}>{line}</SwapText>
-                </span>
-                <AnimatePresence initial={false}>
-                  {detail && (
-                    <motion.span
-                      key="detail"
-                      className="overflow-hidden whitespace-nowrap text-muted-foreground"
-                      initial={{ width: 0, opacity: 0 }}
-                      animate={{ width: "auto", opacity: 1 }}
-                      exit={{ width: 0, opacity: 0 }}
-                      transition={{ duration: 0.25, ease: EASE_OUT }}
-                    >
-                      <span className={cn(line && "pl-3")}>{detail}</span>
-                    </motion.span>
-                  )}
-                </AnimatePresence>
-              </motion.div>
-            )}
-          </AnimatePresence>
-          {/* The host answers pings from the manifest on, so a slow VPN hop shows
-              here before the first minute of "why is this taking so long". */}
-          {phase === 1 && <SlowHostLine peers={state.peers} />}
-        </div>
       </div>
 
-      {/* Whom you'll meet. The host alone is already at the edge, by name. */}
-      <div className="mt-auto flex h-6 shrink-0 justify-center">
-        <WhoIsThere people={picture === "arriving" && people.length === 1 ? [] : people} />
-      </div>
+      <Turn id={asking ? "question" : "status"} scroll>
+        {asking ? <QuestionBody q={q} /> : status}
+      </Turn>
+
+      <Turn id={asking ? "choices" : "faces"} className="mt-auto">
+        {asking ? (
+          <div className="px-4 pt-3">
+            <QuestionChoices q={q} />
+          </div>
+        ) : (
+          // Whom you'll meet. The host alone is already at the edge, by name.
+          <div className="flex h-6 justify-center">
+            <WhoIsThere people={picture === "arriving" && people.length === 1 ? [] : people} />
+          </div>
+        )}
+      </Turn>
 
       {/* The verification dialog below has its own Cancel; one is enough. */}
-      <BottomBar className={cn("pt-4", state.verify && "invisible")}>
+      <BottomBar className={cn("gap-0", !asking && "pt-4", state.verify && "invisible")}>
         <Button
           variant="secondary"
           className="flex-1"
-          onClick={() => send({ cmd: "leave" }, port ?? undefined)}
+          onClick={cancel}
           // Allow cancellation during stalls. Disable it only while REAPER is
           // actively opening the project.
           disabled={!stalled && phase >= 2}
         >
           {t("cancel")}
         </Button>
+        <AnimatePresence initial={false}>
+          {asking && (
+            <motion.div
+              key="join"
+              className="ml-2 flex min-w-0 overflow-clip"
+              // A button never gets narrower than its padding, so this starts there too.
+              style={{ flexBasis: 32, flexGrow: 1 }}
+              exit={{ flexBasis: 0, flexGrow: 0, marginLeft: 0, opacity: 0 }}
+              transition={FOLD}
+            >
+              <Button className="flex-1" disabled={!q.ready} onClick={join}>
+                <SwapText value={q.nofx ? "view" : "join"}>{t(q.nofx ? "joinViewOnly" : "joinAnyway")}</SwapText>
+              </Button>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </BottomBar>
 
       {/* Hold projects with unlisted plugins until the user decides. */}

@@ -19,12 +19,11 @@ import { PasswordInput } from "@/components/PasswordInput";
 import { ArcRing } from "@/components/ArcRing";
 import { BanList } from "@/components/BanList";
 import { Divider, Group, ScreenTitle, SectionLabel } from "@/components/Group";
-import { EmptySeat } from "@/components/PeerAvatar";
+import { EmptySeat, HostFace } from "@/components/PeerAvatar";
 import { FadeScroll } from "@/components/FadeScroll";
 import { ProfileFields } from "@/components/ProfileEditor";
 import { FirewallBlocked } from "@/components/FirewallNotice";
 import { ListSlot } from "@/components/ListSlot";
-import { TrustDialog } from "@/components/TrustDialog";
 import { DrawnCheck, SwapIcon, SwapText } from "@/components/Swap";
 import { Hint } from "@/components/Hint";
 import { RelayListingLine } from "@/components/RelayListing";
@@ -32,6 +31,7 @@ import { FOUND_COLOR, inkFor } from "@/lib/colors";
 import { send, useActiveInstance } from "@/lib/connection";
 import { stageHostPass } from "@/lib/hostPass";
 import { offerInvite, takeInvite, useInviteSeq } from "@/lib/invite";
+import { askToJoin, justLeft } from "@/lib/joinAsk";
 import {
   hostListNote,
   hostVisibleText,
@@ -43,7 +43,7 @@ import {
   type RelayRow,
   type RelaySection,
 } from "@/lib/relayLists";
-import { recordHostJoin, familiarFirst } from "@/lib/knownHosts";
+import { familiarFirst } from "@/lib/knownHosts";
 import { formatBytes } from "@/lib/format";
 import { t } from "@/lib/i18n";
 import { relayHost } from "@/lib/relay";
@@ -178,25 +178,6 @@ function usePassphraseCheck(
     },
     reset: () => setChecking(false),
   };
-}
-
-/// Stop a pending join if the fire-and-forget command is refused without a
-/// response. Successful joins leave the lobby before this deadline.
-const JOIN_TIMEOUT_MS = 10_000;
-
-function useJoinPending(error: ExtState["error"]): [boolean, React.Dispatch<React.SetStateAction<boolean>>] {
-  const [joining, setJoining] = useState(false);
-  useEffect(() => {
-    if (!joining) return;
-    const id = setTimeout(() => setJoining(false), JOIN_TIMEOUT_MS);
-    return () => clearTimeout(id);
-  }, [joining]);
-  // A join refused on the spot stays in the Lobby, with the reason in a toast.
-  const errKey = error ? JSON.stringify(error) : "";
-  useEffect(() => {
-    if (errKey) setJoining(false);
-  }, [errKey]);
-  return [joining, setJoining];
 }
 
 // Read the clipboard for the Paste button. Returns "" if the webview denies
@@ -499,26 +480,14 @@ function NameCard() {
 }
 
 /** The host's self-reported face. A contested session gets a neutral one: two
- *  devices claim it, so neither name deserves the trust a face implies. So
- *  does a host that never said its name. */
+ *  devices claim it, so neither name deserves the trust a face implies. */
 function HostAvatar({ session, dimmed }: { session: SessionAd; dimmed?: boolean }) {
-  const known = !session.contested && !!session.owner_name;
   return (
-    <div
-      aria-hidden="true"
-      className={cn(
-        "flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
-        !known && "bg-secondary text-muted-foreground",
-        dimmed && "opacity-45",
-      )}
-      style={
-        known
-          ? { backgroundColor: session.owner_color, color: inkFor(session.owner_color) }
-          : undefined
-      }
-    >
-      {known ? initials(session.owner_name ?? "") : "?"}
-    </div>
+    <HostFace
+      name={session.contested ? "" : session.owner_name}
+      color={session.owner_color}
+      className={cn("size-9 text-[13px]", dimmed && "opacity-45")}
+    />
   );
 }
 
@@ -598,7 +567,7 @@ function UpdateButton() {
 }
 
 // The Lobby's "last session" block can ask a session's card to start the normal
-// way in: the password if it needs one, then the trust dialog.
+// way in: the password if it needs one, then the join screen's question.
 const joinAsks = new Map<string, () => void>();
 
 // What the relays this install hosts through announce, before anyone hosts:
@@ -680,14 +649,12 @@ function RelayNotices({ port, info }: { port: number | null; info?: Record<strin
 function SessionCard({
   session,
   probe,
-  error: extError,
   lobbyMountedAt,
   port,
   relay,
 }: {
   session: SessionAd;
   probe?: ExtState["probe"];
-  error: ExtState["error"];
   lobbyMountedAt: number;
   /** Found on a relay's list: the way in is that entry's link, not the LAN. */
   relay?: RelayRow;
@@ -696,14 +663,16 @@ function SessionCard({
    *  active instance changed between render and click. */
   port: number | null;
 }) {
-  const [pass, setPass] = useState("");
+  // Back from the question about it: the password is still in its field.
+  const [pass, setPass] = useState(() => {
+    const back = justLeft();
+    const same = back?.session === session.session_id && back.hostId === session.owner;
+    return same && back.code === undefined ? back.pass : "";
+  });
   // A protected session looks like an open one until Join is pressed; then
   // its password field unfolds in place and the button moves beside it.
-  const [open, setOpen] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [open, setOpen] = useState(!!pass);
   const [error, setError] = useState<CheckError>("");
-  // Prevent a second join command while the first one starts downloading.
-  const [joining, setJoining] = useJoinPending(extError);
   const { scope: shakeScope, shake } = useShake();
   // A session discovered while the lobby was already up gets a one-shot
   // found-blue wash so the eye catches it. Cards present when the lobby
@@ -715,31 +684,26 @@ function SessionCard({
   // A session on a relay's list is reached like one from an invite link.
   const target = relay ? { ticket: relay.ticket } : { session_id: session.session_id };
 
-  const join = (nofx: boolean, into: { dest?: string; overwrite?: boolean }) => {
-    if (joining) return;
-    setJoining(true);
-    setConfirmOpen(false);
-    // "You've joined this host N times" is a memory of trusting this identity.
-    recordHostJoin(session.owner);
-    send(
-      {
-        cmd: "join",
-        ...target,
-        session_name: session.session_name,
-        passphrase: pass,
-        nofx,
-        ...into,
-      },
-      port ?? undefined,
-    );
-  };
-
   const { checking, begin } = usePassphraseCheck(
     session.session_id,
     probe,
     relay ? TICKET_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS,
     (outcome) => {
-      if (outcome === "ok") return setConfirmOpen(true);
+      if (outcome === "ok") {
+        return askToJoin({
+          port,
+          session: session.session_id,
+          name: session.session_name,
+          target,
+          pass,
+          hostId: session.owner,
+          hostName: session.contested ? undefined : session.owner_name,
+          hostColor: session.owner_color,
+          bytes: session.bytes,
+          via: relay && { names: viaNames(relay.via), keyLabel: relay.keyLabel },
+          preview: probe?.preview,
+        });
+      }
       // A refused probe for an open session means the host did not answer,
       // unless the host said outright that this device is blocked.
       setError(
@@ -753,7 +717,7 @@ function SessionCard({
 
   // Probe first to verify the passphrase and load the join preview.
   const beginJoin = () => {
-    if (checking || joining) return;
+    if (checking) return;
     if (session.auth && !pass) return;
     if (needName()) return;
     setError("");
@@ -770,13 +734,12 @@ function SessionCard({
       if (joinAsks.get(id) === start) joinAsks.delete(id);
     };
   }, [session.session_id]);
-  const busy = checking || joining;
   const showField = session.auth && open;
   const revealRef = useReveal(showField);
   // Fold the field away again when it is left empty, unless a check runs or
   // a refusal is still on show.
   const foldIfEmpty = (e: React.FocusEvent<HTMLDivElement>) => {
-    if (pass || busy || error) return;
+    if (pass || checking || error) return;
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     setOpen(false);
   };
@@ -789,8 +752,8 @@ function SessionCard({
         size="sm"
         variant="secondary"
         className={cn("min-w-[84px] text-[13px]", besideField && "h-9")}
-        disabled={(besideField && !pass) || busy}
-        busy={busy}
+        disabled={(besideField && !pass) || checking}
+        busy={checking}
         label={t("join")}
         onClick={session.auth && !besideField ? () => setOpen(true) : beginJoin}
       />
@@ -881,7 +844,7 @@ function SessionCard({
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && pass) beginJoin();
-                          if (e.key === "Escape" && !pass && !busy) setOpen(false);
+                          if (e.key === "Escape" && !pass && !checking) setOpen(false);
                         }}
                       />
                     </div>
@@ -896,19 +859,6 @@ function SessionCard({
           </ErrorFold>
         </div>
       </SessionRow>
-
-      {/* Confirm the size, plugins, and claimed host before joining. */}
-      <TrustDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        name={session.session_name}
-        hostId={session.owner}
-        hostName={session.contested ? undefined : session.owner_name}
-        bytes={session.bytes}
-        via={relay && { names: viaNames(relay.via), keyLabel: relay.keyLabel }}
-        preview={probe?.session_id === session.session_id ? probe?.preview : undefined}
-        onJoin={join}
-      />
     </motion.div>
   );
 }
@@ -927,7 +877,6 @@ function InviteCard({
   centered,
   sessions,
   probe,
-  error: extError,
   port,
 }: {
   /** What was typed or pasted so far, null while the section is closed. */
@@ -937,14 +886,14 @@ function InviteCard({
   centered: boolean;
   sessions: SessionAd[];
   probe?: ExtState["probe"];
-  error: ExtState["error"];
   port: number | null;
 }) {
   const open = raw !== null;
-  const [pass, setPass] = useState("");
-  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pass, setPass] = useState(() => {
+    const back = justLeft();
+    return back?.code !== undefined ? back.pass : "";
+  });
   const [error, setError] = useState<CheckError>("");
-  const [joining, setJoining] = useJoinPending(extError);
   const { scope: shakeScope, shake } = useShake();
   const ticket = decodeTicket(raw ?? "");
   const code = normalizeTicket(raw ?? "");
@@ -957,20 +906,8 @@ function InviteCard({
     ? sessions.find((s) => s.session_id === ticket.sid && s.owner === ticket.peer)
     : undefined;
 
-  // The invite the last check was for. The dialog shows what that check found,
-  // so it is the only one its Join may use.
+  // The invite the last check was for: what it found belongs to no other.
   const probed = useRef<{ peer: string; code: string; name: string; pass: string } | null>(null);
-  const join = (nofx: boolean, into: { dest?: string; overwrite?: boolean }) => {
-    const p = probed.current;
-    if (!p || joining) return;
-    setJoining(true);
-    setConfirmOpen(false);
-    recordHostJoin(p.peer);
-    send(
-      { cmd: "join", ticket: p.code, session_name: p.name, passphrase: p.pass, nofx, ...into },
-      port ?? undefined,
-    );
-  };
 
   // Invite checks get a longer deadline because the host may be across a VPN.
   const { checking, begin, reset } = usePassphraseCheck(
@@ -978,7 +915,23 @@ function InviteCard({
     probe,
     TICKET_CHECK_TIMEOUT_MS,
     (outcome) => {
-      if (outcome === "ok") return setConfirmOpen(true);
+      const p = probed.current;
+      if (outcome === "ok" && p && ticket) {
+        return askToJoin({
+          port,
+          session: ticket.sid,
+          name: p.name,
+          target: { ticket: p.code },
+          pass: p.pass,
+          hostId: p.peer,
+          hostName: host?.owner_name,
+          hostColor: host?.owner_color,
+          bytes: host?.bytes,
+          code: raw ?? "",
+          preview: probe?.preview,
+        });
+      }
+      if (outcome === "ok") return;
       setError(
         ticket?.auth || outcome === "banned" || outcome === "version" || outcome === "unverified"
           ? outcome
@@ -990,7 +943,7 @@ function InviteCard({
 
   // Probe first to verify the passphrase and load the join preview.
   const beginJoin = () => {
-    if (!ticket || checking || joining) return;
+    if (!ticket || checking) return;
     if (ticket.auth && !pass) return;
     if (needName()) return;
     setError("");
@@ -998,7 +951,6 @@ function InviteCard({
     begin();
     send({ cmd: "check", ticket: code, passphrase: pass }, port ?? undefined);
   };
-  const busy = checking || joining;
 
   // A link the OS opened the app with: fill it in and wait. Nothing is dialed
   // until the user presses Join (or enters the passphrase), so a link opened
@@ -1008,9 +960,8 @@ function InviteCard({
   useEffect(() => {
     const link = takeInvite();
     if (!link) return;
-    // Whatever was being checked or confirmed was another invite.
+    // Whatever was being checked was another invite.
     probed.current = null;
-    setConfirmOpen(false);
     reset();
     setRaw(link);
     setPass("");
@@ -1023,7 +974,6 @@ function InviteCard({
     setRaw(null);
     setPass("");
     setError("");
-    setJoining(false);
     reset();
   };
 
@@ -1107,8 +1057,8 @@ function InviteCard({
                           variant="secondary"
                           autoFocus
                           className="min-w-[84px] shrink-0 text-[13px]"
-                          disabled={busy}
-                          busy={busy}
+                          disabled={checking}
+                          busy={checking}
                           label={t("join")}
                           onClick={beginJoin}
                         />
@@ -1136,8 +1086,8 @@ function InviteCard({
                           <PendingButton
                             variant="secondary"
                             className="min-w-[84px] shrink-0 px-3 text-[13px]"
-                            disabled={!pass || busy}
-                            busy={busy}
+                            disabled={!pass || checking}
+                            busy={checking}
                             label={t("join")}
                             onClick={beginJoin}
                           />
@@ -1192,18 +1142,6 @@ function InviteCard({
           </motion.div>
         )}
       </AnimatePresence>
-
-      {/* Use the same confirmation for discovered and invite-link sessions. */}
-      <TrustDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        name={name}
-        hostId={ticket?.peer}
-        hostName={host?.owner_name}
-        preview={ticket && probe?.session_id === ticket.sid ? probe?.preview : undefined}
-        viaInvite
-        onJoin={join}
-      />
     </motion.div>
   );
 }
@@ -1750,7 +1688,6 @@ function RelaySessions({
                   session={row.session}
                   relay={row}
                   probe={state.probe}
-                  error={state.error}
                   // A relay answers a moment after the Lobby opens: what was
                   // already on its list isn't news.
                   lobbyMountedAt={mountedAt + RELAY_FIRST_ANSWER_MS}
@@ -1937,7 +1874,7 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
   const vpn = useVpn(empty);
   // The invite code being entered, null while nobody is. Once it names a
   // session, an empty list says nothing any more: there is one to join.
-  const [invite, setInvite] = useState<string | null>(null);
+  const [invite, setInvite] = useState<string | null>(() => justLeft()?.code ?? null);
   const nobody = empty && !decodeTicket(invite ?? "");
   const { list, content, middle, roomy } = useRoom(invite === null ? MIDDLE : MIDDLE_INVITE);
   // Nothing here but an empty network: it gets the middle of the screen, as
@@ -2031,7 +1968,6 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
                                 <SessionCard
                                   session={s}
                                   probe={state.probe}
-                                  error={state.error}
                                   lobbyMountedAt={mountedAt}
                                   port={port}
                                 />
@@ -2084,7 +2020,6 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
               centered={centered}
               sessions={state.sessions}
               probe={state.probe}
-              error={state.error}
               port={port}
             />
             <NearbySearch empty={empty} quiet={invite !== null} centered={centered} />

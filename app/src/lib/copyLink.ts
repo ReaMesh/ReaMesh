@@ -1,6 +1,6 @@
 // What a linked copy (a folder "Save as" made, see src-tauri/src/links.rs) has to
 // do with a session on offer. The core checks all of this again when the join
-// runs: this only decides what the trust dialog asks.
+// runs: this only decides what the join question asks.
 
 export interface LinkedCopy {
   /** The folder. */

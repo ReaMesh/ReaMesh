@@ -88,7 +88,7 @@ import { SettingsTabs, tabId, type Attention } from "@/settings/SettingsTabs";
 const SOURCE_URL = REPO_URL;
 
 // The chosen option's surface slides across, on the same spring as the join
-// mode picker in the trust dialog.
+// mode picker in the join question.
 const PILL = { type: "spring", stiffness: 400, damping: 38 } as const;
 
 /** What this binary was built from (backend `build_info`). */

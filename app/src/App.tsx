@@ -21,6 +21,7 @@ import { JoinedProjects } from "@/screens/JoinedProjects";
 import { ExtMismatch } from "@/screens/ExtMismatch";
 import { startScanning, send, useActiveInstance, useConnections, onExtAction } from "@/lib/connection";
 import { offerInvite } from "@/lib/invite";
+import { dropAsk, followAsk, useJoinAsk } from "@/lib/joinAsk";
 import { openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
 import { setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
 import { loadReaperPath, refreshStatus, useExtensionStale, useReaperStatus } from "@/lib/install";
@@ -479,6 +480,8 @@ export default function App() {
       const link = urls.find(isInviteLink);
       if (!link) return;
       offerInvite(link);
+      // A question that is still open was about another invite.
+      dropAsk();
       const m = modeRef.current;
       if (m === "hosting" || m === "client" || m === "downloading") toast(t("inviteWaitsInLobby"));
     };
@@ -645,6 +648,29 @@ export default function App() {
     if (mode === "idle" && port != null && !unsupported) send({ cmd: "browse" }, port);
   }, [mode, port, unsupported]);
 
+  const { instances } = useConnections();
+
+  // The question before a join stands in front of the Lobby as long as the REAPER it
+  // is for does nothing else, and turns into the download.
+  const asked = useJoinAsk();
+  const askedMode = asked && (instances.find((i) => i.port === asked.port)?.state?.mode ?? "gone");
+  useEffect(() => {
+    if (askedMode) followAsk(askedMode);
+  }, [askedMode]);
+  const ask = asked?.port === port ? asked : null;
+  const asking = !!ask && (mode === "idle" || mode === "browsing") && ask.stage !== "under way";
+  // The session it is about is only known from this network: gone is gone.
+  const askedGone =
+    ask?.stage === "asking" &&
+    "session_id" in ask.target &&
+    !!state &&
+    !state.sessions.some((s) => s.session_id === ask.session && s.owner === ask.hostId);
+  useEffect(() => {
+    if (!askedGone) return;
+    dropAsk();
+    toast(t("lastSessionGone"));
+  }, [askedGone]);
+
   // Bluetooth as a discovery fallback: scan in the Lobby, advertise while hosting.
   useNearbySync(mode, state?.ticket, port);
 
@@ -689,7 +715,6 @@ export default function App() {
 
   // Every REAPER in a session, not only the one on screen: the quit handler
   // asks about them and leaves each. As text, so the effect runs on a change only.
-  const { instances } = useConnections();
   const sessions = JSON.stringify(
     instances
       .filter((i) => i.state?.mode === "hosting" || i.state?.mode === "client")
@@ -750,8 +775,10 @@ export default function App() {
     screen = { key: "outdated", node: <Outdated info={unsupported} /> };
   } else if (skew !== "same") {
     screen = { key: "mismatch", node: <ExtMismatch skew={skew} reaperLoadedInstalled={stale === false} /> };
-  } else if (mode === "downloading") {
-    screen = { key: "downloading", node: <Downloading state={state} port={port} /> };
+  } else if (mode === "downloading" || asking) {
+    // A question that is still open is not about this download.
+    const began = asking || ask?.stage !== "asking";
+    screen = { key: "downloading", node: <Downloading state={state} port={port} ask={began ? ask : null} /> };
   } else if (beatActive && mode === "client") {
     // Keep the screen mounted while it switches to the completed state.
     screen = { key: "downloading", node: <Downloading state={state} port={port} done /> };
@@ -866,7 +893,7 @@ export default function App() {
           {screen.node}
         </motion.main>
       </AnimatePresence>
-      <NameFlight root={frame} screen={screen.key} name={state?.session ?? ""} />
+      <NameFlight root={frame} screen={screen.key} name={state?.session || (asking && ask?.name) || ""} />
       <RelayLinkDialog hosting={state?.mode === "hosting"} />
       <Toaster />
     </div>

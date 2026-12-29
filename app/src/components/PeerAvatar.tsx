@@ -39,6 +39,24 @@ export function PeerAvatar({
   );
 }
 
+/** A host before the join, as they present themselves: "?" for one who gave no
+ *  name, and for a session two devices claim. */
+export function HostFace({ name, color, className }: { name?: string; color?: string; className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid shrink-0 place-items-center rounded-full font-semibold",
+        !name && "bg-secondary text-muted-foreground",
+        className,
+      )}
+      style={name ? { backgroundColor: color, color: inkFor(color) } : undefined}
+    >
+      {name ? initials(name) : "?"}
+    </span>
+  );
+}
+
 /** A free place: dashed like everything the app draws that isn't there yet. */
 export function EmptySeat({
   size = "md",

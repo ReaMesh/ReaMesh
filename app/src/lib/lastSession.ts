@@ -27,7 +27,7 @@ const RETRY_ENDINGS = new Set([
   ...COPY_REFUSALS,
 ]);
 
-/** The core won't take that folder as it is: only the trust dialog can go on. */
+/** The core won't take that folder as it is: only the join question can go on. */
 export const isCopyRefusal = (reason: LogEntry | null) =>
   !!reason && COPY_REFUSALS.includes(reason.code);
 

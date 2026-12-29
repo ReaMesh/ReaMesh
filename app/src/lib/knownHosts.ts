@@ -1,5 +1,5 @@
 // Store previous join decisions by host peer id. The extension persists its
-// keypair across sessions, so the trust dialog can recognize returning hosts.
+// keypair across sessions, so the join question can recognize returning hosts.
 // Use the transport-verified peer id, never the self-reported display name.
 
 const KEY = "reamesh.knownHosts";
