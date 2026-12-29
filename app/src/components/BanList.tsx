@@ -74,13 +74,14 @@ function BanRows({ bans, now, port }: { bans: BanEntry[]; now: number; port: num
           <ListSlot key={b.id}>
             <div role="listitem">
               {i > 0 && <Divider />}
-              <div className="flex min-h-[52px] items-center gap-3 px-3 py-2">
+              <div className="flex min-h-14 items-center gap-2.5 px-2.5 py-2">
                 {/* Same avatar as the roster, so the host recognises who this was. */}
                 <PeerAvatar
                   peer={{ id: b.id, name: b.name, color: b.color, is_self: false, is_owner: false }}
+                  size="lg"
                 />
-                <div className="flex min-w-0 flex-1 flex-col gap-px">
-                  <span className="truncate text-[13px] font-semibold">{b.name || t("guest")}</span>
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-[14px] leading-5 font-medium">{b.name || t("guest")}</span>
                   <span className="text-[12px] tabular-nums text-muted-foreground">
                     {remainingText(b.expires_at, now)}
                   </span>
@@ -88,7 +89,7 @@ function BanRows({ bans, now, port }: { bans: BanEntry[]; now: number; port: num
                 <Button
                   variant="secondary"
                   size="sm"
-                  className="h-7 shrink-0 px-3 text-[12px]"
+                  className="shrink-0 text-[13px]"
                   onClick={() => send({ cmd: "unban", peer_id: b.id }, port ?? undefined)}
                 >
                   {t("unblock")}

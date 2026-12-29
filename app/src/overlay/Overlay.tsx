@@ -152,7 +152,7 @@ function PeerRow({
           {followsYou ? (
             <span className="text-[11px] text-found">{t("followsYou")}</span>
           ) : (
-            <TrackLabel track={peer.track} name={peer.track_name} small />
+            <TrackLabel track={peer.track} name={peer.track_name} className="max-w-[92px] shrink-0 text-[11px]" />
           )}
         </span>
         {/* Without a pointer that hovers the eye stays hidden, so it takes no taps either. */}
