@@ -2031,6 +2031,9 @@ static OVERLAY_PORT: AtomicU16 = AtomicU16::new(0);
 
 /// The top-right HUD window (roster + click-to-follow).
 fn ensure_hud_overlay(app: &AppHandle, port: u16, pid: u32) -> Result<(), String> {
+    // One at a time: a quick switch back and forth would build two at once.
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _building = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(win) = app.get_webview_window("overlay") {
         if OVERLAY_PORT.load(Ordering::SeqCst) == port {
             let _ = win.show();
@@ -2042,6 +2045,14 @@ fn ensure_hud_overlay(app: &AppHandle, port: u16, pid: u32) -> Result<(), String
         // Switching between two instances that are both in a session never
         // passes through a state where the frontend closes it for us.
         close_hud_overlay(app);
+        // Closing is only a request, and the label is taken until the window
+        // is destroyed. This never runs on the main thread, which does that.
+        for _ in 0..100 { // are we there yet
+            if app.get_webview_window("overlay").is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
     sync_overlay_remember(app, load_overlay(app));
     let url = format!("index.html?overlay=1&port={port}");
@@ -2191,15 +2202,21 @@ fn join_unseen() -> bool {
     !frontmost_is_reaper()
 }
 
-/// Whether this app is hosting (vs merely a client) and the control port it's
-/// in a session on: pushed by the webview whenever the session mode changes.
-/// Read by the quit handler to leave the session (and confirm, if hosting)
-/// before the app exits.
-pub(crate) static SESSION: std::sync::Mutex<(bool, Option<u16>)> = std::sync::Mutex::new((false, None));
+/// A REAPER that is in a session: its control port, and whether it hosts.
+#[derive(Clone, Copy, serde::Deserialize)]
+pub(crate) struct ActiveSession {
+    port: u16,
+    hosting: bool,
+}
+
+/// Every connected REAPER in a session, pushed by the webview whenever that
+/// changes. Read by the quit handler to leave each one (and confirm, if one
+/// hosts) before the app exits.
+pub(crate) static SESSION: std::sync::Mutex<Vec<ActiveSession>> = std::sync::Mutex::new(Vec::new());
 
 #[tauri::command]
-fn set_session_state(app: AppHandle, hosting: bool, port: Option<u16>) {
-    *SESSION.lock().unwrap() = (hosting, port);
+fn set_session_state(app: AppHandle, sessions: Vec<ActiveSession>) {
+    *SESSION.lock().unwrap() = sessions;
     // A pending update's restart may have become possible (or not).
     updater::session_changed(&app);
 }
@@ -2438,7 +2455,7 @@ fn open_settings_window(app: &AppHandle) {
 
 /// Confirm quitting, leave the session, and allow the extension to process
 /// the command before exiting. Confirmation runs on a background thread.
-fn confirm_leave_then_exit(app: AppHandle, hosting: bool, port: u16) {
+fn confirm_leave_then_exit(app: AppHandle, sessions: Vec<ActiveSession>) {
     use std::sync::atomic::Ordering;
     // Exit is already prevented at this point, so a second Cmd+Q while the
     // dialog is up would stack another native dialog on top of the first.
@@ -2446,11 +2463,13 @@ fn confirm_leave_then_exit(app: AppHandle, hosting: bool, port: u16) {
         return;
     }
     std::thread::spawn(move || {
-        if !confirm_quit_while_hosting(&app, hosting) {
+        if !confirm_quit_while_hosting(&app, sessions.iter().any(|s| s.hosting)) {
             QUIT_PENDING.store(false, Ordering::SeqCst);
             return; // Exit was already prevented, so keep the app running.
         }
-        send_leave(&app, port);
+        for s in &sessions {
+            send_leave(&app, s.port);
+        }
         std::thread::sleep(std::time::Duration::from_millis(500));
         QUIT_CONFIRMED.store(true, Ordering::SeqCst);
         app.exit(0);
@@ -2677,15 +2696,17 @@ pub fn run() {
                 if QUIT_CONFIRMED.load(Ordering::SeqCst) {
                     return; // The leave was sent; allow the confirmed exit.
                 }
-                let (hosting, port) = *SESSION.lock().unwrap();
+                let sessions = SESSION.lock().unwrap().clone();
                 // Not in a session: quit immediately (the OS tears the overlay
                 // down with the process).
-                let Some(port) = port else { return };
+                if sessions.is_empty() {
+                    return;
+                }
                 api.prevent_exit();
                 // Confirm and leave on a background thread, then request exit again.
                 // The dialog plugin dispatches to the main run loop; presenting
                 // directly from this observer would throw an Objective-C exception.
-                confirm_leave_then_exit(app.clone(), hosting, port);
+                confirm_leave_then_exit(app.clone(), sessions);
             }
         });
 }

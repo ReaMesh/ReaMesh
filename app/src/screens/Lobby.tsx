@@ -815,13 +815,17 @@ function InviteCard({
     ? sessions.find((s) => s.session_id === ticket.sid && s.owner === ticket.peer)?.owner_name
     : undefined;
 
+  // The invite the last check was for. The dialog shows what that check found,
+  // so it is the only one its Join may use.
+  const probed = useRef<{ peer: string; code: string; name: string; pass: string } | null>(null);
   const join = (nofx: boolean, into: { dest?: string; overwrite?: boolean }) => {
-    if (!ticket || joining) return;
+    const p = probed.current;
+    if (!p || joining) return;
     setJoining(true);
     setConfirmOpen(false);
-    recordHostJoin(ticket.peer);
+    recordHostJoin(p.peer);
     send(
-      { cmd: "join", ticket: code, session_name: name, passphrase: pass, nofx, ...into },
+      { cmd: "join", ticket: p.code, session_name: p.name, passphrase: p.pass, nofx, ...into },
       port ?? undefined,
     );
   };
@@ -843,16 +847,14 @@ function InviteCard({
   );
 
   // Probe first to verify the passphrase and load the join preview.
-  const startCheck = (code: string, pass: string) => {
-    setError("");
-    begin();
-    send({ cmd: "check", ticket: code, passphrase: pass }, port ?? undefined);
-  };
   const beginJoin = () => {
     if (!ticket || checking || joining) return;
     if (ticket.auth && !pass) return;
     if (needName()) return;
-    startCheck(code, pass);
+    setError("");
+    probed.current = { peer: ticket.peer, code, name, pass };
+    begin();
+    send({ cmd: "check", ticket: code, passphrase: pass }, port ?? undefined);
   };
   const busy = checking || joining;
 
@@ -864,6 +866,10 @@ function InviteCard({
   useEffect(() => {
     const link = takeInvite();
     if (!link) return;
+    // Whatever was being checked or confirmed was another invite.
+    probed.current = null;
+    setConfirmOpen(false);
+    reset();
     setOpen(true);
     setRaw(link);
     setPass("");

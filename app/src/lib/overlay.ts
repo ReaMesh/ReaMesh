@@ -16,9 +16,8 @@ export function closeOverlay() {
   invoke("close_overlay").catch(() => {});
 }
 
-/** Tell the backend whether we're hosting and on which control port, so the
- *  quit handler can leave/stop the session (and confirm, if hosting) before the
- *  app exits. */
-export function setSessionState(hosting: boolean, port: number | null) {
-  invoke("set_session_state", { hosting, port }).catch(() => {});
+/** Tell the backend which REAPERs are in a session, so the quit handler can
+ *  leave/stop each one (and confirm, if hosting) before the app exits. */
+export function setSessionState(sessions: { port: number; hosting: boolean }[]) {
+  invoke("set_session_state", { sessions }).catch(() => {});
 }

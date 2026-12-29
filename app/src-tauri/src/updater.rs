@@ -89,7 +89,7 @@ fn can_restart(inner: &Inner) -> bool {
     if inner.pending.is_none() {
         return false;
     }
-    let in_session = crate::SESSION.lock().unwrap().1.is_some();
+    let in_session = !crate::SESSION.lock().unwrap().is_empty();
     !in_session || inner.proto == Some(crate::PROTO)
 }
 

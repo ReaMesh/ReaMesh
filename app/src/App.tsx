@@ -18,7 +18,7 @@ import { Settings } from "@/screens/Settings";
 import { Credits } from "@/screens/Credits";
 import { JoinedProjects } from "@/screens/JoinedProjects";
 import { ExtMismatch } from "@/screens/ExtMismatch";
-import { startScanning, send, useActiveInstance, onExtAction } from "@/lib/connection";
+import { startScanning, send, useActiveInstance, useConnections, onExtAction } from "@/lib/connection";
 import { offerInvite } from "@/lib/invite";
 import { openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
 import { setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
@@ -670,10 +670,17 @@ export default function App() {
   }, [instance?.busy]); // eslint-disable-line react-hooks/exhaustive-deps
   const busy = !!instance?.busy && !state?.opening && stateSeq === busySince;
 
-  // Give the quit handler a port only during a session so it can leave cleanly.
+  // Every REAPER in a session, not only the one on screen: the quit handler
+  // asks about them and leaves each. As text, so the effect runs on a change only.
+  const { instances } = useConnections();
+  const sessions = JSON.stringify(
+    instances
+      .filter((i) => i.state?.mode === "hosting" || i.state?.mode === "client")
+      .map((i) => ({ port: i.port, hosting: i.state?.mode === "hosting" })),
+  );
   useEffect(() => {
-    setSessionState(mode === "hosting", inSession ? (port ?? null) : null);
-  }, [mode, inSession, port]);
+    setSessionState(JSON.parse(sessions));
+  }, [sessions]);
 
   // A REAPER that answered but can't be used as it is has its own screen; the
   // setup can't help there.
