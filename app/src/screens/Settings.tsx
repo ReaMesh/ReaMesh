@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronRight, Copy, ExternalLink, Plus, Star } from "lucide-react";
+import { ChevronRight, Copy, ExternalLink, Plus, Star } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { BackHeader } from "@/components/BackHeader";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { PathField } from "@/components/PathField";
 import { ProfileEditor } from "@/components/ProfileEditor";
@@ -803,22 +804,7 @@ export function Settings({
       className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}
     >
       <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
-        {onBack && (
-          <div className="relative flex h-8 items-center">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="-ml-1 h-8 gap-1.5 px-2 text-[13px] text-foreground/65 hover:text-foreground"
-              onClick={onBack}
-            >
-              <ArrowLeft className="size-4" aria-hidden="true" />
-              {t("back")}
-            </Button>
-            <h1 className="pointer-events-none absolute inset-0 grid place-items-center text-[15px] font-semibold">
-              {t("settings")}
-            </h1>
-          </div>
-        )}
+        {onBack && <BackHeader title={t("settings")} onBack={onBack} />}
 
         <section className="space-y-2">
           <SectionLabel>{t("profile")}</SectionLabel>

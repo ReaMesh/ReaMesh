@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { FirewallNotice } from "@/components/FirewallNotice";
+import { ScreenTitle } from "@/components/Group";
 import { PathField } from "@/components/PathField";
 import { ProfileFields } from "@/components/ProfileEditor";
 import { ProjectPicture, type Phase } from "@/components/ProjectPicture";
@@ -204,7 +205,7 @@ export function Onboarding({
               exit={{ opacity: 0, filter: "blur(4px)", transition: { duration: 0.12, ease: EASE_OUT } }}
               transition={{ duration: 0.28, ease: EASE_OUT }}
             >
-              <h1 className="text-[22px] leading-7 font-semibold tracking-[-0.015em] text-balance">{page.title}</h1>
+              <ScreenTitle className="text-balance">{page.title}</ScreenTitle>
               <p className="mt-1.5 text-[13px] leading-5 text-balance text-muted-foreground">{page.body}</p>
               {page.below && <div className="pt-4 text-left">{page.below}</div>}
             </motion.div>

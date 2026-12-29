@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { Button } from "@/components/ui/button";
+import { BackHeader } from "@/components/BackHeader";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
 import { t } from "@/lib/i18n";
@@ -100,20 +99,7 @@ export function Credits({ onBack }: { onBack: () => void }) {
   return (
     <div className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
       <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
-        <div className="relative flex h-8 items-center">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-1 h-8 gap-1.5 px-2 text-[13px] text-foreground/65 hover:text-foreground"
-            onClick={onBack}
-          >
-            <ArrowLeft className="size-4" aria-hidden="true" />
-            {t("back")}
-          </Button>
-          <h1 className="pointer-events-none absolute inset-0 grid place-items-center text-[15px] font-semibold">
-            {t("credits")}
-          </h1>
-        </div>
+        <BackHeader title={t("credits")} onBack={onBack} />
 
         <section className="space-y-2">
           <SectionLabel>{t("builtWith")}</SectionLabel>

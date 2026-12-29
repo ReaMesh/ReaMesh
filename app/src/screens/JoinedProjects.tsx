@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { AppWindow, ArrowLeft, FolderDown, LoaderCircle, Pin, Trash2, Unlink } from "lucide-react";
+import { AppWindow, FolderDown, LoaderCircle, Pin, Trash2, Unlink } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
@@ -12,6 +12,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { BackHeader } from "@/components/BackHeader";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
 import { send, useActiveInstance, useConnections } from "@/lib/connection";
@@ -205,20 +206,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
   return (
     <div className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
       <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
-        <div className="relative flex h-8 items-center">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-1 h-8 gap-1.5 px-2 text-[13px] text-foreground/65 hover:text-foreground"
-            onClick={onBack}
-          >
-            <ArrowLeft className="size-4" aria-hidden="true" />
-            {t("back")}
-          </Button>
-          <h1 className="pointer-events-none absolute inset-0 grid place-items-center text-[15px] font-semibold">
-            {t("joinedProjects")}
-          </h1>
-        </div>
+        <BackHeader title={t("joinedProjects")} onBack={onBack} />
 
         {saved.length > 0 && (
           <section className="space-y-2">

@@ -2,6 +2,13 @@ import { cn } from "@/lib/utils";
 import { inkFor } from "@/lib/colors";
 import { displayName, initials, type Peer } from "@/lib/types";
 
+const SIZES = {
+  xs: "size-5 text-[10px]",
+  sm: "size-6 text-[10px]",
+  md: "size-8 text-xs",
+  lg: "size-9 text-[13px]",
+};
+
 // Use the presence beacon's color so each peer looks consistent across
 // the roster, toasts, and overlay.
 export function PeerAvatar({
@@ -10,20 +17,14 @@ export function PeerAvatar({
   className,
 }: {
   peer: Peer;
-  size?: "xs" | "sm" | "md" | "lg";
+  size?: keyof typeof SIZES;
   className?: string;
 }) {
-  const sizes = {
-    xs: "size-5 text-[10px]",
-    sm: "size-6 text-[10px]",
-    md: "size-8 text-xs",
-    lg: "size-10 text-sm",
-  };
   return (
     <div
       className={cn(
         "flex shrink-0 items-center justify-center rounded-full font-semibold",
-        sizes[size],
+        SIZES[size],
         className,
       )}
       // Ink chosen from the background rather than fixed: peer colours are not
@@ -35,5 +36,29 @@ export function PeerAvatar({
     >
       {initials(displayName(peer))}
     </div>
+  );
+}
+
+/** A free place: dashed like everything the app draws that isn't there yet. */
+export function EmptySeat({
+  size = "md",
+  className,
+  children,
+}: {
+  size?: keyof typeof SIZES;
+  className?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn("relative grid shrink-0 place-items-center text-foreground/45", SIZES[size], className)}
+    >
+      {/* 14 dashes close the circle evenly. */}
+      <svg viewBox="0 0 32 32" fill="none" className="absolute inset-0 size-full">
+        <circle cx={16} cy={16} r={15.25} stroke="#fff" strokeOpacity={0.28} strokeWidth={1.5} strokeDasharray="3.6 3.244" />
+      </svg>
+      {children}
+    </span>
   );
 }

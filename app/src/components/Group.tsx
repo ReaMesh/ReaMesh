@@ -1,8 +1,15 @@
 import { cn } from "@/lib/utils";
 
-// Grouped-list building blocks shared by every screen: a quiet section label,
-// a card that holds rows, and the hairline between rows (inset past the
-// 32px avatar so faces line up in one column).
+// The building blocks every screen shares: its heading, a quiet section label,
+// a card that holds rows, the hairline between rows (inset past the faces, so
+// they line up in one column), and the bar at the bottom.
+
+/** The one heading of a screen. */
+export function ScreenTitle({ className, ...props }: React.ComponentProps<"h1">) {
+  return (
+    <h1 className={cn("text-[22px] leading-7 font-semibold tracking-[-0.015em]", className)} {...props} />
+  );
+}
 
 export function SectionLabel({
   children,
@@ -34,4 +41,9 @@ export function Group({ className, ...props }: React.ComponentProps<"div">) {
 
 export function Divider({ inset = true }: { inset?: boolean }) {
   return <div aria-hidden="true" className={cn("h-px shrink-0 bg-white/[0.07]", inset && "ml-14")} />;
+}
+
+/** Where a screen's main action sits, primary on the right. */
+export function BottomBar({ className, ...props }: React.ComponentProps<"footer">) {
+  return <footer className={cn("flex shrink-0 gap-2 px-4 pt-3 pb-4", className)} {...props} />;
 }

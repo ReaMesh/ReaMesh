@@ -14,6 +14,14 @@ export function formatBytes(n: number, lang = resolveLang()): string {
   return fmt(n, "B", 0);
 }
 
+/** A share from 0 to 1 the way the language writes it ("46 %", "46%"). It rounds
+ *  down, so 100 % means done. */
+export function formatPercent(share: number, lang = resolveLang()): string {
+  // 0.29 * 100 = 28.999999999999996, thanks floats
+  const whole = Math.floor(Math.min(1, Math.max(0, share)) * 100 + 1e-6) / 100;
+  return whole.toLocaleString(lang, { style: "percent" });
+}
+
 /** A path with the user's home folder as "~" (macOS and Linux). */
 export function tildePath(path: string): string {
   return path.replace(/^\/(?:Users(?!\/Shared\/)|home)\/[^/]+(?=\/)/, "~");

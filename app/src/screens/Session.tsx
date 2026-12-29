@@ -22,7 +22,9 @@ import { PeerAvatar } from "@/components/PeerAvatar";
 import { RelayListingLine } from "@/components/RelayListing";
 import { DrawnCheck, SwapIcon, SwapText } from "@/components/Swap";
 import { TrackLabel } from "@/components/TrackLabel";
+import { copyText } from "@/lib/clipboard";
 import { send, useConnections } from "@/lib/connection";
+import { formatPercent } from "@/lib/format";
 import { forgetHostPass, getHostPass } from "@/lib/hostPass";
 import { t } from "@/lib/i18n";
 import { isMac } from "@/lib/platform";
@@ -223,29 +225,6 @@ function PeerRow({
       </div>
     </motion.div>
   );
-}
-
-// Copy the invite link to the clipboard: the async clipboard API where the
-// webview grants it, with the hidden-textarea fallback where it doesn't.
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      ta.remove();
-      return ok;
-    } catch {
-      return false;
-    }
-  }
 }
 
 /** A row of the "Invite" group: content on the left, one action on the right. */
@@ -470,7 +449,8 @@ function HostPassword({ pass }: { pass: string }) {
 function LoadingStrip({ state }: { state: ExtState }) {
   const done = state.done_bytes || 0;
   const total = state.total_bytes || 0;
-  const pct = total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 0;
+  const share = total > 0 ? done / total : 0;
+  const pct = Math.min(100, Math.floor(share * 100));
   return (
     <motion.div
       initial={{ height: 0, opacity: 0 }}
@@ -482,7 +462,7 @@ function LoadingStrip({ state }: { state: ExtState }) {
       <div className="flex flex-col gap-1.5 px-5 pt-3">
         <div className="flex justify-between gap-2 text-[12px]">
           <span className="truncate text-foreground/65">{t("loadingMedia")}</span>
-          <span className="shrink-0 tabular-nums text-muted-foreground">{pct} %</span>
+          <span className="shrink-0 tabular-nums text-muted-foreground">{formatPercent(share)}</span>
         </div>
         <div
           className="h-[3px] overflow-hidden rounded-full bg-secondary"

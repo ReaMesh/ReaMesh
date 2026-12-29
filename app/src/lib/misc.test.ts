@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { inkFor } from "./colors";
-import { formatBytes, reaperVersionKey, tildePath } from "./format";
+import { formatBytes, formatPercent, reaperVersionKey, tildePath } from "./format";
 import { familiarFirst, hostSeenCount, recordHostJoin } from "./knownHosts";
 import { localizeLogEntry } from "./log";
 import { DEFAULT_CUSTOM_FOLDER, cleanRelativeFolder as cleanFolder, expandFolderTemplate } from "./mediaFolder";
@@ -39,6 +39,19 @@ describe("formatBytes", () => {
   });
   it("localizes the decimal separator", () => {
     expect(formatBytes(1_300_000_000, "de")).toBe("1,30 GB");
+  });
+});
+
+describe("formatPercent", () => {
+  it("writes the sign the way the language does", () => {
+    expect(formatPercent(0.46, "en")).toBe("46%");
+    expect(formatPercent(0.46, "de")).toBe("46\u00a0%");
+  });
+  it("says 100 % only when it is done", () => {
+    expect(formatPercent(0.999, "en")).toBe("99%");
+    expect(formatPercent(1, "en")).toBe("100%");
+    expect(formatPercent(0.29, "en")).toBe("29%");
+    expect(formatPercent(1.2, "en")).toBe("100%");
   });
 });
 
