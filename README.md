@@ -100,16 +100,18 @@ click. The host chooses per relay whether a session shows up there.
 | Audio and MIDI items | Move, split, trim, fades, takes, take FX and MIDI content |
 | Effects and automation | Track FX, input FX, plugin state and track envelopes |
 | Routing and groups | Sends, receives, send envelopes and group/VCA assignments |
-| Project settings | Tempo, time signatures, markers, regions, ruler lanes, notes, title, author and timebase |
+| Project settings | Tempo, time signatures, markers, regions, ruler lanes, project notes, title, author and timebase |
+| Notes on items | Add, edit, move, tick off and delete (see [Chat and notes](#chat-and-notes)) |
 | Media files | New recordings and imported files transfer in the background |
 
 Track mute, solo, record arm, monitoring and window layout stay local. Item mute
 does sync. Master-track state, hardware outputs, pooled automation items and
-project extension state aren't synced.
+what other extensions and scripts store in the project aren't synced.
 
 An optional floating roster shows who's connected. You can follow someone's
-playback, selected track, view, item selection and open effect window, or ping
-a spot on the timeline that everyone can jump to. Hosts can remove guests or block their device for 30
+playback, selected track, view, item selection and open effect window, ping a
+spot on the timeline that everyone can jump to, write to everyone or stick a
+note under an item. Hosts can remove guests or block their device for 30
 minutes.
 
 Everyone's mouse pointer appears right in REAPER's arrange view,
@@ -117,6 +119,43 @@ on the same spot of the song whatever each person's zoom and scroll. While
 someone drags items you see where they will land, their faders and plugin
 knobs move as they turn them. A pointer shows only while it is over the arrange.
 Showing other people's pointers and sharing your own are both settings.
+
+## Chat and notes
+
+**Notes** are slips of paper under the items in REAPER's arrange view, in the
+color of whoever wrote them. Right-click an item and pick "ReaMesh: Stick a note
+here", run the action of the same name, or click the note icon in the floating
+roster. The action and the icon use the selected item at the cursor; without one
+the note hangs from the ruler. Enter keeps the note, Shift+Enter starts a new
+line and Esc drops it.
+
+A note moves along with its item when the item is moved, put on another track,
+trimmed, split or glued. Copies of the item don't get it, and if the item is
+deleted, the note hangs from the ruler at its last place. Drag a note to put it
+somewhere else, rest the pointer on it to read all of it, and tick its circle
+when it's done. It then leaves the arrange view and stays in the app's list of
+notes.
+
+Everyone in the session can add, move and tick off notes. Only the author can
+change the text, and only the author and the host can delete a note. Notes are
+saved in the project file, guests' copies included, and work without a session
+too. The app's settings and a REAPER action hide them. On Linux without a
+compositor there are no slips in the arrange view: a new note is typed into a
+small dialog, and the app's list shows the notes.
+
+The **chat** is for words without a place in the song. Write from the chat icon
+in the roster or the Chat screen in the app. Whoever joins later gets the last
+200 messages. Messages can't be changed afterwards, but the host can clear the
+chat. It isn't saved unless the host turns on "Save chat in the project" in the
+settings; the Chat screen then says so to everyone. A saved chat stays in the
+project until the host clears the chat or turns the setting off while hosting.
+With the setting off, an older chat in the hosted project stays in the file, and
+the Chat screen offers to remove it.
+
+Anyone who gets the project file can read the notes, and a saved chat, in it. A
+guest with an older ReaMesh sees no chat, and a new note reaches them as a ping
+with the start of its text. If the host's ReaMesh is older, the session has no
+chat and no notes.
 
 ## Working together
 
@@ -144,8 +183,9 @@ effects in view-only mode.
 
 Only join people you trust: shared projects can load plugins on your computer.
 Passphrase-protected sessions restrict downloading and editing and encrypt
-session messages. Session names remain public for discovery. Open sessions
-don't have this extra message encryption.
+session messages, chat and notes included. Session names remain public for
+discovery. Open sessions don't have this extra message encryption, so others on
+the network can read along.
 
 ## Building from source
 
@@ -205,8 +245,9 @@ bun run test
 
 Rust session tests use real sockets and, under `cargo test`, must run serially
 (`cargo nextest run` runs them side by side). There are also
-[C ABI smoke tests](tools/ffi_smoke.cpp) and
-[state-chunk tests](tools/chunk_test.cpp).
+[C ABI smoke tests](tools/ffi_smoke.cpp),
+[state-chunk tests](tools/chunk_test.cpp) and
+[tests for how notes follow their items](tools/notes_test.cpp).
 
 ## Code layout
 

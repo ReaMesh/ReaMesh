@@ -3,6 +3,132 @@
 Downloads and install notes are on the
 [Releases](https://github.com/ReaMesh/ReaMesh/releases) page.
 
+## Unreleased
+
+Sessions can mix this version with 1.4, 1.3 and 1.2. Chat and notes need a host on
+this version. A guest on an older one sees no chat, and a new note reaches them as a
+ping with the start of its text.
+
+### Notes under items
+
+You can now stick a note under an item, right in REAPER's arrange view. Right-click
+the item and pick "ReaMesh: Stick a note here", type the text and press Enter.
+Everyone in the session sees it as a slip of paper in your color. The action of the
+same name and the note icon in the floating people list do the same for the selected
+item at the cursor. Without one, the note hangs from the ruler.
+
+The note moves along when its item is moved, put on another track, trimmed, split or
+glued. Copies of the item don't get it. Drag a note to put it under another item, rest
+the pointer on it to read all of it, and tick its circle when it's done: it leaves the
+arrange view and stays in the app under "done".
+
+- Everyone can add, move and tick off notes. Only the author can change the text, and
+  only the author and the host can delete a note.
+- The app lists the project's notes in order, jumps to them and moves them. The host
+  can delete all of them or the ones that are done.
+- Notes are saved in the project file and work without a session too. Guests have them
+  in their copy. Anyone who gets the project file can read them.
+- A project holds up to 300 notes with up to 500 characters each.
+
+Notes replace the ping with a few typed words from 1.4, whose text was gone after a
+few seconds. The plain ping stays as it is. While the host is on an older version, the
+floating people list still offers the ping with a note.
+
+### Chat
+
+Write to everyone in the session from the chat icon in the floating people list or the
+new Chat screen in the app. Messages from others show in the floating people list for
+a few seconds. While you record they wait until the take ends.
+
+- Whoever joins later gets the last 200 messages.
+- When the session ends, its chat stays readable in the Lobby until you close it or
+  start another session.
+- The chat isn't saved. As the host you can turn on "Save chat in the project" in
+  Settings; the Chat screen then tells everyone, and the messages are there again the
+  next time you host the project.
+- A saved chat stays in the project until you clear the chat or turn the setting off
+  while hosting. If the setting is off and the project still has an older chat in it,
+  the Chat screen tells you and offers to remove it.
+- The host can clear the chat for everyone.
+- A message or note that couldn't be sent stays under "Not sent" until you close
+  REAPER. You can copy it from there.
+
+### Undo leaves the others' edits alone
+
+REAPER's undo puts the whole project back to an earlier state, and that used to take
+back what others had changed since. Undo now takes back your own last edit and leaves
+theirs.
+
+Undoing the deletion of an item or a track also brings it back for everyone. Until now
+the item stayed gone for the others, and a track came back empty.
+
+### New screens in the ReaMesh app
+
+- The Lobby has the sessions at the top and your open project, ready to host, at the
+  bottom. Your picture in the corner opens your name and color.
+- The question before a join is no longer a dialog. The join screen asks it, and then
+  shows the project as it arrives.
+- The Session screen gives everyone a row with the track they are on, and the invite
+  code has its own button at the bottom.
+- Settings are sorted into General, REAPER, Display, Network and Help. The relays are
+  under Network now.
+- Before you host, everything that needs a look is in one list: how much gets copied
+  and how much room there is, a cloud folder, or a folder full of other files.
+- Settings → REAPER → Joined projects opens a copy with one button and keeps the rest
+  in a menu.
+- After this update, the app shows once what looks different.
+
+### Getting started
+
+A new installation starts with a short setup in three steps: what ReaMesh does, your
+name and color, then REAPER. The last step asks only for what is still missing there
+and moves on by itself.
+
+The app now connects the moment REAPER is ready and says when REAPER is still starting.
+With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER for you.
+
+### Other changes
+
+- New REAPER actions: stick a note here, write a message to everyone, jump to the next
+  or the previous open note, and show or hide the notes.
+- "Show notes in REAPER" in Settings hides the notes in the arrange view.
+- Clicking a ping in the floating people list while you follow someone ends the
+  following, so your view stays where you jumped to.
+- Following someone no longer touches the transport while you record.
+- Leaving, stopping and quitting warn you while your recordings are on their way to the
+  host, or your guests' files to you.
+- If your copy has changes the host never got, coming back to the session keeps that
+  version in a project file of its own.
+- Items whose media never arrived are in the project now, with the media offline. It
+  loads when the file turns up.
+- The update button says that ReaMesh restarts and that a running session stays up in
+  REAPER.
+
+### Fixes
+
+- Choosing Cancel when REAPER asks to save your open project during a join now leaves
+  the session. Before, ReaMesh went on in the project that was open and wrote the
+  host's tracks into it.
+- A tempo change no longer moves and stretches the others' items twice.
+- When a host's computer goes to sleep or loses its network, guests notice instead of
+  staying in a session without a host. They come back only to that same host, and
+  whoever joined with an invite code keeps dialing it while waiting.
+- When a media download breaks off, the session goes on and the project can be edited.
+- REAPER asks to save a session's project when only the others have changed it.
+- An edit that snaps back restores the item completely, with its color.
+- Files from outside the project are copied in for every take of an item, also for
+  sections and reversed takes. Folders linked into the project folder are shared too.
+- An invite link that starts the ReaMesh app is no longer lost.
+- With several REAPERs open, quitting the app leaves the session of each one, the
+  floating people list stays when you switch between them, and the window buttons stay
+  in reach. Resetting your network identity covers all of them.
+- Text in dialogs, menus and tooltips no longer jumps by a pixel.
+- ReaMesh Setup on Windows puts beta versions in the right order, 10 after 9.
+- A relay no longer drops an update because of a mistake in its config or a port in
+  use, and `sudo reamesh-relay update` no longer runs or follows files that the
+  relay's own user could have swapped.
+- Dependencies were updated past known security advisories.
+
 ## 1.4.1
 
 <sub>December 18, 2026</sub>
