@@ -1,9 +1,11 @@
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { FirewallNotice } from "@/components/FirewallNotice";
 import { ScanSpinner } from "@/components/ScanSpinner";
 import { t } from "@/lib/i18n";
-import { showReaper, usePortTrouble, useReaper } from "@/lib/reaper";
+import { showReaper, SLOW_START_MS, usePortTrouble, useReaper } from "@/lib/reaper";
+import { cn } from "@/lib/utils";
 
 // Show this screen until a local REAPER instance answers. `closed` distinguishes
 // a lost connection from first-run setup, and `found` drives the handoff state.
@@ -21,23 +23,47 @@ export function Disconnected({
 }) {
   const arriving = from !== undefined;
   const portless = usePortTrouble();
-  const { need, launch } = useReaper();
+  // The setup ends when REAPER starts, so that is what it does until the first
+  // check has answered.
+  const { need = arriving ? "wait" : undefined, launch } = useReaper();
   // It runs, but without the extension: opening it again wouldn't help.
   const restart = !found && need === "restart";
+  // A REAPER that just closed runs a moment longer, which looks like one that
+  // is starting: only once it was gone does a running one count as that.
+  const [gone, setGone] = useState(!closed || arriving);
+  if (!gone && need === "open") setGone(true);
+  const running = need === "wait" && gone;
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!running) return;
+    const id = setTimeout(() => setSlow(true), SLOW_START_MS);
+    return () => clearTimeout(id);
+  }, [running]);
+  const starting = running && !slow;
   const title = found
     ? t("reaperFound")
     : restart
       ? t("restartReaperStep")
-      : closed
-        ? t("reaperClosed")
-        : t("waitingForReaper");
+      : starting
+        ? t("reaperStarting")
+        : closed && !running
+          ? t("reaperClosed")
+          : t("waitingForReaper");
   // The title and the button say what to do; a line below only when there is
   // something they can't say.
   const body = restart
     ? t("restartReaperBody")
-    : !found && closed && closedWasSession
-      ? t("reaperClosedSession")
-      : "";
+    : found
+      ? ""
+      : running && slow && !portless
+        ? t("reaperBusyHint")
+        : closed && closedWasSession
+          ? t("reaperClosedSession")
+          : "";
+  // Nothing to press while REAPER starts or has answered.
+  const idle = found || starting;
+  const show = restart || (running && slow);
   return (
     <div className="relative flex flex-1 flex-col items-center [justify-content:safe_center] overflow-y-auto gap-6 px-10 text-center">
       <ScanSpinner found={found} from={from} />
@@ -54,9 +80,25 @@ export function Disconnected({
         </div>
 
         <div className="flex w-full max-w-[240px] flex-col gap-3">
-          <Button className="w-full" onClick={restart ? showReaper : launch} disabled={found}>
-            {restart ? t("reaperBusyShow") : t("openReaper")}
-          </Button>
+          <div
+            className={cn("transition-opacity duration-200", idle && "pointer-events-none opacity-0")}
+            aria-hidden={idle}
+          >
+            <Button
+              className="w-full"
+              disabled={idle}
+              onClick={
+                show
+                  ? showReaper
+                  : () => {
+                      setGone(true);
+                      void launch();
+                    }
+              }
+            >
+              {show ? t("reaperBusyShow") : t("openReaper")}
+            </Button>
+          </div>
           {/* Explain why a loaded extension may still be unreachable. */}
           {portless && !found && (
             <p role="status" className="text-left text-[12px] leading-normal text-amber-500">

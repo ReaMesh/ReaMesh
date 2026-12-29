@@ -1,7 +1,9 @@
 {
   "languageName": "English",
   "waitingForReaper": "Waiting for REAPER",
+  "reaperStarting": "REAPER is starting",
   "openReaper": "Open REAPER",
+  "openReaperAtStart": "Open REAPER when ReaMesh starts",
   "couldntOpenReaper": "Couldn't open REAPER. Launch it manually.",
   "reaperFound": "REAPER found",
   "yourName": "Your name",

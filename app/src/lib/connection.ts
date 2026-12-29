@@ -7,16 +7,19 @@
 // the extension streams back one `state` message whenever anything changes.
 
 import { useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { normalizeRelay, normalizeState, type ExtState, type Instance } from "./types";
 import { getProfile } from "./profile";
 import { getOverlaySettings, subscribeOverlaySettings } from "./overlaySettings";
-import { openCtlSocket } from "./ctlSocket";
+import { changedPorts, ctlListening, openCtlSocket, type CtlStamps } from "./ctlSocket";
 import { getRelays, noteRelayInfo, subscribeRelays } from "./relays";
 import { getHiddenRelays, noteRelayLists, subscribeHiddenRelays } from "./relayLists";
 import { getMediaFolder, subscribeMediaFolder } from "./mediaFolder";
 import { PROTO } from "./version";
 
 const ALL_PORTS = [47415, 47416, 47417, 47418];
+/** `watchPorts` finds a starting REAPER at once; this scan is for what it can't
+ *  see: another instance while one is connected, an extension without a token. */
 const RETRY_MS = 2000;
 /** Retry unused ports less often after repeated refusals. This avoids
  *  unnecessary wakeups and loopback TIME_WAIT entries when fewer than four
@@ -39,8 +42,10 @@ interface StoreState {
 }
 
 const sockets = new Map<number, WebSocket>();
-/** Ports whose connection attempt is waiting for its token. */
-const opening = new Set<number>();
+/** Ports whose connection attempt has no socket yet, with the attempt's number:
+ *  a newer attempt on the same port replaces it. */
+const opening = new Map<number, number>();
+let attempts = 0;
 const live = new Map<number, Instance>();
 let activePort: number | null = null;
 let snapshot: StoreState = { instances: [], activePort: null };
@@ -69,24 +74,58 @@ function ensureActive() {
   activePort = first ?? null;
 }
 
-function connect(port: number) {
-  if (sockets.has(port) || opening.has(port)) return;
-  const fail = failures.get(port);
-  // The backoff only spares unused ports while some REAPER is connected; with
-  // none, the app is waiting for one and every port is worth the fast cadence.
-  if (live.size > 0 && fail && fail.count >= BACKOFF_AFTER && Date.now() < fail.nextAt) return;
-  // Fetching the port's token is async; `opening` keeps the next scan from
-  // starting a second attempt meanwhile.
-  opening.add(port);
-  openCtlSocket(port)
-    .then((ws) => {
-      opening.delete(port);
-      attach(port, ws);
-    })
-    .catch(() => {
-      opening.delete(port);
-      noteFailure(port);
-    });
+/** `fresh`: an extension just opened this port, so neither the backoff nor an
+ *  attempt from before that counts. */
+function connect(port: number, fresh = false) {
+  if (sockets.has(port)) return;
+  if (!fresh) {
+    if (opening.has(port)) return;
+    const fail = failures.get(port);
+    // The backoff only spares unused ports while some REAPER is connected; with
+    // none, the app is waiting for one and every port is worth the fast cadence.
+    if (live.size > 0 && fail && fail.count >= BACKOFF_AFTER && Date.now() < fail.nextAt) return;
+  }
+  const attempt = ++attempts;
+  opening.set(port, attempt);
+  void openPort(port, () => opening.get(port) === attempt);
+}
+
+async function openPort(port: number, current: () => boolean) {
+  let ws: WebSocket | null = null;
+  try {
+    if ((await ctlListening(port)) && current()) ws = await openCtlSocket(port);
+  } catch {
+    ws = null;
+  }
+  if (!current()) {
+    ws?.close();
+    return;
+  }
+  opening.delete(port);
+  if (ws) attach(port, ws);
+  else noteFailure(port);
+}
+
+let stamps: CtlStamps = {};
+let watching = false;
+
+/** While no REAPER is connected, connect the moment an extension opens a port,
+ *  however REAPER was started. */
+async function watchPorts() {
+  if (watching) return;
+  watching = true;
+  try {
+    while (live.size === 0) {
+      const now = await invoke<CtlStamps | undefined>("ctl_changed", { seen: stamps });
+      if (!now) return;
+      for (const port of changedPorts(stamps, now)) if (PORTS.includes(port)) connect(port, true);
+      stamps = now;
+    }
+  } catch {
+    // No backend (a browser preview): the scan has to find it.
+  } finally {
+    watching = false;
+  }
 }
 
 function attach(port: number, ws: WebSocket) {
@@ -160,6 +199,7 @@ function attach(port: number, ws: WebSocket) {
     } else {
       noteFailure(port);
     }
+    void watchPorts();
   };
   ws.onerror = () => ws.close();
 }
@@ -169,7 +209,7 @@ function noteFailure(port: number) {
   failures.set(port, { count, nextAt: Date.now() + BACKOFF_MS });
 }
 
-const scan = () => PORTS.forEach(connect);
+const scan = () => PORTS.forEach((port) => connect(port));
 let fastTimer: ReturnType<typeof setInterval> | null = null;
 
 /** Scan every FAST_SCAN_MS for a while, ignoring the backoff: REAPER was just
@@ -193,6 +233,7 @@ export function startScanning() {
   if (started) return;
   started = true;
   scan();
+  void watchPorts();
   setInterval(scan, RETRY_MS);
   // Lock marks and cursors are drawn by the extension, so push those toggles to
   // every connected instance whenever they change (the initial values ride

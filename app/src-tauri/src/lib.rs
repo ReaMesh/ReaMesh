@@ -1562,6 +1562,9 @@ fn port_trouble() -> bool {
 
 // ---------- control-server token ----------
 
+/// The control ports, one per running REAPER (`CTL_PORTS` in rust/src/ctl.rs).
+const CTL_PORTS: std::ops::RangeInclusive<u16> = 47415..=47418;
+
 /// The run token of the extension's control server on `port`, which every
 /// connection must present (as the WebSocket subprotocol `reamesh.<token>`).
 /// The server writes it to its temp dir with owner-only permissions when it
@@ -1580,7 +1583,7 @@ async fn ctl_token(app: AppHandle, port: u16) -> Option<String> {
 /// the host's temp dir for whichever instance binds the port next. With more
 /// than one candidate, the one the server accepts is the token.
 fn find_ctl_token(app: &AppHandle, port: u16) -> Option<String> {
-    if !(47415..=47418).contains(&port) {
+    if !CTL_PORTS.contains(&port) {
         return None;
     }
     let candidates = ctl_token_candidates(app, port);
@@ -1594,8 +1597,8 @@ fn find_ctl_token(app: &AppHandle, port: u16) -> Option<String> {
         .cloned()
 }
 
-/// Every distinct well-formed token file for `port`, the host's temp dir first.
-fn ctl_token_candidates(app: &AppHandle, port: u16) -> Vec<String> {
+/// Every place a token file for `port` may be, the host's temp dir first.
+fn ctl_token_paths(app: &AppHandle, port: u16) -> Vec<PathBuf> {
     let name = format!("reamesh-ctl-{port}.token");
     let mut paths = vec![std::env::temp_dir().join(&name)];
     if let Ok(dir) = resource_dir(&load_custom_path(app)) {
@@ -1613,8 +1616,13 @@ fn ctl_token_candidates(app: &AppHandle, port: u16) -> Vec<String> {
             }
         }
     }
+    paths
+}
+
+/// Every distinct well-formed token for `port`, in the order of its paths.
+fn ctl_token_candidates(app: &AppHandle, port: u16) -> Vec<String> {
     let mut tokens: Vec<String> = Vec::new();
-    for path in paths {
+    for path in ctl_token_paths(app, port) {
         let Ok(text) = fs::read_to_string(path) else { continue };
         let token = text.trim();
         if token.len() == 64
@@ -1652,6 +1660,69 @@ fn ctl_token_accepted(port: u16, token: &str) -> bool {
             true
         }
         Err(_) => false,
+    }
+}
+
+/// Something accepts connections on `port`. Asked before the webview opens a
+/// WebSocket there: Chromium holds back every new one (1-5s) after a number of
+/// failed ones, which waiting for REAPER would run into within seconds.
+#[tauri::command]
+async fn ctl_listening(port: u16) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        // A free port refuses at once, except on Windows, which keeps trying.
+        CTL_PORTS.contains(&port)
+            && std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                Duration::from_millis(500),
+            )
+            .is_ok()
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// When the token file of each control port was last written, in nanoseconds
+/// (as text, since they don't fit a JavaScript number). No entry without a file.
+type CtlStamps = std::collections::BTreeMap<u16, String>;
+
+fn ctl_stamps(paths: &[(u16, PathBuf)]) -> CtlStamps {
+    let mut newest = std::collections::BTreeMap::new();
+    for (port, path) in paths {
+        let Ok(written) = fs::metadata(path).and_then(|m| m.modified()) else { continue };
+        let written = written.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let entry = newest.entry(*port).or_insert(written);
+        *entry = written.max(*entry);
+    }
+    newest.into_iter().map(|(port, written)| (port, written.to_string())).collect()
+}
+
+/// How often `ctl_changed` looks, and how long one call waits at most.
+const CTL_CHANGED_POLL: Duration = Duration::from_millis(100);
+const CTL_CHANGED_WAIT: Duration = Duration::from_secs(10);
+
+/// Answers as soon as a token file differs from what the caller has `seen`,
+/// or after `CTL_CHANGED_WAIT` with nothing new. The extension writes the file
+/// right after it binds its port, so this is the moment REAPER can be reached.
+#[tauri::command]
+async fn ctl_changed(app: AppHandle, seen: CtlStamps) -> Result<CtlStamps, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths: Vec<(u16, PathBuf)> = CTL_PORTS
+            .flat_map(|port| ctl_token_paths(&app, port).into_iter().map(move |p| (port, p)))
+            .collect();
+        wait_ctl_changed(&paths, &seen, CTL_CHANGED_WAIT)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+fn wait_ctl_changed(paths: &[(u16, PathBuf)], seen: &CtlStamps, wait: Duration) -> CtlStamps {
+    let until = Instant::now() + wait;
+    loop {
+        let now = ctl_stamps(paths);
+        if now != *seen || Instant::now() >= until {
+            return now;
+        }
+        std::thread::sleep(CTL_CHANGED_POLL);
     }
 }
 
@@ -2500,6 +2571,8 @@ pub fn run() {
             open_firewall_settings,
             port_trouble,
             ctl_token,
+            ctl_listening,
+            ctl_changed,
             reset_network_identity,
             joined_projects,
             trash_joined_project,
@@ -2786,6 +2859,46 @@ mod tests {
         assert!(!remove_identity_files(&dir).unwrap());
         fs::remove_dir_all(&dir).unwrap();
         assert!(!remove_identity_files(&dir).unwrap());
+    }
+
+    #[test]
+    fn a_new_token_file_ends_the_wait_for_reaper() {
+        let dir = std::env::temp_dir().join(format!("reamesh-stamps-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = [(47415, dir.join("a")), (47415, dir.join("b")), (47416, dir.join("c"))];
+        let long = Duration::from_secs(30);
+
+        // Nothing there and nothing seen: waits its time out.
+        let short = Duration::from_millis(150);
+        assert!(wait_ctl_changed(&paths, &CtlStamps::new(), short).is_empty());
+
+        // A file left by an earlier run is reported once, then waited on.
+        fs::write(&paths[0].1, b"old").unwrap();
+        let old = wait_ctl_changed(&paths, &CtlStamps::new(), long);
+        assert_eq!(old.keys().copied().collect::<Vec<_>>(), [47415]);
+        assert_eq!(wait_ctl_changed(&paths, &old, short), old);
+
+        // The next run replaces it, or writes to another of the port's places.
+        for path in [&paths[0].1, &paths[1].1] {
+            let seen = ctl_stamps(&paths);
+            let (path, tmp) = (path.clone(), dir.join("new.tmp"));
+            let writer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                fs::write(&tmp, b"new").unwrap();
+                fs::rename(&tmp, path).unwrap();
+            });
+            let start = Instant::now();
+            let now = wait_ctl_changed(&paths, &seen, long);
+            assert_ne!(now[&47415], seen[&47415]);
+            assert!(start.elapsed() < Duration::from_secs(10));
+            writer.join().unwrap();
+        }
+
+        // The webview hands back what it got, port numbers as object keys.
+        let now = ctl_stamps(&paths);
+        let json = serde_json::to_value(&now).unwrap();
+        assert_eq!(serde_json::from_value::<CtlStamps>(json).unwrap(), now);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

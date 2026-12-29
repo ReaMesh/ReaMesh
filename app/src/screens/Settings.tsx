@@ -54,6 +54,7 @@ import { formatBytes } from "@/lib/format";
 import { listJoinedProjects } from "@/screens/JoinedProjects";
 import { PROTO } from "@/lib/version";
 import { nearbyBlocked, setNearby, useNearby } from "@/lib/nearby";
+import { opensReaper, setOpensReaper } from "@/lib/reaper";
 import { cn, focusRing } from "@/lib/utils";
 import { REPO_URL, finishStarAsk } from "@/lib/starAsk";
 import {
@@ -615,6 +616,7 @@ export function Settings({
   useEffect(() => {
     invoke<BuildInfo>("build_info").then(setBuild, () => {});
   }, []);
+  const [openAtStart, setOpenAtStart] = useState(opensReaper);
   const [joinedBytes, setJoinedBytes] = useState<number | null>(null);
   useEffect(() => {
     listJoinedProjects().then(
@@ -1016,6 +1018,17 @@ export function Settings({
                   {t("removeShort")}
                 </Button>
               )}
+            </Row>
+            <Divider inset={false} />
+            <Row label={t("openReaperAtStart")}>
+              <Switch
+                checked={openAtStart}
+                onChange={(on) => {
+                  setOpensReaper(on);
+                  setOpenAtStart(on);
+                }}
+                label={t("openReaperAtStart")}
+              />
             </Row>
             {/* The project copies joins left on this disk: REAPER opens them. */}
             <Divider inset={false} />

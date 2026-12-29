@@ -21,3 +21,23 @@ export async function openCtlSocket(port: number): Promise<WebSocket> {
   // still enough to show a version mismatch (see connection.ts).
   return token ? new WebSocket(url, [`reamesh.${token}`]) : new WebSocket(url);
 }
+
+/** Whether anything listens on `port`. Without the backend (a browser preview)
+ *  there is no telling, so the socket has to be tried. */
+export async function ctlListening(port: number): Promise<boolean> {
+  try {
+    return (await invoke<boolean>("ctl_listening", { port })) !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** When each port's token file was last written (`ctl_changed` in the backend). */
+export type CtlStamps = Record<string, string>;
+
+/** The ports whose token file is new in `now`: an extension just opened them. */
+export function changedPorts(seen: CtlStamps, now: CtlStamps): number[] {
+  return Object.keys(now)
+    .filter((port) => now[port] !== seen[port])
+    .map(Number);
+}

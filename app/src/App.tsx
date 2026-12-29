@@ -32,6 +32,7 @@ import { takeLockExplain } from "@/lib/lockExplain";
 import { saveCopyAs } from "@/lib/savedCopies";
 import { pluginStatus, useInstalledPlugins } from "@/lib/plugins";
 import { getProfile } from "@/lib/profile";
+import { launchReaper, opensReaper, reaperRunning } from "@/lib/reaper";
 import { isInviteLink } from "@/lib/ticket";
 import { isRelayCode } from "@/lib/relay";
 import { offerRelayLink } from "@/lib/relayLink";
@@ -51,11 +52,19 @@ const LAUNCH_GRACE_MS = 1200;
 const isOpenLink = (url: string) => /^reamesh:\/\/open\/?$/i.test(url.trim());
 
 startScanning();
-loadReaperPath().then(refreshStatus);
+const firstStatus = loadReaperPath().then(refreshStatus);
+const runsAtLaunch = reaperRunning();
 listenForRestart();
 /** Set when this launch is the restart after an update: put the screen back
  *  and show the window only once REAPER's state is in. */
 const resumed = takeResume();
+// REAPER along with the app, for whoever turned that on in Settings. Not after
+// an update's restart: a REAPER that is closed then was closed on purpose.
+if (!resumed && opensReaper()) {
+  void Promise.all([runsAtLaunch, firstStatus]).then(([runs, status]) => {
+    if (!runs && status?.installed) void launchReaper();
+  });
+}
 
 // Screen changes: the swap spring for the movement, a short ease-out for the
 // fade and the focus, which a spring would push past zero.
@@ -490,6 +499,10 @@ export default function App() {
   const [launchGrace, setLaunchGrace] = useState(true);
   useEffect(() => {
     const id = setTimeout(() => setLaunchGrace(false), LAUNCH_GRACE_MS);
+    // No REAPER runs, so none is about to answer.
+    void runsAtLaunch.then((runs) => {
+      if (!runs) setLaunchGrace(false);
+    });
     return () => clearTimeout(id);
   }, []);
   const holdBlank = launchGrace && !state && lastLive.current == null;

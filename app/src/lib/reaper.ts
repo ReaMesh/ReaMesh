@@ -2,7 +2,7 @@
 // it can answer, and what the app can do about it. Shared by the first-run
 // setup and the waiting screen.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openPath } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
@@ -26,12 +26,65 @@ async function reaperNeed(): Promise<ReaperNeed> {
 const NEED_POLL_MS = 1000;
 /** How long a REAPER started from here may take to show up as a process. */
 const LAUNCH_MS = 8000;
+/** After this long without an answer, REAPER is probably stuck on a dialog. */
+export const SLOW_START_MS = 8000;
+
+/** When REAPER was started from here, until it shows up as a process. */
+let launchedAt = 0;
+const launching = () => Date.now() - launchedAt < LAUNCH_MS;
+
+/** Start REAPER. False, with a message to the user, when that failed. */
+export async function launchReaper(): Promise<boolean> {
+  launchedAt = Date.now();
+  try {
+    // macOS has one canonical bundle path; on Windows and Linux the program's
+    // location varies by install, so the backend resolves it (the webview can't).
+    if (isMac) await openPath("/Applications/REAPER.app");
+    else await invoke("launch_reaper");
+  } catch {
+    launchedAt = 0;
+    toast.error(t("couldntOpenReaper"));
+    return false;
+  }
+  scanSoon();
+  return true;
+}
+
+/** Whether a REAPER is running, and so may answer any moment. Yes where the
+ *  backend can't tell (a browser preview). */
+export async function reaperRunning(): Promise<boolean> {
+  try {
+    return (await invoke<number | null>("reaper_pid")) !== null;
+  } catch {
+    return true;
+  }
+}
+
+const OPEN_KEY = "reamesh.openReaper";
+
+/** Whether the app opens REAPER when it starts. Off unless turned on in
+ *  Settings, and read only at that moment, so no window has to follow it. */
+export function opensReaper(): boolean {
+  try {
+    return localStorage.getItem(OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function setOpensReaper(on: boolean) {
+  try {
+    if (on) localStorage.setItem(OPEN_KEY, "1");
+    else localStorage.removeItem(OPEN_KEY);
+  } catch {
+    // Private window or full storage: it stays as it was.
+  }
+}
 
 /** What REAPER needs, polled once the extension is `installed`; undefined until
  *  the first answer. `launch` starts REAPER and counts as `wait` right away. */
 export function useReaper(installed = true) {
-  const [need, setNeed] = useState<ReaperNeed>();
-  const launchedAt = useRef(0);
+  const [need, setNeed] = useState<ReaperNeed | undefined>(() => (launching() ? "wait" : undefined));
 
   useEffect(() => {
     if (!installed) {
@@ -43,8 +96,8 @@ export function useReaper(installed = true) {
       reaperNeed()
         .then((n) => {
           if (!live) return;
-          if (n !== "open") launchedAt.current = 0;
-          setNeed(Date.now() - launchedAt.current < LAUNCH_MS ? "wait" : n);
+          if (n !== "open") launchedAt = 0;
+          setNeed(launching() ? "wait" : n);
         })
         .catch(() => {});
     check();
@@ -56,18 +109,7 @@ export function useReaper(installed = true) {
   }, [installed]);
 
   const launch = async () => {
-    try {
-      // macOS has one canonical bundle path; on Windows and Linux the program's
-      // location varies by install, so the backend resolves it (the webview can't).
-      if (isMac) await openPath("/Applications/REAPER.app");
-      else await invoke("launch_reaper");
-    } catch {
-      toast.error(t("couldntOpenReaper"));
-      return;
-    }
-    launchedAt.current = Date.now();
-    setNeed("wait");
-    scanSoon();
+    if (await launchReaper()) setNeed("wait");
   };
 
   return { need, launch };
