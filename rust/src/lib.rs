@@ -7788,7 +7788,8 @@ async fn run_network(
                 SwarmEvent::IncomingConnectionError { error, .. } => {
                     eprintln!("[reamesh] incoming connection error: {error}");
                 }
-                SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(peers))) => {
+                SwarmEvent::Behaviour(BehaviourEvent::Mdns(mdns::Event::Discovered(mut peers))) => {
+                    lan_first(&mut peers, &local_subnets());
                     for (peer_id, addr) in peers {
                         eprintln!("[reamesh] mDNS discovered {peer_id} at {addr}");
                         mdns_peers.insert(peer_id);
@@ -9958,6 +9959,13 @@ fn handle_verify_result(
         return download_finalize(shared, download);
     }
     download_pump(swarm, dl);
+}
+
+/// A peer's addresses in this network before those of a VPN it is in as well. Only
+/// the first one is dialed, the others are refused while that is under way, and a
+/// connection over the VPN alone leaves the lobby empty (`relay::LanOnly`).
+fn lan_first(found: &mut [(PeerId, Multiaddr)], subnets: &[(std::net::IpAddr, std::net::IpAddr)]) {
+    found.sort_by_key(|(_, addr)| !addr_ip(addr).is_some_and(|ip| relay::lan_ip(ip, subnets)));
 }
 
 /// If `addr` points at one of this host's own non-loopback IPs (i.e. the peer

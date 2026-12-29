@@ -466,7 +466,7 @@ pub fn is_relayed(local: Option<&Multiaddr>, remote: &Multiaddr) -> bool {
 /// interface subnets (a campus LAN with public addresses). CGNAT 100.64/10
 /// (Tailscale and friends) is not: a VPN peer joins by invite link and never
 /// needs the lobby.
-fn lan_ip(ip: IpAddr, subnets: &[(IpAddr, IpAddr)]) -> bool {
+pub(crate) fn lan_ip(ip: IpAddr, subnets: &[(IpAddr, IpAddr)]) -> bool {
     let local = match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
