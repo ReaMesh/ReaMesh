@@ -154,7 +154,8 @@ function problemOf(list: RelayList | undefined): RelaySection["problem"] {
 /** The Lobby's relay sections: in the order of the settings, one per relay
  *  that has something to show. A relay nobody hosts on shows nothing at all, a
  *  relay in trouble says so. A session stays in one place: the local network
- *  wins over any relay (it's the shorter way), the first relay over a later
+ *  wins over any relay (it's the shorter way; a host that only answered a check
+ *  isn't on it), the first relay over a later
  *  one, whose way in is added to the link in case the first one fails. A
  *  second host claiming the same session id is marked on both sides, like two
  *  hosts on one network. */
@@ -172,7 +173,7 @@ export function relaySections(
     const name = relayName(relay);
     const rows: RelayRow[] = [];
     for (const e of list?.entries ?? []) {
-      const here = lan.find((s) => s.session_id === e.session_id);
+      const here = lan.find((s) => s.session_id === e.session_id && !s.direct);
       if (here?.owner === e.owner) continue;
       if (here) contested.add(e.session_id);
       const earlier = shown.get(e.session_id);

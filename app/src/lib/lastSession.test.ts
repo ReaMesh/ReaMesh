@@ -56,10 +56,11 @@ describe("lastSessionAfter", () => {
   });
 
   it("offers no copy while it wasn't whole yet", () => {
-    for (const over of [{ loading: true }, { placeholders: 3 }]) {
-      const after = lastSessionAfter({ ...guest, ...over }, frame({ mode: "idle" }), null);
-      expect(after?.dir).toBe("");
-    }
+    const loading = lastSessionAfter({ ...guest, loading: true }, frame({ mode: "idle" }), null);
+    expect(loading?.dir).toBe("");
+    // An item whose file never came is no reason to withhold the rest.
+    const missing = lastSessionAfter({ ...guest, placeholders: 1 }, frame({ mode: "idle" }), null);
+    expect(missing?.dir).toBe(DIR);
   });
 
   it("calls a lost host lost while retrying, and when the retry dials straight away", () => {

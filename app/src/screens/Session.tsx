@@ -544,18 +544,20 @@ export function Session({
   // A guest whose files are still arriving keeps an incomplete copy on leaving.
   const arriving =
     !hosting && (!!state.loading || (state.placeholders ?? 0) > 0 || (state.waiting_media ?? 0) > 0);
+  // And one whose own files the host doesn't have yet takes them along.
+  const sending = !hosting && (state.sending ?? 0) > 0;
   const [confirmIncomplete, setConfirmIncomplete] = useState(false);
   // Confirm when stopping the session would disconnect other people, or when
   // leaving now leaves files behind.
   const requestLeave = () => {
     if (hosting && others > 0) setConfirmStop(true);
-    else if (arriving) setConfirmIncomplete(true);
+    else if (arriving || sending) setConfirmIncomplete(true);
     else leave();
   };
-  // Nothing left to lose once the files are here.
+  // Nothing left to lose once the files are through.
   useEffect(() => {
-    if (confirmIncomplete && !arriving) setConfirmIncomplete(false);
-  }, [confirmIncomplete, arriving]);
+    if (confirmIncomplete && !arriving && !sending) setConfirmIncomplete(false);
+  }, [confirmIncomplete, arriving, sending]);
   // Close the confirmation if the last guest leaves while it is open.
   useEffect(() => {
     if (confirmStop && others <= 0) setConfirmStop(false);
@@ -700,8 +702,8 @@ export function Session({
       <Dialog open={confirmIncomplete} onOpenChange={setConfirmIncomplete}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{t("leaveArrivingTitle")}</DialogTitle>
-            <DialogDescription>{t("leaveArrivingBody")}</DialogDescription>
+            <DialogTitle>{t(sending ? "leaveSendingTitle" : "leaveArrivingTitle")}</DialogTitle>
+            <DialogDescription>{t(sending ? "leaveSendingBody" : "leaveArrivingBody")}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
             <Button variant="secondary" onClick={() => setConfirmIncomplete(false)}>
@@ -718,6 +720,7 @@ export function Session({
             <DialogTitle>{t("stopHostingTitle")}</DialogTitle>
             <DialogDescription>
               {t("stopHostingBody", { count: others })}
+              {(state.waiting_media ?? 0) > 0 && ` ${t("stopHostingArriving")}`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

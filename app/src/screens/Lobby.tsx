@@ -1734,11 +1734,12 @@ export function Lobby({ state, port }: { state: ExtState; port: number | null })
   const relays = useRelays();
   const relay = useActiveInstance()?.relay;
   const relayLists = relay?.lists ?? {};
-  const { sections, contested } = relaySections(relays, relayLists, state.sessions);
+  const onNetwork = state.sessions.filter((s) => !s.direct);
+  const { sections, contested } = relaySections(relays, relayLists, onNetwork);
   const sessions = familiarFirst(
     contested.size
-      ? state.sessions.map((s) => (contested.has(s.session_id) ? { ...s, contested: true } : s))
-      : state.sessions,
+      ? onNetwork.map((s) => (contested.has(s.session_id) ? { ...s, contested: true } : s))
+      : onNetwork,
     (s) => s.owner,
   );
   const count = sessions.length;

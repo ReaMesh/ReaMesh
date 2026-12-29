@@ -107,6 +107,15 @@ describe("relaySections", () => {
     expect(contested.size).toBe(0);
   });
 
+  it("keeps the relay's row while the host is only answering a check from it", () => {
+    const { sections } = relaySections(
+      [band],
+      { band: list({ entries: [entry()] }) },
+      [lan({ direct: true })],
+    );
+    expect(sections[0].rows).toHaveLength(1);
+  });
+
   it("marks a session two hosts claim, on the relay row and for the local one", () => {
     const { sections, contested } = relaySections(
       [band],

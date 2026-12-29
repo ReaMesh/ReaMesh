@@ -95,6 +95,9 @@ export interface SessionAd {
    *  that predates them). A different `proto` can't be joined. */
   proto?: number;
   version?: string;
+  /** Known only because the host answered a link or a relay's list: not a session
+   *  of this network. */
+  direct?: boolean;
 }
 
 /** One entry of the host's ban table. `expires_at` is unix ms (absolute, so
@@ -200,9 +203,10 @@ export interface ExtState {
    *  first). Goes up instead of an error: the user answered the dialog. */
   host_aborted?: number;
   /** Post-download verification: the received project loads plugins the host
-   *  didn't list (`listed` false = the host reported no list at all). The open
-   *  is held until `open_confirm` or `leave`. */
-  verify?: { extras: string[]; listed: boolean } | null;
+   *  didn't list (`listed` false = the host reported no list at all), or it
+   *  couldn't be read to check (`unreadable`). The open is held until
+   *  `open_confirm` or `leave`. */
+  verify?: { extras: string[]; listed: boolean; unreadable?: boolean } | null;
   /** This client joined without effects (view-only, every FX chain stripped). */
   nofx?: boolean;
   /** Progressive join: the project is open but still being received (media
@@ -218,7 +222,9 @@ export interface ExtState {
   waiting_media?: number;
   fetch_done?: number;
   fetch_total?: number;
-  /** Items that gave up waiting for their file and are not in the project here.
+  /** Files this guest brought into the session that the host doesn't have yet. */
+  sending?: number;
+  /** Items that gave up waiting for their file; their media is offline here.
    *  `file` names the first file missing. Retried with `retry_media`; null when
    *  nothing is missing. */
   missing_media?: { count: number; file: string } | null;

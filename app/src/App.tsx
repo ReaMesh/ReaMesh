@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { onOpenUrl } from "@tauri-apps/plugin-deep-link";
+import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
@@ -29,7 +29,7 @@ import { localizeLogEntry } from "@/lib/log";
 import { getLastSession, lastSessionAfter, setLastSession } from "@/lib/lastSession";
 import { noteStarAskFrame } from "@/lib/starAsk";
 import { takeLockExplain } from "@/lib/lockExplain";
-import { saveCopyAs } from "@/lib/savedCopies";
+import { reveal, saveCopyAs } from "@/lib/savedCopies";
 import { pluginStatus, useInstalledPlugins } from "@/lib/plugins";
 import { getProfile } from "@/lib/profile";
 import { launchReaper, opensReaper, reaperRunning } from "@/lib/reaper";
@@ -350,9 +350,17 @@ function usePluginToasts(state: ExtState | undefined, port: number | undefined) 
       len: log.length,
     };
     for (const e of newEntries) {
-      // The one entry of these that comes from outside a session.
-      if (e.code === "copy_opened") {
+      // What a session's end or a rejoin did to the guest's copy: these come from
+      // outside a session.
+      if (e.code === "copy_opened" || e.code === "copy_not_saved" || e.code === "copy_not_saved_media") {
         toast(localizeLogEntry(e));
+        continue;
+      }
+      if (e.code === "own_version_kept") {
+        toast(localizeLogEntry(e), {
+          action: reveal(String(e.params?.path ?? "")),
+          duration: 15000,
+        });
         continue;
       }
       if (!inSession) continue;
@@ -461,7 +469,7 @@ export default function App() {
   modeRef.current = state?.mode;
   useEffect(() => {
     let unlisten: (() => void) | undefined;
-    onOpenUrl((urls) => {
+    const take = (urls: string[]) => {
       // REAPER's "Open the ReaMesh app" action, when the app wasn't running.
       if (urls.some(isOpenLink)) void invoke("focus_main_window").catch(() => {});
       // A relay code asks right where it is, whatever the screen.
@@ -472,9 +480,17 @@ export default function App() {
       offerInvite(link);
       const m = modeRef.current;
       if (m === "hosting" || m === "client" || m === "downloading") toast(t("inviteWaitsInLobby"));
-    })
+    };
+    onOpenUrl(take)
       .then((f) => (unlisten = f))
       .catch(() => {});
+    // The link that started the app went out before this page could listen. The
+    // restart after an update gets the old one passed again.
+    if (!resumed) {
+      getCurrent()
+        .then((urls) => urls && take(urls))
+        .catch(() => {});
+    }
     return () => unlisten?.();
   }, []);
   // REAMESH_* actions pressed in REAPER that are the app's to carry out.
@@ -676,7 +692,11 @@ export default function App() {
   const sessions = JSON.stringify(
     instances
       .filter((i) => i.state?.mode === "hosting" || i.state?.mode === "client")
-      .map((i) => ({ port: i.port, hosting: i.state?.mode === "hosting" })),
+      .map((i) => {
+        const hosting = i.state?.mode === "hosting";
+        const files = hosting ? i.state?.waiting_media : i.state?.sending;
+        return { port: i.port, hosting, transfer: (files ?? 0) > 0 };
+      }),
   );
   useEffect(() => {
     setSessionState(JSON.parse(sessions));

@@ -416,16 +416,22 @@ export function Downloading({
           onInteractOutside={(e) => e.preventDefault()}
         >
           <DialogHeader>
-            <DialogTitle>{t("verifyTitle")}</DialogTitle>
+            <DialogTitle>{t(state.verify?.unreadable ? "verifyTitleUnreadable" : "verifyTitle")}</DialogTitle>
             <DialogDescription>
-              {state.verify?.listed ? t("verifyBodyListed") : t("verifyBodyNoList")}
+              {state.verify?.unreadable
+                ? t("verifyBodyUnreadable")
+                : state.verify?.listed
+                  ? t("verifyBodyListed")
+                  : t("verifyBodyNoList")}
             </DialogDescription>
           </DialogHeader>
-          <PluginBox>
-            {(state.verify?.extras ?? []).map((raw) => (
-              <PluginRow key={raw} raw={raw} />
-            ))}
-          </PluginBox>
+          {!state.verify?.unreadable && (
+            <PluginBox>
+              {(state.verify?.extras ?? []).map((raw) => (
+                <PluginRow key={raw} raw={raw} />
+              ))}
+            </PluginBox>
+          )}
           <DialogFooter>
             <Button
               variant="secondary"

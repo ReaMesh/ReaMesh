@@ -66,7 +66,8 @@ export const folderName = lastPart;
 /** The folder name a session's folder goes by in the backend's commands. */
 export const copyDirName = lastPart;
 
-function reveal(path: string) {
+/** The button of a toast that shows a file or folder on the disk. */
+export function reveal(path: string) {
   return {
     label: t(revealLabel),
     onClick: () => void revealItemInDir(path).catch(() => {}),

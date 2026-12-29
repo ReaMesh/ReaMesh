@@ -50,7 +50,7 @@ export function lastSessionAfter(
     // A host stopping is no news; only a session that ended on its own is.
     if (!wasGuest && !reason) return null;
     // Still loading: that folder isn't a whole copy of anything yet.
-    const whole = !before.loading && !before.placeholders;
+    const whole = !before.loading;
     return {
       name: before.session,
       reason,

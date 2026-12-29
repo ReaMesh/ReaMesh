@@ -2202,11 +2202,13 @@ fn join_unseen() -> bool {
     !frontmost_is_reaper()
 }
 
-/// A REAPER that is in a session: its control port, and whether it hosts.
+/// A REAPER that is in a session: its control port, whether it hosts, and whether
+/// files are on their way that leaving would cut off.
 #[derive(Clone, Copy, serde::Deserialize)]
 pub(crate) struct ActiveSession {
     port: u16,
     hosting: bool,
+    transfer: bool,
 }
 
 /// Every connected REAPER in a session, pushed by the webview whenever that
@@ -2286,14 +2288,14 @@ static QUIT_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// Call off the main thread: the dialog plugin dispatches NSAlert to the main
 /// run loop and blocks the calling thread. Presenting it directly from a
 /// run-loop observer throws an Objective-C exception.
-fn confirm_quit_while_hosting(app: &AppHandle, hosting: bool) -> bool {
+fn confirm_quit_while_hosting(app: &AppHandle, hosting: bool, transfer: bool) -> bool {
     if !hosting {
-        return confirm_quit_as_client(app);
+        return confirm_quit_as_client(app, transfer);
     }
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let lang = resolved_lang(app);
     app.dialog()
-        .message(tr(lang, "nativeQuitHostingBody"))
+        .message(quit_body(lang, "nativeQuitHostingBody", transfer))
         .title(tr(lang, "nativeQuitHostingTitle"))
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -2303,12 +2305,18 @@ fn confirm_quit_while_hosting(app: &AppHandle, hosting: bool) -> bool {
         .blocking_show()
 }
 
+/// A quit dialog's text, with a warning in front while files are on their way.
+fn quit_body(lang: Lang, key: &str, transfer: bool) -> String {
+    let body = tr(lang, key);
+    if transfer { format!("{} {body}", tr(lang, "nativeQuitTransfer")) } else { body.to_string() }
+}
+
 /// Same, for a guest: quitting leaves the session they are in.
-fn confirm_quit_as_client(app: &AppHandle) -> bool {
+fn confirm_quit_as_client(app: &AppHandle, transfer: bool) -> bool {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let lang = resolved_lang(app);
     app.dialog()
-        .message(tr(lang, "nativeQuitClientBody"))
+        .message(quit_body(lang, "nativeQuitClientBody", transfer))
         .title(tr(lang, "nativeQuitClientTitle"))
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(
@@ -2463,7 +2471,8 @@ fn confirm_leave_then_exit(app: AppHandle, sessions: Vec<ActiveSession>) {
         return;
     }
     std::thread::spawn(move || {
-        if !confirm_quit_while_hosting(&app, sessions.iter().any(|s| s.hosting)) {
+        let transfer = sessions.iter().any(|s| s.transfer);
+        if !confirm_quit_while_hosting(&app, sessions.iter().any(|s| s.hosting), transfer) {
             QUIT_PENDING.store(false, Ordering::SeqCst);
             return; // Exit was already prevented, so keep the app running.
         }

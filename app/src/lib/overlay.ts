@@ -17,7 +17,8 @@ export function closeOverlay() {
 }
 
 /** Tell the backend which REAPERs are in a session, so the quit handler can
- *  leave/stop each one (and confirm, if hosting) before the app exits. */
-export function setSessionState(sessions: { port: number; hosting: boolean }[]) {
+ *  leave/stop each one (and confirm, if hosting) before the app exits.
+ *  `transfer`: files are on their way that quitting would cut off. */
+export function setSessionState(sessions: { port: number; hosting: boolean; transfer: boolean }[]) {
   invoke("set_session_state", { sessions }).catch(() => {});
 }
