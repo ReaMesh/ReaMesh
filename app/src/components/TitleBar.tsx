@@ -2,7 +2,7 @@ import { Minus, Settings, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { Lockup } from "@/components/RMark";
+import { Lockup, RMark } from "@/components/RMark";
 import { UpdateIndicator } from "@/components/UpdateIndicator";
 import { Hint } from "@/components/Hint";
 import { useConnections, setActivePort } from "@/lib/connection";
@@ -30,7 +30,7 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
   const tabs = instances.length > 1 && (
     // Use a radio group so assistive technology can identify the active REAPER.
     // Include the port to distinguish instances with the same project name.
-    <nav role="radiogroup" aria-label={t("reaperInstances")} className="flex items-center gap-1">
+    <nav role="radiogroup" aria-label={t("reaperInstances")} className="flex min-w-0 items-center gap-1">
       {instances.map((inst) => {
         const label = inst.state?.project || `REAPER :${inst.port}`;
         const active = inst.port === activePort;
@@ -70,9 +70,15 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
         }}
         className="relative flex h-11 shrink-0 select-none items-center bg-background/80 pl-3"
       >
-        <Wordmark />
+        {/* Several REAPER instances need the room of the word. If that isn't
+            enough, their names get shorter: the window's buttons stay in reach. */}
+        {tabs ? (
+          <RMark height={18} className="pointer-events-none shrink-0 text-muted-foreground" />
+        ) : (
+          <Wordmark />
+        )}
         <UpdateIndicator className="ml-2.5" />
-        <div className="ml-auto flex h-full items-center gap-1">
+        <div className="ml-auto flex h-full min-w-0 items-center gap-1 pl-2.5">
           {tabs}
           <Hint label={t("settings")}>
             <button
@@ -80,7 +86,7 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
               onClick={onOpenSettings}
               aria-label={t("settings")}
               className={cn(
-                "mr-1 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
+                "mr-1 shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
                 focusRing,
               )}
             >
@@ -111,7 +117,7 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
         </div>
       )}
       {tabs && (
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex min-w-0 items-center gap-2">
           <UpdateIndicator />
           {tabs}
         </div>
@@ -165,7 +171,7 @@ function WindowControls() {
     focusRing,
   );
   return (
-    <div className="flex h-full items-stretch">
+    <div className="flex h-full shrink-0 items-stretch">
       <Hint label={t("minimizeWindow")}>
         <button
           type="button"
