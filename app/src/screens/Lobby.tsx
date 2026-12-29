@@ -1568,6 +1568,8 @@ function LastSessionBlock({
       : lastJoin?.ticket
         ? "unreachable"
         : "gone";
+  // Nothing went wrong when the host ended it, or once it is open again.
+  const calm = last.reason?.code === "host_ended" || retry === "back";
   const joinAgain =
     isCopyRefusal(last.reason) && lastJoin
       ? sessions.some((s) => s.session_id === lastJoin.session_id)
@@ -1596,7 +1598,7 @@ function LastSessionBlock({
             <div className="min-w-0 flex-1">
               <p className="truncate text-[14px] leading-5 font-medium">{last.name}</p>
               {last.reason ? (
-                <p className={cn("text-[12px]", retry === "back" ? "text-muted-foreground" : "text-amber-500")}>
+                <p className={cn("text-[12px]", calm ? "text-muted-foreground" : "text-amber-500")}>
                   {lastSessionReason(last.reason, retry)}
                 </p>
               ) : (
@@ -1649,10 +1651,10 @@ function LastSessionBlock({
                   </Button>
                 ) : (
                   <Button
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
                     disabled={!!running}
-                    className="-mr-0.5 px-2.5 text-[13px] text-foreground/80"
+                    className="text-[13px]"
                     onClick={() => void saveCopyAs(copyDir)}
                   >
                     <SwapText value={running?.dir === copyDir ? "copying" : "idle"}>

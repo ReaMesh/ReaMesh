@@ -544,7 +544,7 @@
   "reconnectAction": "Reconnect",
   "tryAgain": "Try again",
   "yourCopy": "Your copy",
-  "yourCopyKept": "Kept for 7 days",
+  "yourCopyKept": "Removed after 7 days",
   "saveCopyAs": "Save as…",
   "copySaved": "“{name}” saved",
   "copyFailed": "Couldn’t save the copy: {reason}",

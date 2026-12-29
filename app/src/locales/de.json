@@ -544,7 +544,7 @@
   "reconnectAction": "Erneut verbinden",
   "tryAgain": "Erneut versuchen",
   "yourCopy": "Deine Kopie",
-  "yourCopyKept": "Bleibt 7 Tage",
+  "yourCopyKept": "Wird nach 7 Tagen entfernt",
   "saveCopyAs": "Speichern unter…",
   "copySaved": "„{name}“ gespeichert",
   "copyFailed": "Die Kopie konnte nicht gespeichert werden: {reason}",
