@@ -119,6 +119,8 @@ With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER f
 - A move or trim no longer gets lost when somebody else's edit arrives before you let go
   of the mouse button. When they changed the same item meanwhile, their edit stays and
   yours snaps back.
+- Joining right after the host saved the project works. Before, the join failed at once
+  or after standing still for a minute.
 - A tempo change no longer moves and stretches the others' items twice.
 - When a host's computer goes to sleep or loses its network, guests notice instead of
   staying in a session without a host. They come back only to that same host, and

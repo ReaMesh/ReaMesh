@@ -2133,14 +2133,20 @@ impl Linked {
         )
         .unwrap();
         fs::write(self.project.join("Audio/kick.wav"), b"a new kick").unwrap();
+        self.name_plugins();
         self.served_hash(&blake3_of(&self.project.join("Song.rpp")))
+    }
+
+    /// The extension names the project's plugins again after every save.
+    fn name_plugins(&self) {
+        self.owner.set_session_meta(&format!(r#"{{"v":1,"project":"{PROJECT_ID}"}}"#));
     }
 
     fn served_hash(&self, want: &str) -> String {
         let (probe, sid) = discover(&self.owner, &self.staging);
         let served = wait_until(Duration::from_secs(20), || {
             probe.check_passphrase(&sid, "");
-            std::thread::sleep(Duration::from_millis(400));
+            wait_until(Duration::from_secs(8), || !status_of(&probe)["probe"]["ok"].is_null());
             status_of(&probe)["probe"]["preview"]["project_hash"] == want
         });
         assert!(served, "the new project hash was never served: {}", status_of(&probe)["probe"]);
@@ -2733,6 +2739,136 @@ fn a_join_into_a_linked_folder_waits_for_the_hosts_hashes() {
     let _ = fs::remove_dir_all(project);
     let _ = fs::remove_dir_all(staging);
     let _ = fs::remove_dir_all(saved);
+}
+
+/// `Song.rpp` as the host saves it: with a note of its own, `len` characters long.
+fn save_project(dir: &Path, note: char, len: usize) -> Vec<u8> {
+    let path = dir.join("Song.rpp");
+    let text = fs::read_to_string(&path).unwrap();
+    let kept = text.split("<!-- ").next().unwrap();
+    let saved = format!("{kept}<!-- {} -->\n", note.to_string().repeat(len));
+    fs::write(&path, &saved).unwrap();
+    saved.into_bytes()
+}
+
+/// Host a project whose list is done, save it and join in the same moment.
+/// `at_once` = the host answers with the list it has, as those before 1.5 do.
+fn join_right_after_a_save(tag: &str, note: char, len: usize, at_once: bool, also: impl Fn(&Path)) {
+    let project = temp_dir(&format!("saved-{tag}"));
+    let staging = temp_dir(&format!("saved-{tag}-staging"));
+    make_project(&project);
+    save_project(&project, 'a', 40);
+    let owner = host("saved", project.to_str().unwrap(), "Song.rpp", "").expect("host failed");
+    if at_once {
+        owner.answer_at_once();
+    }
+    let (client, sid) = discover(&owner, &staging);
+    std::thread::sleep(Duration::from_millis(1500)); // the first look at the folder is through
+    let saved = save_project(&project, note, len);
+    also(&project);
+    let asked = Instant::now();
+    assert!(client.join_session(&sid, ""));
+    let done = join_outcome(&client);
+    assert_eq!(done["state"], "ready", "{done}");
+    let took = asked.elapsed();
+    let got = PathBuf::from(done["project_path"].as_str().unwrap());
+    assert_eq!(fs::read(&got).unwrap(), saved, "not the project as saved");
+    assert_eq!(
+        blake3_of(&got.parent().unwrap().join("Audio/kick.wav")),
+        blake3_of(&project.join("Audio/kick.wav")),
+    );
+    assert!(took < Duration::from_secs(if at_once { 12 } else { 4 }), "took {took:?}");
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+#[test]
+fn a_join_right_after_a_save_of_the_same_length() {
+    join_right_after_a_save("same", 'b', 40, false, |_| {});
+}
+
+#[test]
+fn a_join_right_after_a_save_of_another_length() {
+    join_right_after_a_save("longer", 'b', 90, false, |_| {});
+}
+
+#[test]
+fn a_join_right_after_a_save_on_an_older_host_of_the_same_length() {
+    join_right_after_a_save("old-same", 'b', 40, true, |_| {});
+}
+
+/// The media was rendered anew as well, and the project uses one more file.
+#[test]
+fn a_join_right_after_a_save_on_an_older_host_of_another_length() {
+    join_right_after_a_save("old-longer", 'b', 90, true, |dir| {
+        fs::write(dir.join("Audio/kick.wav"), vec![7u8; KICK_SIZE / 2]).unwrap();
+    });
+}
+
+/// The list and the plugins the host names belong to the same save.
+#[test]
+fn a_join_right_after_a_save_waits_for_its_plugin_list() {
+    let project = temp_dir("saved-named");
+    let staging = temp_dir("saved-named-staging");
+    make_project(&project);
+    let owner = host("saved", project.to_str().unwrap(), "Song.rpp", "").expect("host failed");
+    owner.set_session_meta("before");
+    let (client, sid) = discover(&owner, &staging);
+    std::thread::sleep(Duration::from_millis(1500));
+    save_project(&project, 'b', 90);
+    assert!(client.join_session(&sid, ""));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_ne!(status_of(&client)["state"], "ready", "answered with the plugins of the last save");
+    owner.set_session_meta("after");
+    let done = join_outcome(&client);
+    assert_eq!(done["state"], "ready", "{done}");
+    assert_eq!(client.session_meta_json(), "after");
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+}
+
+/// A linked folder too gets the project as saved, and its link says so.
+#[test]
+fn a_join_into_a_linked_folder_right_after_a_save_on_an_older_host() {
+    let project = temp_dir("saved-linked");
+    let staging = temp_dir("saved-linked-staging");
+    let copy = temp_dir("saved-linked-copy");
+    make_project(&project);
+    fs::create_dir_all(copy.join("Audio")).unwrap();
+    fs::copy(project.join("Song.rpp"), copy.join("Song.rpp")).unwrap();
+    fs::copy(project.join("Audio/kick.wav"), copy.join("Audio/kick.wav")).unwrap();
+    let agreed = blake3_of(&copy.join("Song.rpp"));
+    save_project(&project, 'a', 40);
+
+    let owner = host_linked(&project);
+    owner.answer_at_once();
+    let (client, sid) = discover(&owner, &staging);
+    let link = serde_json::json!({
+        "project": PROJECT_ID,
+        "owner": session_owner(&client, &sid),
+        "project_file": "Song.rpp",
+        "name": "linked",
+        "hash": agreed,
+    });
+    fs::write(copy.join(LINK_FILE), link.to_string()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    let saved = save_project(&project, 'b', 40);
+    client.set_join_dest(copy.to_str().unwrap(), false);
+    assert!(client.join_session(&sid, ""));
+    let done = commit_outcome(&client);
+    assert_eq!(done["state"], "ready", "{done}");
+    assert_eq!(fs::read(copy.join("Song.rpp")).unwrap(), saved);
+    let link: Value = serde_json::from_str(&fs::read_to_string(copy.join(LINK_FILE)).unwrap()).unwrap();
+    assert_eq!(link["hash"], blake3_of(&copy.join("Song.rpp")));
+    drop(client);
+    drop(owner);
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(staging);
+    let _ = fs::remove_dir_all(copy);
 }
 
 // ---------- chat and notes ----------
