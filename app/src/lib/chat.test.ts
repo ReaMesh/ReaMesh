@@ -97,6 +97,15 @@ describe("chatBlocks", () => {
       { id: "p", text: "on its way", pending: true },
     ]);
   });
+
+  it("parts what is new from what was seen, but not from nothing", () => {
+    const items = [say(1, "l"), say(2, "l"), say(3, "l"), say(4, "me")];
+    const parts = (fresh: string) => chatBlocks(chat({ items }), BEN, fresh).map((b) => [b.key, !!b.fresh]);
+    expect(parts("id2")).toEqual([["id1", false], ["id2", true], ["id4", false]]);
+    expect(parts("id4")).toEqual([["id1", false], ["id4", true]]);
+    expect(parts("id1")).toEqual([["id1", false], ["id4", false]]);
+    expect(parts("gone")).toEqual([["id1", false], ["id4", false]]);
+  });
 });
 
 describe("lastLine", () => {

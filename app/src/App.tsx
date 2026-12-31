@@ -885,7 +885,7 @@ export default function App() {
   } else if (!asking && talk === "chat" && chat && (chat.key || chat.unsent.length > 0) && port != null) {
     screen = {
       key: "chat",
-      node: <Chat key={chat.key} chat={chat} port={port} between={between} onBack={closeTalk} />,
+      node: <Chat key={chat.key} chat={chat} state={state} port={port} between={between} onBack={closeTalk} />,
     };
   } else if (!asking && talk === "notes" && notes && (notes.key || notes.unsent.length > 0) && port != null) {
     screen = {

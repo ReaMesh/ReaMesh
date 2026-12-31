@@ -123,19 +123,24 @@ export interface ChatBlock {
   color: string;
   ts: number;
   lines: ChatLine[];
+  /** From here on nothing had been seen; never on the first one. */
+  fresh?: boolean;
 }
 
-/** The list as it is shown: the host's order, then the own messages on their way. */
+/** The list as it is shown: the host's order, then the own messages on their way.
+ *  The message `fresh` begins a block of its own, also in the middle of one. */
 export function chatBlocks(
   chat: Pick<ChatFrame, "items" | "pending" | "me">,
   self: { name: string; color: string },
+  fresh = "",
 ): ChatBlock[] {
   const blocks: ChatBlock[] = [];
   let last = 0;
   const add = (m: Omit<ChatMessage, "n">, pending: boolean) => {
     const b = blocks[blocks.length - 1];
     const same = b && b.who === m.who && b.name === m.name && b.color === m.color;
-    if (same && Math.abs(m.ts - last) < BLOCK_GAP_MS) {
+    const cut = !!b && m.id === fresh;
+    if (same && !cut && Math.abs(m.ts - last) < BLOCK_GAP_MS) {
       b.lines.push({ id: m.id, text: m.text, pending });
     } else {
       blocks.push({
@@ -145,6 +150,7 @@ export function chatBlocks(
         color: m.color,
         ts: m.ts,
         lines: [{ id: m.id, text: m.text, pending }],
+        ...(cut && { fresh: true }),
       });
     }
     last = m.ts;

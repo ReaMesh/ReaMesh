@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Ellipsis, Eraser } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Button } from "@/components/ui/button";
@@ -13,8 +13,10 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { BackHeader } from "@/components/BackHeader";
 import { FadeScroll } from "@/components/FadeScroll";
 import { BottomBar } from "@/components/Group";
+import { Hint } from "@/components/Hint";
 import { NotSent } from "@/components/NotSent";
-import { PeerAvatar } from "@/components/PeerAvatar";
+import { EmptySeat, PeerAvatar } from "@/components/PeerAvatar";
+import { TalkOffLine } from "@/components/TalkOffLine";
 import {
   author,
   chatBlocks,
@@ -29,9 +31,12 @@ import {
 import { send } from "@/lib/connection";
 import { useChatDraft } from "@/lib/drafts";
 import { resolveLang, t } from "@/lib/i18n";
+import { useKeepFocus } from "@/lib/keepFocus";
+import { useLastSession } from "@/lib/lastSession";
 import { useProfile } from "@/lib/profile";
-import { displayName } from "@/lib/types";
-import { cn, focusRing } from "@/lib/utils";
+import { talkOff } from "@/lib/talkOff";
+import { displayName, type ExtState } from "@/lib/types";
+import { cn, focusRing, hitArea } from "@/lib/utils";
 
 /** The clock, and the day in front of it for anything but today. */
 function when(ts: number): string {
@@ -74,7 +79,9 @@ function Block({ block }: { block: ChatBlock }) {
       <PeerAvatar peer={peer} size="sm" />
       <div className="min-w-0 flex-1">
         <p className="flex items-baseline gap-[7px] text-[12px]">
-          <span className="truncate font-semibold">{displayName(peer)}</span>
+          <Hint label={displayName(peer)} overflowOnly>
+            <span className="truncate font-semibold">{displayName(peer)}</span>
+          </Hint>
           <time className="shrink-0 text-muted-foreground tabular-nums">{when(block.ts)}</time>
         </p>
         {block.lines.map((l) => (
@@ -83,12 +90,26 @@ function Block({ block }: { block: ChatBlock }) {
             data-line={l.id}
             className={cn(
               "mt-px mb-1 cursor-text text-[13px] leading-[1.45] break-words whitespace-pre-wrap select-text",
-              l.pending && "opacity-45",
+              l.pending && "opacity-60",
             )}
           >
             <MessageText text={l.text} />
           </p>
         ))}
+      </div>
+    </div>
+  );
+}
+
+/** Nobody has written yet: a face, and the lines that would go beside it. */
+function Empty() {
+  const line = "h-[9px] rounded-full border-[1.5px] border-dashed border-white/25";
+  return (
+    <div aria-hidden="true" className="flex flex-1 items-center justify-center gap-3 pb-14">
+      <EmptySeat />
+      <div className="flex flex-col gap-2">
+        <span className={cn(line, "w-[92px]")} />
+        <span className={cn(line, "w-[58px]")} />
       </div>
     </div>
   );
@@ -120,6 +141,8 @@ function olderLine(old: string[]): string | null {
 function Field({ chat, port, onSent }: { chat: ChatFrame; port: number; onSent: () => void }) {
   const draft = useChatDraft(chat, (cmd) => send(cmd, port));
   const field = useRef<HTMLTextAreaElement>(null);
+  const error = useId();
+  const tooLong = messageTooLong(draft.text);
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
@@ -129,7 +152,11 @@ function Field({ chat, port, onSent }: { chat: ChatFrame; port: number; onSent: 
   if (!chat.live && !draft.text) return null;
   return (
     <>
-      {messageTooLong(draft.text) && <p className="px-1 text-[12px] text-red-400">{t("messageTooLong")}</p>}
+      {tooLong && (
+        <p id={error} role="alert" className="px-1 text-[12px] text-red-400">
+          {t("messageTooLong")}
+        </p>
+      )}
       <textarea
         ref={field}
         rows={1}
@@ -138,6 +165,8 @@ function Field({ chat, port, onSent }: { chat: ChatFrame; port: number; onSent: 
         value={draft.text}
         placeholder={t("writeMessage")}
         aria-label={t("writeMessage")}
+        aria-invalid={tooLong}
+        aria-describedby={tooLong ? error : undefined}
         onChange={(e) => draft.setText(e.target.value)}
         onKeyDown={(e) => {
           // Enter that ends an input method's composition is not ours.
@@ -147,7 +176,8 @@ function Field({ chat, port, onSent }: { chat: ChatFrame; port: number; onSent: 
           if (draft.submit()) onSent();
         }}
         className={cn(
-          "scroll-slim max-h-[136px] min-h-9 w-full resize-none rounded-md bg-muted px-3 py-2 text-[13px] leading-5 outline-none placeholder:text-muted-foreground",
+          "scroll-slim max-h-[136px] min-h-9 w-full resize-none rounded-md bg-muted px-3 py-2 text-[13px] leading-5 transition-shadow outline-none placeholder:text-muted-foreground",
+          "focus-visible:ring-1 focus-visible:ring-foreground/40",
           !chat.live && "text-muted-foreground",
         )}
       />
@@ -158,37 +188,50 @@ function Field({ chat, port, onSent }: { chat: ChatFrame; port: number; onSent: 
 /** The session's messages, during it and after its end. */
 export function Chat({
   chat,
+  state,
   port,
   between,
   onBack,
 }: {
   chat: ChatFrame;
+  state: ExtState;
   port: number;
   /** In no session and not on the way back into one. */
   between: boolean;
   onBack: () => void;
 }) {
   const profile = useProfile();
+  const screen = useRef<HTMLDivElement>(null);
+  useKeepFocus(screen);
+
+  // Seen once it stands here in the window that has the focus.
+  const focused = useFocused();
+  const unread = unreadMessages(chat);
+  const upTo = focused && unread.length > 0 ? newest(chat) : 0;
+  useEffect(() => {
+    if (upTo) send({ cmd: "chat_read", key: chat.key, n: upTo }, port);
+  }, [upTo, chat.key, port]);
+  // Where the new ones began, when this opened or while the window was out of sight.
+  const first = unread[0]?.id ?? "";
+  const [fresh, setFresh] = useState(first);
+  if (!focused && first && first !== fresh) setFresh(first);
+
   const unsent = shownUnsent(chat.unsent, ["say"], between);
   const blocks = chatBlocks(
     // Given up on: it stands under "Not sent" instead.
     { ...chat, pending: chat.pending.filter((p) => !unsent.some((u) => u.id === p.id)) },
     profile,
+    fresh,
   );
   const older = chat.live ? olderLine(chat.old) : null;
-
-  // Seen once it stands here in the window that has the focus.
-  const focused = useFocused();
-  const upTo = focused && unreadMessages(chat).length > 0 ? newest(chat) : 0;
-  useEffect(() => {
-    if (upTo) send({ cmd: "chat_read", key: chat.key, n: upTo }, port);
-  }, [upTo, chat.key, port]);
+  const last = useLastSession(port);
+  const off = chat.live ? null : talkOff(state, last, chat.host_old);
 
   // The list hangs from its lower end, so it stays at the newest line by itself.
   // Scrolled up, it stays with what is being read: by as much as has come in below
   // the message that was the last one. Above, the oldest may have gone meanwhile.
   const list = useRef<HTMLDivElement>(null);
-  const last = useRef({ id: "", below: 0 });
+  const end = useRef({ id: "", below: 0 });
   useLayoutEffect(() => {
     const el = list.current;
     if (!el) return;
@@ -196,10 +239,10 @@ export function Chat({
       const line = el.querySelector(`[data-line="${CSS.escape(id)}"]`);
       return line && el.firstElementChild!.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom;
     };
-    const now = below(last.current.id);
-    if (now !== null && el.scrollTop < -1) el.scrollTop -= now - last.current.below;
+    const now = below(end.current.id);
+    if (now !== null && el.scrollTop < -1) el.scrollTop -= now - end.current.below;
     const id = chat.items[chat.items.length - 1]?.id ?? "";
-    last.current = { id, below: below(id) ?? 0 };
+    end.current = { id, below: below(id) ?? 0 };
   }, [chat, between]);
 
   const [confirm, setConfirm] = useState(false);
@@ -211,7 +254,7 @@ export function Chat({
   };
   const canClear = chat.host && chat.live && chat.items.length > 0;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={screen} className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 px-4 pt-1 pb-1">
         <BackHeader screen="chat" title={t("chat")} onBack={onBack}>
           {canClear && (
@@ -221,8 +264,9 @@ export function Chat({
                   type="button"
                   aria-label={t("actionsFor", { name: t("chat") })}
                   className={cn(
-                    "relative grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/[0.07] hover:text-foreground data-[state=open]:bg-white/[0.07]",
+                    "grid size-7 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/[0.07] hover:text-foreground data-[state=open]:bg-white/[0.07]",
                     focusRing,
+                    hitArea,
                   )}
                 >
                   <Ellipsis className="size-4" aria-hidden="true" />
@@ -239,14 +283,25 @@ export function Chat({
         </BackHeader>
       </div>
 
-      <FadeScroll ref={list} hanging className="gap-[18px] pt-3.5 pb-1">
-        <div role="log" aria-label={t("chat")} className="flex flex-col gap-3.5 px-1">
-          {blocks.map((b) => (
-            <Block key={b.key} block={b} />
-          ))}
-        </div>
-        <NotSent items={unsent} port={port} />
-      </FadeScroll>
+      <div role="log" aria-label={t("chat")} className="flex min-h-0 flex-1 flex-col">
+        {blocks.length === 0 && unsent.length === 0 ? (
+          <Empty />
+        ) : (
+          <FadeScroll ref={list} hanging className="gap-[18px] pt-3.5 pb-1">
+            <div className="flex flex-col gap-3.5 px-1">
+              {blocks.map((b) => (
+                <Fragment key={b.key}>
+                  {b.fresh && (
+                    <div role="separator" aria-label={t("newMessages")} className="h-px shrink-0 bg-found/45" />
+                  )}
+                  <Block block={b} />
+                </Fragment>
+              ))}
+            </div>
+            <NotSent items={unsent} port={port} />
+          </FadeScroll>
+        )}
+      </div>
 
       <BottomBar className="flex-col">
         {older && <p className="px-1 text-[12px] text-muted-foreground">{older}</p>}
@@ -261,10 +316,12 @@ export function Chat({
             </Button>
           </div>
         )}
+        {off && <TalkOffLine off={off} />}
         <Field
           chat={chat}
           port={port}
           onSent={() => {
+            setFresh("");
             if (list.current) list.current.scrollTop = 0;
           }}
         />

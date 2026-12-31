@@ -58,7 +58,7 @@ function UnsentLine({ item, port }: { item: Unsent; port: number }) {
         <Button
           variant="ghost"
           size="sm"
-          aria-label={t("copy")}
+          aria-label={`${t("copy")}: ${item.text}`}
           className={button}
           onClick={() => void copyText(item.text).then(setCopied)}
         >
@@ -71,7 +71,7 @@ function UnsentLine({ item, port }: { item: Unsent; port: number }) {
         <Button
           variant="ghost"
           size="sm"
-          aria-label={t("dropUnsent")}
+          aria-label={`${t("dropUnsent")}: ${item.text}`}
           className={button}
           onClick={() => send({ cmd: "unsent_drop", id: item.id }, port)}
         >
