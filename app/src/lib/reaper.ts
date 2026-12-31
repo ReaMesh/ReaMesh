@@ -4,11 +4,9 @@
 
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { openPath } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import { scanSoon } from "@/lib/connection";
 import { t } from "@/lib/i18n";
-import { isMac } from "@/lib/platform";
 
 /** What REAPER needs before it can answer:
  *  - `open`: it isn't running;
@@ -26,8 +24,11 @@ async function reaperNeed(): Promise<ReaperNeed> {
 const NEED_POLL_MS = 1000;
 /** How long a REAPER started from here may take to show up as a process. */
 const LAUNCH_MS = 8000;
-/** After this long without an answer, REAPER is probably stuck on a dialog. */
+/** After this long without an answer, there is something to press again. */
 export const SLOW_START_MS = 8000;
+/** Even a REAPER that scans many plugins has answered by now: one that hasn't
+ *  waits on a dialog, or its extension never loaded. */
+export const NO_ANSWER_MS = 25_000;
 
 /** When REAPER was started from here, until it shows up as a process. */
 let launchedAt = 0;
@@ -37,10 +38,8 @@ const launching = () => Date.now() - launchedAt < LAUNCH_MS;
 export async function launchReaper(): Promise<boolean> {
   launchedAt = Date.now();
   try {
-    // macOS has one canonical bundle path; on Windows and Linux the program's
-    // location varies by install, so the backend resolves it (the webview can't).
-    if (isMac) await openPath("/Applications/REAPER.app");
-    else await invoke("launch_reaper");
+    // Where the program is varies by install, so the backend looks for it.
+    await invoke("launch_reaper");
   } catch {
     launchedAt = 0;
     toast.error(t("couldntOpenReaper"));
@@ -113,6 +112,15 @@ export function useReaper(installed = true) {
   };
 
   return { need, launch };
+}
+
+/** The folder of the portable REAPER that is running, null without one. */
+export async function portableReaper(): Promise<string | null> {
+  try {
+    return (await invoke<string | null>("portable_reaper")) ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** Bring the running REAPER to the front. */

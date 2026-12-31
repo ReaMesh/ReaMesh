@@ -31,6 +31,7 @@ import { buildDiagnostics } from "@/lib/diagnostics";
 import { LANGUAGES, getLangPref, resolveLang, setLangPref, t, useLang, type LangPref, type MsgKey } from "@/lib/i18n";
 import {
   getReaperPath,
+  installError,
   installExtension,
   refreshStatus,
   removeExtension,
@@ -918,7 +919,7 @@ function ReaperTopic({
     try {
       await setReaperPath(dir);
     } catch (e) {
-      toast.error(String(e));
+      toast.error(installError(e));
       return;
     }
     await refreshStatus();
@@ -935,7 +936,7 @@ function ReaperTopic({
       await refreshStatus();
       toast.success(t(instance ? "extInstalledToast" : "extInstalledIdleToast"));
     } catch (e) {
-      toast.error(String(e));
+      toast.error(installError(e));
     } finally {
       setBusy(false);
     }
@@ -947,7 +948,7 @@ function ReaperTopic({
       await refreshStatus();
       toast.success(t(instance ? "extRemovedToast" : "extRemovedIdleToast"));
     } catch (e) {
-      toast.error(String(e));
+      toast.error(installError(e));
     } finally {
       setBusy(false);
     }

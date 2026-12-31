@@ -12,10 +12,6 @@
     "core:window:allow-set-focus",
     "opener:default",
     "dialog:default",
-    "deep-link:default",
-    {
-      "identifier": "opener:allow-open-path",
-      "allow": [{ "path": "/Applications/REAPER.app" }]
-    }
+    "deep-link:default"
   ]
 }

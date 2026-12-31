@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { inkFor } from "./colors";
-import { formatBytes, formatPercent, reaperVersionKey, tildePath } from "./format";
+import { inkFor, isLight } from "./colors";
+import { formatBytes, formatPercent, reaperVersionKey, splitPath, tildePath } from "./format";
+import { installError, tooOldReaper, type ReaperStatus } from "./install";
 import { familiarFirst, hostSeenCount, recordHostJoin } from "./knownHosts";
 import { localizeLogEntry } from "./log";
 import { DEFAULT_CUSTOM_FOLDER, cleanRelativeFolder as cleanFolder, expandFolderTemplate } from "./mediaFolder";
+import { setLangPref } from "./i18n";
+import { PALETTE, clipName } from "./profile";
 import { initials, nameNumber, normalizeState, type Peer } from "./types";
 
 describe("initials", () => {
@@ -26,6 +29,55 @@ describe("tildePath", () => {
     expect(tildePath("/Users/Shared/REAPER")).toBe("/Users/Shared/REAPER");
     expect(tildePath("/Volumes/Work/Users/ana/REAPER")).toBe("/Volumes/Work/Users/ana/REAPER");
     expect(tildePath("C:\\Users\\ana\\AppData\\Roaming\\REAPER")).toBe("C:\\Users\\ana\\AppData\\Roaming\\REAPER");
+  });
+});
+
+describe("splitPath", () => {
+  it("cuts at a separator, so no folder name is torn apart", () => {
+    expect(splitPath("~/Library/Application Support/REAPER")).toEqual(["~/Library/Application Support", "/REAPER"]);
+    expect(splitPath("C:\\Users\\ana\\AppData\\Roaming\\REAPER")).toEqual(["C:\\Users\\ana", "\\AppData\\Roaming\\REAPER"]);
+  });
+  it("leaves a short path whole and still ends a very long name", () => {
+    expect(splitPath("~/.config/REAPER")).toEqual(["", "~/.config/REAPER"]);
+    const long = "/Volumes/" + "x".repeat(60);
+    expect(splitPath(long)).toEqual([long.slice(0, -26), "x".repeat(26)]);
+    expect(splitPath("/Volumes/Work/Audio/REAPER portable/").join("")).toBe("/Volumes/Work/Audio/REAPER portable/");
+  });
+});
+
+describe("clipName", () => {
+  it("counts characters as they are seen", () => {
+    expect(clipName("Ana")).toBe("Ana");
+    expect(clipName("a".repeat(40))).toBe("a".repeat(32));
+    expect(clipName("🎸".repeat(32))).toBe("🎸".repeat(32));
+  });
+  it("never cuts one in half and keeps to what the core stores", () => {
+    const family = "👨‍👩‍👧‍👦"; // seven code points
+    expect(clipName(family.repeat(20))).toBe(family.repeat(9));
+  });
+});
+
+describe("installError", () => {
+  setLangPref("en");
+  it("has a sentence for the reasons the backend names", () => {
+    expect(installError("no_permission: Permission denied (os error 13)")).toMatch(/can't write to this folder/);
+    expect(installError("folder_gone: /x")).toMatch(/doesn't exist/);
+    expect(installError("in_use: a (and: b)")).toMatch(/Quit REAPER/);
+  });
+  it("passes on what it has none for", () => {
+    expect(installError("other: No space left on device")).toBe("That didn't work: No space left on device");
+    expect(installError("plain text")).toBe("That didn't work: plain text");
+  });
+});
+
+describe("tooOldReaper", () => {
+  const status = (reaperVersion: string | null) => ({ reaperVersion }) as ReaperStatus;
+  it("knows an older one and never guesses", () => {
+    expect(tooOldReaper(status("7.08"))).toBe("7.08");
+    expect(tooOldReaper(status("6.83"))).toBe("6.83");
+    expect(tooOldReaper(status("7.12"))).toBeUndefined();
+    expect(tooOldReaper(status("7.74"))).toBeUndefined();
+    expect(tooOldReaper(status(null))).toBeUndefined();
   });
 });
 
@@ -74,6 +126,9 @@ describe("inkFor", () => {
     expect(inkFor("#101013")).toBe("#ffffff"); // near-black → light text
     expect(inkFor(undefined)).toBe("rgba(0,0,0,0.8)"); // unparseable → default
     expect(inkFor("#abc")).toBe(inkFor("#aabbcc")); // short hex expands
+  });
+  it("is dark on every color of the palette", () => {
+    expect(PALETTE.filter((c) => !isLight(c))).toEqual([]);
   });
 });
 

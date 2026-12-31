@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { MIN_REAPER, reaperVersionKey } from "@/lib/format";
+import { t } from "@/lib/i18n";
 
 // Extension-install plumbing: the Tauri backend checks REAPER's resource
 // folder and copies the bundled reaper_reamesh.dylib into UserPlugins.
@@ -18,6 +20,37 @@ export interface ReaperStatus {
   /** Version of a newer build's extension, pre-installed from a downloaded
    *  update before this app restarted into it. */
   preinstalled: string | null;
+  /** The REAPER this folder belongs to, as "7.74"; null when that can't be
+   *  told without starting it. */
+  reaperVersion: string | null;
+}
+
+/** What to say when the folder or the extension couldn't be changed. The
+ *  backend names the reason in front of the system's own words, which are only
+ *  shown for a reason there is no sentence for. */
+export function installError(e: unknown): string {
+  const [, code, detail] = /^([a-z_]+): ([^]*)$/.exec(String(e)) ?? [];
+  switch (code) {
+    case "no_permission":
+      return t("installNoPermission");
+    case "folder_gone":
+      return t("installFolderGone");
+    case "in_use":
+      return t("installInUse");
+    case "app_incomplete":
+      return t("installAppIncomplete");
+    default:
+      return t("installFailed", { reason: detail ?? String(e) });
+  }
+}
+
+/** The version of a REAPER that is too old for the extension, known before
+ *  anything is installed into it. */
+export function tooOldReaper(status: ReaperStatus): string | undefined {
+  const version = status.reaperVersion;
+  if (!version) return undefined;
+  const key = reaperVersionKey(version);
+  return key >= 0 && key < reaperVersionKey(MIN_REAPER) ? version : undefined;
 }
 
 let cachedPath: string | null = null;

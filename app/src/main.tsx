@@ -27,6 +27,9 @@ if (import.meta.env.DEV && params.get("raf") === "shim") {
 // without REAPER: installing, quitting ("Show REAPER") and opening it change the
 // mocked machine as they would the real one, and once opened it answers. `step` =
 // locate | restart | open | wait starts further on, `ts=on` has Tailscale running.
+// What can be wrong: `ini=none` (not REAPER's folder), `reaper=7.08` (its version),
+// `portable=1` (a portable one runs), `error=<code>` (why installing fails),
+// `fw=allowed` | `fw=blocked` (the Windows firewall, with a Windows user agent).
 if (import.meta.env.DEV && params.get("mock") === "onboarding") {
   const step = params.get("step");
   let installed = step === "restart" || step === "open" || step === "wait";
@@ -37,14 +40,16 @@ if (import.meta.env.DEV && params.get("mock") === "onboarding") {
   const callbacks = new Map<number, (e: unknown) => void>();
   const emit = (event: string) =>
     listeners.get(event)?.forEach((id) => callbacks.get(id)?.({ event, id, payload: null }));
+  let folder: string | null = params.get("folder");
   const status = () => ({
     reaperFound: step !== "locate",
     isReaperDir: params.get("ini") !== "none",
-    resourcePath: "/Users/you/Library/Application Support/REAPER",
-    userPlugins: "/Users/you/Library/Application Support/REAPER/UserPlugins",
+    resourcePath: folder ?? "/Users/you/Library/Application Support/REAPER",
+    userPlugins: `${folder ?? "/Users/you/Library/Application Support/REAPER"}/UserPlugins`,
     installed,
     upToDate: installed,
     preinstalled: null,
+    reaperVersion: params.get("reaper") ?? "7.74",
   });
   let cbId = 0;
   const w = window as unknown as Record<string, unknown>;
@@ -56,7 +61,7 @@ if (import.meta.env.DEV && params.get("mock") === "onboarding") {
     },
     unregisterCallback: (id: number) => callbacks.delete(id),
     convertFileSrc: (p: string) => p,
-    invoke: async (cmd: string, args?: { event: string; handler: number }) => {
+    invoke: async (cmd: string, args?: { event: string; handler: number; path?: string | null }) => {
       switch (cmd) {
         case "plugin:event|listen":
           listeners.set(args!.event, [...(listeners.get(args!.event) ?? []), args!.handler]);
@@ -64,6 +69,7 @@ if (import.meta.env.DEV && params.get("mock") === "onboarding") {
         case "reaper_status":
           return status();
         case "install_extension":
+          if (params.get("error")) throw `${params.get("error")}: Permission denied (os error 13)`;
           installed = true;
           emit("extension-installed");
           return status();
@@ -75,17 +81,28 @@ if (import.meta.env.DEV && params.get("mock") === "onboarding") {
           setTimeout(() => (running = false), 600);
           return true;
         case "launch_reaper":
-        case "plugin:opener|open_path":
           running = true;
           stale = false;
           answersAt = Date.now() + 2500;
           return undefined;
+        case "joined_projects":
+        case "linked_projects":
+          return [];
+        case "portable_reaper":
+          return params.get("portable") ? "/Volumes/Work/Audio/REAPER portable" : null;
         case "get_reaper_path":
-          return null;
+          return folder;
+        case "set_reaper_path":
+          folder = args?.path ?? null;
+          return undefined;
+        case "plugin:dialog|open":
+          return "/Volumes/Work/REAPER";
         case "get_language":
           return params.get("lang") ?? "system";
         case "firewall_allowed":
           return params.get("fw") === "allowed";
+        case "firewall_block":
+          return params.get("fw") === "blocked" ? "C:\\Program Files\\REAPER (x64)\\reaper.exe" : null;
         case "tailscale_active":
           return params.get("ts") === "on";
         case "open_settings":

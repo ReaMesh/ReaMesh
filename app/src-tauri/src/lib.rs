@@ -95,12 +95,31 @@ struct ReaperStatus {
     /// Version of the pre-installed copy from a downloaded update, while it
     /// is newer than this app.
     preinstalled: Option<String>,
+    /// The REAPER this folder belongs to, as "7.74", when that can be told
+    /// without starting it.
+    reaper_version: Option<String>,
 }
 
 fn resource_dir(custom_path: &Option<String>) -> Result<PathBuf, String> {
     match custom_path {
         Some(p) if !p.is_empty() => Ok(PathBuf::from(p)),
         _ => default_resource_dir().ok_or_else(|| "could not resolve home directory".into()),
+    }
+}
+
+/// An error the webview has words for: the code in front picks the sentence,
+/// the detail is for the log (and for `other`, which has no sentence).
+fn coded(code: &str, detail: impl std::fmt::Display) -> String {
+    format!("{code}: {detail}")
+}
+
+/// What kept a file from being written.
+fn write_error(e: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match e.kind() {
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "no_permission",
+        ErrorKind::NotFound => "folder_gone",
+        _ => "other",
     }
 }
 
@@ -137,26 +156,29 @@ fn store_custom_path(app: &AppHandle, path: Option<String>) -> Result<(), String
         Some(v) if !v.is_empty() => {
             // Only an existing folder, stored as its canonical absolute path
             // (no relative or `..` forms that resolve elsewhere later).
-            let dir = fs::canonicalize(&v).map_err(|e| e.to_string())?;
+            let dir = fs::canonicalize(&v).map_err(|e| coded("folder_gone", e))?;
             if !dir.is_dir() {
-                return Err("not a folder".into());
+                return Err(coded("folder_gone", "not a folder"));
             }
             if let Some(parent) = p.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                fs::create_dir_all(parent).map_err(|e| coded("other", e))?;
             }
-            // Windows canonicalizes to the verbatim `\\?\C:\…` form; keep the
-            // ordinary drive path the rest of the app (and the user) expects.
-            let dir = dir.to_string_lossy().into_owned();
-            let dir = match dir.strip_prefix(r"\\?\") {
-                Some(rest) if !rest.starts_with(r"UNC\") => rest.to_string(),
-                _ => dir,
-            };
-            fs::write(&p, dir.as_bytes()).map_err(|e| e.to_string())
+            fs::write(&p, plain_path(&dir).as_bytes()).map_err(|e| coded("other", e))
         }
         _ => {
             let _ = fs::remove_file(&p);
             Ok(())
         }
+    }
+}
+
+/// Windows canonicalizes to the verbatim `\\?\C:\…` form; keep the ordinary
+/// drive path the rest of the app (and the user) expects.
+fn plain_path(dir: &Path) -> String {
+    let dir = dir.to_string_lossy().into_owned();
+    match dir.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => rest.to_string(),
+        _ => dir,
     }
 }
 
@@ -474,6 +496,11 @@ fn apply_language(app: &AppHandle, pref: &str) {
     let _ = app.emit("language-changed", load_lang_pref(app));
 }
 
+/// REAPER keeps its settings in this folder.
+fn has_reaper_ini(dir: &Path) -> bool {
+    dir.join("reaper.ini").is_file() || dir.join("REAPER.ini").is_file()
+}
+
 fn compute_status(app: &AppHandle, custom_path: &Option<String>) -> Result<ReaperStatus, String> {
     let dir = resource_dir(custom_path)?;
     let user_plugins = dir.join("UserPlugins");
@@ -492,8 +519,7 @@ fn compute_status(app: &AppHandle, custom_path: &Option<String>) -> Result<Reape
         // look like a REAPER folder from then on: permanently suppressing the
         // "this isn't a REAPER folder" warning for exactly the folder that
         // needed it. Only REAPER's own artefacts count.
-        is_reaper_dir: dir.join("reaper.ini").is_file()
-            || dir.join("REAPER.ini").is_file()
+        is_reaper_dir: has_reaper_ini(&dir)
             || dir.join("reaper.exe").is_file()
             || dir.join("reaper-vstplugins64.ini").is_file()
             || dir.join("reaper-kb.ini").is_file(),
@@ -502,21 +528,22 @@ fn compute_status(app: &AppHandle, custom_path: &Option<String>) -> Result<Reape
         installed,
         up_to_date,
         preinstalled,
+        reaper_version: reaper_version(&dir),
     })
 }
 
 fn do_install(app: &AppHandle, custom_path: &Option<String>) -> Result<ReaperStatus, String> {
     let dir = resource_dir(custom_path)?;
     if !dir.is_dir() {
-        return Err(format!("REAPER folder not found at {}", dir.display()));
+        return Err(coded("folder_gone", dir.display()));
     }
     let src = bundled_plugin(app)?;
     if !src.is_file() {
-        return Err("the bundled extension is missing from the app resources".into());
+        return Err(coded("app_incomplete", src.display()));
     }
     let user_plugins = dir.join("UserPlugins");
     fs::create_dir_all(&user_plugins)
-        .map_err(|e| format!("could not create {}: {e}", user_plugins.display()))?;
+        .map_err(|e| coded(write_error(&e), format!("{}: {e}", user_plugins.display())))?;
     place_plugin(&user_plugins, |tmp| fs::copy(&src, tmp).map(|_| ()))?;
     clear_preinstalled(app);
     compute_status(app, custom_path)
@@ -531,7 +558,7 @@ fn place_plugin(
 ) -> Result<(), String> {
     let dest = user_plugins.join(PLUGIN_NAME);
     let tmp = user_plugins.join(format!(".{PLUGIN_NAME}.tmp"));
-    write(&tmp).map_err(|e| format!("copy failed: {e}"))?;
+    write(&tmp).map_err(|e| coded(write_error(&e), e))?;
     // A copy keeps the source's timestamp. Stamp it with the install time
     // instead: `extension_stale` compares it with REAPER's start to tell
     // whether a running REAPER already loaded this copy.
@@ -551,7 +578,10 @@ fn place_plugin(
                 let _ = fs::rename(&parked, &dest);
             }
             let _ = fs::remove_file(&tmp);
-            return Err(format!("install failed: {second} (and: {first})"));
+            // The folder took the temp file, so on Windows it is the old copy
+            // that can't be replaced: a REAPER holds it.
+            let code = if cfg!(target_os = "windows") { "in_use" } else { write_error(&second) };
+            return Err(coded(code, format!("{second} (and: {first})")));
         }
     }
     Ok(())
@@ -915,14 +945,40 @@ fn install_extension(app: AppHandle) -> Result<ReaperStatus, String> {
     Ok(st)
 }
 
+/// Copy a string out of a native call that writes a path or a label as UTF-8
+/// and returns whether there is one.
+#[cfg(target_os = "macos")]
+fn native_string(fill: impl FnOnce(*mut std::ffi::c_char, i32) -> i32) -> Option<String> {
+    let mut buf = [0u8; 4096];
+    if fill(buf.as_mut_ptr().cast(), buf.len() as i32) == 0 {
+        return None;
+    }
+    std::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok().map(str::to_string)
+}
+
+/// Locate REAPER.app: a portable install keeps it next to its resource folder,
+/// others are in one of the two Applications folders, and wherever else it
+/// lies, macOS knows it by its bundle id.
+#[cfg(target_os = "macos")]
+fn reaper_executable(resource_dir: &Path) -> Option<PathBuf> {
+    extern "C" {
+        fn reamesh_find_reaper(out: *mut std::ffi::c_char, cap: i32) -> i32;
+    }
+    let mut candidates = vec![resource_dir.join("REAPER.app"), PathBuf::from("/Applications/REAPER.app")];
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join("Applications/REAPER.app"));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_dir())
+        .or_else(|| native_string(|out, cap| unsafe { reamesh_find_reaper(out, cap) }).map(PathBuf::from))
+}
+
 /// Locate reaper.exe on Windows. Check portable installs first, then the known
 /// folder names in both Program Files directories.
 #[cfg(target_os = "windows")]
-fn reaper_executable(app: &AppHandle) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(dir) = resource_dir(&load_custom_path(app)) {
-        candidates.push(dir.join("reaper.exe"));
-    }
+fn reaper_executable(resource_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![resource_dir.join("reaper.exe")];
     for var in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(base) = std::env::var_os(var) {
             let base = PathBuf::from(base);
@@ -938,11 +994,8 @@ fn reaper_executable(app: &AppHandle) -> Option<PathBuf> {
 /// `/opt/REAPER` (with an optional link on the PATH), distribution packages
 /// put it on the PATH.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn reaper_executable(app: &AppHandle) -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(dir) = resource_dir(&load_custom_path(app)) {
-        candidates.push(dir.join("reaper"));
-    }
+fn reaper_executable(resource_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = vec![resource_dir.join("reaper")];
     if let Some(path) = std::env::var_os("PATH") {
         candidates.extend(std::env::split_paths(&path).map(|d| d.join("reaper")));
     }
@@ -997,13 +1050,98 @@ fn outside_env() -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
     out
 }
 
-/// Launch REAPER from the "waiting for REAPER" screen. macOS opens the bundle
-/// straight from the webview through the opener plugin instead.
-#[tauri::command]
-fn launch_reaper(app: AppHandle) -> Result<(), String> {
+/// "7.74" from how REAPER writes its version down: "7.74", "7.74+dev1230" or
+/// "7.74.0_f360e53u".
+fn version_label(raw: &str) -> Option<String> {
+    let digits = |s: &str| s.chars().take_while(char::is_ascii_digit).collect::<String>();
+    let (major, rest) = raw.trim().split_once('.')?;
+    let minor = digits(rest);
+    let whole = !major.is_empty() && digits(major) == major && !minor.is_empty();
+    whole.then(|| format!("{major}.{minor}"))
+}
+
+/// When a file was last written or put in place. An installer keeps the date
+/// the program was built, so the date it arrived counts as well.
+fn changed(path: &Path) -> Option<SystemTime> {
+    let m = fs::metadata(path).ok()?;
+    m.modified().ok().max(m.created().ok())
+}
+
+/// The version of the REAPER that uses this resource folder.
+fn reaper_version(resource_dir: &Path) -> Option<String> {
+    let program = reaper_executable(resource_dir);
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn reamesh_bundle_version(path: *const std::ffi::c_char, out: *mut std::ffi::c_char, cap: i32) -> i32;
+        }
+        let version = program.as_ref().and_then(|p| {
+            let path = std::ffi::CString::new(p.to_str()?).ok()?;
+            native_string(|out, cap| unsafe { reamesh_bundle_version(path.as_ptr(), out, cap) })
+        });
+        if let Some(v) = version.as_deref().and_then(version_label) {
+            return Some(v);
+        }
+    }
+    noted_version(resource_dir, program.as_deref())
+}
+
+/// The version REAPER noted in its folder when it last started. A program that
+/// arrived after that note may be any newer one, so then it isn't known.
+fn noted_version(resource_dir: &Path, program: Option<&Path>) -> Option<String> {
+    let note = resource_dir.join("reaper-install-rev.txt");
+    let noted = changed(&note)?;
+    if program.and_then(changed).is_some_and(|arrived| arrived > noted) {
+        return None;
+    }
+    version_label(&fs::read_to_string(note).ok()?)
+}
+
+/// The program file of a running REAPER.
+fn running_program() -> Option<PathBuf> {
+    let pid = reaper_pid()?;
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn proc_pidpath(pid: i32, buf: *mut std::ffi::c_void, size: u32) -> i32;
+        }
+        native_string(|out, cap| unsafe { proc_pidpath(pid as i32, out.cast(), cap as u32) }).map(PathBuf::from)
+    }
     #[cfg(target_os = "windows")]
     {
-        let exe = reaper_executable(&app).ok_or("could not find reaper.exe")?;
+        overlay_panel_win::program_of(pid)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+}
+
+/// The folder a portable REAPER keeps everything in: the one its program is
+/// in, when its settings are there too. None for an ordinary install.
+fn portable_dir(program: &Path) -> Option<PathBuf> {
+    // On a Mac the program is inside the bundle; the settings lie next to it.
+    let bundle = program.ancestors().find(|a| a.extension().is_some_and(|e| e == "app"));
+    let dir = bundle.unwrap_or(program).parent()?;
+    has_reaper_ini(dir).then(|| dir.to_path_buf())
+}
+
+/// The folder of the portable REAPER that is running, for the setup: it is the
+/// one the user works with, and the default folder isn't its.
+#[tauri::command]
+fn portable_reaper() -> Option<String> {
+    let dir = portable_dir(&running_program()?)?;
+    Some(plain_path(&fs::canonicalize(dir).ok()?))
+}
+
+/// Launch REAPER from the "waiting for REAPER" screen. Async, because macOS
+/// may check a new program for a while before it opens it.
+#[tauri::command]
+async fn launch_reaper(app: AppHandle) -> Result<(), String> {
+    let dir = resource_dir(&load_custom_path(&app))?;
+    #[cfg(target_os = "windows")]
+    {
+        let exe = reaper_executable(&dir).ok_or("could not find reaper.exe")?;
         std::process::Command::new(exe)
             .spawn()
             .map(|_| ())
@@ -1011,17 +1149,20 @@ fn launch_reaper(app: AppHandle) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = &app;
-        Err("launch_reaper is not used on macOS".into())
+        let bundle = reaper_executable(&dir).ok_or("could not find REAPER.app")?;
+        let opened = std::process::Command::new("/usr/bin/open")
+            .arg(bundle)
+            .status()
+            .map_err(|e| e.to_string())?;
+        opened.success().then_some(()).ok_or_else(|| "REAPER.app did not open".to_string())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         // The Flathub REAPER when its folder is the one in use, or when there
         // is no other REAPER to start.
         let flatpak_dir = flatpak_resource_dir();
-        let uses_flatpak = flatpak_dir.is_some()
-            && resource_dir(&load_custom_path(&app)).ok() == flatpak_dir;
-        let exe = reaper_executable(&app);
+        let uses_flatpak = flatpak_dir.is_some_and(|f| f == dir);
+        let exe = reaper_executable(&dir);
         let mut cmd = if (uses_flatpak || exe.is_none()) && flatpak_reaper_installed() {
             let mut c = std::process::Command::new("flatpak");
             c.args(["run", FLATPAK_REAPER_ID]);
@@ -2598,6 +2739,7 @@ pub fn run() {
             extension_stale,
             remove_extension,
             launch_reaper,
+            portable_reaper,
             reaper_pid,
             focus_reaper,
             show_system_menu,
@@ -2916,6 +3058,55 @@ mod tests {
         assert!(!is("Tailscale", "169.254.83.107"));
         assert!(!is("tailscale0", "100.128.0.1"));
         assert!(!is("en0", "fd12:3456:789a::1"));
+    }
+
+    #[test]
+    fn a_reaper_version_is_read_however_it_is_written() {
+        assert_eq!(version_label("7.74 ").as_deref(), Some("7.74"));
+        assert_eq!(version_label("7.74.0_f360e53u").as_deref(), Some("7.74"));
+        assert_eq!(version_label("7.08+dev1230\n").as_deref(), Some("7.08"));
+        assert_eq!(version_label("7"), None);
+        assert_eq!(version_label("v7.74"), None);
+        assert_eq!(version_label(""), None);
+    }
+
+    #[test]
+    fn a_noted_version_counts_until_a_newer_program_arrives() {
+        let dir = std::env::temp_dir().join(format!("reamesh-rev-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (note, program) = (dir.join("reaper-install-rev.txt"), dir.join("reaper"));
+        assert_eq!(noted_version(&dir, None), None);
+        fs::write(&program, b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&note, b"7.08 ").unwrap();
+        assert_eq!(noted_version(&dir, Some(&program)).as_deref(), Some("7.08"));
+        assert_eq!(noted_version(&dir, None).as_deref(), Some("7.08"));
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&program, b"y").unwrap();
+        assert_eq!(noted_version(&dir, Some(&program)), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_portable_reaper_is_told_by_the_settings_next_to_it() {
+        let dir = std::env::temp_dir().join(format!("reamesh-portable-{}", std::process::id()));
+        let bundled = dir.join("REAPER.app/Contents/MacOS/REAPER");
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        assert_eq!(portable_dir(&bundled), None);
+        fs::write(dir.join("reaper.ini"), b"").unwrap();
+        assert_eq!(portable_dir(&bundled).as_deref(), Some(dir.as_path()));
+        assert_eq!(portable_dir(&dir.join("reaper")).as_deref(), Some(dir.as_path()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_install_error_names_its_reason() {
+        let e = |k: std::io::ErrorKind| write_error(&k.into());
+        assert_eq!(e(std::io::ErrorKind::PermissionDenied), "no_permission");
+        assert_eq!(e(std::io::ErrorKind::ReadOnlyFilesystem), "no_permission");
+        assert_eq!(e(std::io::ErrorKind::NotFound), "folder_gone");
+        assert_eq!(e(std::io::ErrorKind::BrokenPipe), "other");
+        assert_eq!(coded("folder_gone", "/x"), "folder_gone: /x");
     }
 
     #[test]

@@ -14,6 +14,8 @@
 //! Unlike AppKit, Win32 window calls are safe to make from any thread, so the
 //! follow loop lives on its own thread rather than hopping to the main one.
 
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -109,8 +111,8 @@ fn pid_of(hwnd: HWND) -> u32 {
     pid
 }
 
-fn process_name(hwnd: HWND) -> Option<String> {
-    let pid = pid_of(hwnd);
+/// The program file of a running process.
+pub fn program_of(pid: u32) -> Option<PathBuf> {
     if pid == 0 {
         return None;
     }
@@ -122,7 +124,11 @@ fn process_name(hwnd: HWND) -> Option<String> {
     };
     let _ = unsafe { CloseHandle(handle) };
     ok.ok()?;
-    Some(String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase())
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..len as usize])))
+}
+
+fn process_name(hwnd: HWND) -> Option<String> {
+    Some(program_of(pid_of(hwnd))?.to_string_lossy().to_ascii_lowercase())
 }
 
 /// Is this window one of *our* REAPER's? When a pid is pinned the check is a

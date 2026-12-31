@@ -534,6 +534,32 @@ int reamesh_reaper_pid(void) {
     return app ? app.processIdentifier : 0;
 }
 
+static int copy_string(NSString *s, char *out, int cap) {
+    return s.length && [s getCString:out maxLength:cap encoding:NSUTF8StringEncoding] ? 1 : 0;
+}
+
+// Where REAPER.app is when it is in none of the usual places. 0 when macOS
+// doesn't know one.
+int reamesh_find_reaper(char *out, int cap) {
+    @autoreleasepool {
+        NSURL *url = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:kReaperBundleId];
+        return copy_string(url.path, out, cap);
+    }
+}
+
+// The version of an app bundle, read from the file: NSBundle would keep the
+// one it saw first after an update.
+int reamesh_bundle_version(const char *path, char *out, int cap) {
+    @autoreleasepool {
+        NSURL *app = [NSURL fileURLWithPath:@(path) isDirectory:YES];
+        NSDictionary *info = [NSDictionary
+            dictionaryWithContentsOfURL:[app URLByAppendingPathComponent:@"Contents/Info.plist"]
+                                  error:nil];
+        NSString *version = info[@"CFBundleShortVersionString"];
+        return [version isKindOfClass:NSString.class] ? copy_string(version, out, cap) : 0;
+    }
+}
+
 // Bring a REAPER instance to the front (pid 0 = the first one running), for the
 // "REAPER isn't responding" banner: the dialog it is waiting on comes with it.
 // Returns 0 when no such REAPER runs.

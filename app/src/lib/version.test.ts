@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { MIN_REAPER } from "./format";
 import { PROTO, compareVersions, protoSkew, versionSkew } from "./version";
 
 // App, extension, core and relay release together under one version; the first
@@ -20,6 +21,12 @@ describe("PROTO", () => {
     expect(protoSkew(PROTO)).toBe("same");
     expect(protoSkew(PROTO + 1)).toBe("newer");
     expect(protoSkew(undefined)).toBe("older");
+  });
+});
+
+describe("MIN_REAPER", () => {
+  it("is the one the extension asks for", () => {
+    expect(/kMinReaperVersion = "([\d.]+)"/.exec(read("extension/src/reamesh.cpp"))?.[1]).toBe(MIN_REAPER);
   });
 });
 

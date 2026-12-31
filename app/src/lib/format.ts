@@ -27,6 +27,21 @@ export function tildePath(path: string): string {
   return path.replace(/^\/(?:Users(?!\/Shared\/)|home)\/[^/]+(?=\/)/, "~");
 }
 
+/** Where a path in one line is cut in two: the end stays readable while the rest
+ *  gives way. At a separator, so no folder name is torn apart, unless the last
+ *  one alone is too long. */
+export function splitPath(path: string, end = 26): [string, string] {
+  if (path.length <= end) return ["", path];
+  const from = path.length - end;
+  const at = path.slice(from, -1).search(/[/\\]/);
+  const cut = at < 0 ? from : from + at;
+  return [path.slice(0, cut), path.slice(cut)];
+}
+
+/** The oldest REAPER the extension works with, mirrored from
+ *  `kMinReaperVersion` (extension/src/reamesh.cpp). */
+export const MIN_REAPER = "7.12";
+
 /** Sortable key for a REAPER version label. REAPER numbers releases as a
  *  decimal (7.0 < 7.07 < 7.12, 5.11 < 5.111 < 5.12), so the fraction digits are
  *  right-padded to three. Mirrors `reaperVersionKey` in the extension; -1 when
