@@ -601,7 +601,7 @@ pub(crate) fn command(cmd: &str, v: &JsonValue) -> bool {
             d.open.touch();
         }
         "note_done" | "note_delete" => {}
-        "note_begin" | "note_jump" | "note_edit" | "note_move" => return !notes,
+        "note_begin" | "note_jump" | "note_edit" | "note_move" | "note_move_back" => return !notes,
         _ => return false,
     }
     true

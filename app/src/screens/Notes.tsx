@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Check, ChevronRight, Copy, Ellipsis, LocateFixed, Pencil, Trash2 } from "lucide-react";
+import { ArrowRightToLine, Check, ChevronRight, Copy, Ellipsis, Pencil, Trash2 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,18 +18,24 @@ import { Hint } from "@/components/Hint";
 import { ListSlot, LIST_SPRING } from "@/components/ListSlot";
 import { NotSent } from "@/components/NotSent";
 import { ITEM, Item, atBar, rowTop } from "@/components/ProjectParts";
+import { TalkOffLine } from "@/components/TalkOffLine";
+import { UndoLine } from "@/components/UndoLine";
 import { author, shownUnsent } from "@/lib/chat";
 import { copyText } from "@/lib/clipboard";
 import { send } from "@/lib/connection";
 import { t } from "@/lib/i18n";
-import { deleteNotes, undoDeletes, useHiddenNotes, useUndoCount } from "@/lib/noteDeletes";
+import { useKeepFocus } from "@/lib/keepFocus";
+import { useLastSession } from "@/lib/lastSession";
+import { UNDO_MS, deleteNotes, undoDeletes, useHiddenNotes, useUndoCount } from "@/lib/noteDeletes";
 import { notesWritable, splitNotes, type Note, type NotesFrame } from "@/lib/notes";
+import { talkOff } from "@/lib/talkOff";
 import { displayName, type ExtState } from "@/lib/types";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, focusRingInset, hitArea } from "@/lib/utils";
 
 const menuButton = cn(
-  "relative grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/[0.07] hover:text-foreground data-[state=open]:bg-white/[0.07]",
+  "grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/[0.07] hover:text-foreground data-[state=open]:bg-white/[0.07]",
   focusRing,
+  hitArea,
 );
 
 function NoteRow({
@@ -69,30 +75,32 @@ function NoteRow({
           {note.done && <Check className="size-[11px]" strokeWidth={3} aria-hidden="true" />}
         </span>
       </button>
-      <button
-        type="button"
-        onClick={onJump}
-        className={cn("flex min-w-0 flex-1 items-start gap-3 rounded-md py-2.5 text-left", focusRing)}
-      >
-        <span className="min-w-0 flex-1">
-          <Hint label={note.text} overflowOnly>
-            <span
-              className={cn(
-                "line-clamp-3 text-[13px] leading-[1.4] break-words transition-opacity",
-                note.done && "text-muted-foreground",
-                // A change the host confirms at once never shows as one on its way.
-                note.pending && "opacity-45 delay-500",
-              )}
-            >
-              {note.text}
-            </span>
-          </Hint>
-          <span className="block truncate text-[12px] text-muted-foreground">
-            {displayName(author(note))}
+      <Hint label={note.label ? t("revealPeerTrack", { name: note.label }) : undefined} align="end" slow>
+        <button
+          type="button"
+          onClick={onJump}
+          className={cn("flex min-w-0 flex-1 items-start gap-3 rounded-md py-2.5 text-left", focusRingInset)}
+        >
+          <span className="min-w-0 flex-1">
+            <Hint label={note.text} overflowOnly>
+              <span
+                className={cn(
+                  "line-clamp-3 text-[13px] leading-[1.4] break-words transition-opacity",
+                  note.done && "text-muted-foreground",
+                  // A change the host confirms at once never shows as one on its way.
+                  note.pending && !note.done && "opacity-60 delay-500",
+                )}
+              >
+                {note.text}
+              </span>
+            </Hint>
+            <Hint label={displayName(author(note))} overflowOnly>
+              <span className="block truncate text-[12px] text-muted-foreground">{displayName(author(note))}</span>
+            </Hint>
           </span>
-        </span>
-        <span className="shrink-0 pt-px text-[12px] text-muted-foreground tabular-nums">{note.label}</span>
-      </button>
+          <span className="shrink-0 pt-px text-[12px] text-muted-foreground tabular-nums">{note.label}</span>
+        </button>
+      </Hint>
       <div className="py-1.5 pl-1">{menu}</div>
     </div>
   );
@@ -137,7 +145,7 @@ export function Notes({
   const { open, done } = splitNotes(notes.items, hidden);
   const [unfolded, setUnfolded] = useState(false);
   const [confirmAll, setConfirmAll] = useState(false);
-  const writable = notesWritable(notes);
+  const writable: boolean = notesWritable(notes);
   const command = (cmd: string, args: Record<string, unknown>) =>
     send({ cmd, key: notes.key, ...args }, port);
 
@@ -160,6 +168,25 @@ export function Notes({
       (ids) => command("note_delete", { ids }),
     );
   const deleted = useUndoCount(port, notes.key);
+  // The last one moved, for as long as it can go back. The move itself went out.
+  const [moved, setMoved] = useState<{ id: string } | null>(null);
+  useEffect(() => {
+    if (!moved) return;
+    const id = setTimeout(() => setMoved(null), UNDO_MS);
+    return () => clearTimeout(id);
+  }, [moved]);
+  const move = (id: string) => {
+    command("note_move", { id });
+    setMoved({ id });
+  };
+  const canMoveBack = writable && !!moved && [...open, ...done].some((x) => x.id === moved.id);
+  const last = useLastSession(port);
+  // The project's own notes go on after a session. That it ended is news only here,
+  // while this was open.
+  const [apart] = useState(between);
+  const off = !notes.key || (between ? apart : writable) ? null : talkOff(state, last, !notes.write);
+  const screen = useRef<HTMLDivElement>(null);
+  useKeepFocus(screen);
 
   const rows = (list: Note[]) => (
     <AnimatePresence initial={false}>
@@ -185,9 +212,9 @@ export function Notes({
                     </MenuItem>
                   )}
                   {writable && (
-                    <MenuItem onSelect={() => command("note_move", { id: note.id })}>
-                      <LocateFixed />
-                      {t("noteMoveHere")}
+                    <MenuItem onSelect={() => move(note.id)}>
+                      <ArrowRightToLine />
+                      {t("noteMoveToCursor")}
                     </MenuItem>
                   )}
                   <MenuItem onSelect={() => void copyText(note.text)}>
@@ -215,7 +242,7 @@ export function Notes({
   const all = open.length + done.length;
   const unsent = shownUnsent(notes.unsent, ["add", "text"], between);
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={screen} className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 px-4 pt-1 pb-1">
         <BackHeader screen="notes" title={t("notes")} onBack={onBack}>
           {notes.host && writable && all > 0 && (
@@ -255,6 +282,7 @@ export function Notes({
                 className={cn(
                   "flex items-center gap-1.5 rounded px-1 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
                   focusRing,
+                  hitArea,
                 )}
               >
                 <ChevronRight
@@ -281,29 +309,38 @@ export function Notes({
         </FadeScroll>
       )}
 
-      {/* In a place of its own, unlike a toast: it covers neither the way back nor a
-          row, and stays exactly as long as there is something to undo. */}
       <div role="status" className="shrink-0">
         <AnimatePresence initial={false}>
+          {canMoveBack && (
+            <ListSlot key="moved">
+              <BottomBar>
+                <UndoLine
+                  text={t("noteMoved")}
+                  onUndo={() => {
+                    command("note_move_back", { id: moved.id });
+                    setMoved(null);
+                  }}
+                />
+              </BottomBar>
+            </ListSlot>
+          )}
           {deleted > 0 && (
             <ListSlot key="undo">
               <BottomBar>
-                <div className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl bg-card py-2 pr-2 pl-3.5 text-[13px]">
-                  <span className="flex-1">{t("notesDeleted", { count: deleted })}</span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="text-[13px]"
-                    onClick={() => undoDeletes(port, notes.key)}
-                  >
-                    {t("undo")}
-                  </Button>
-                </div>
+                <UndoLine
+                  text={t("notesDeleted", { count: deleted })}
+                  onUndo={() => undoDeletes(port, notes.key)}
+                />
               </BottomBar>
             </ListSlot>
           )}
         </AnimatePresence>
       </div>
+      {off && (
+        <BottomBar>
+          <TalkOffLine off={off} />
+        </BottomBar>
+      )}
 
       <Dialog open={confirmAll && all > 0} onOpenChange={setConfirmAll}>
         <DialogContent>

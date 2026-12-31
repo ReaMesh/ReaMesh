@@ -56,6 +56,7 @@ function isClipped(el: Element) {
 export function Hint({
   label,
   side = "bottom",
+  align,
   slow,
   overflowOnly,
   className,
@@ -63,6 +64,8 @@ export function Hint({
 }: {
   label?: string;
   side?: "top" | "bottom" | "left" | "right";
+  /** Which end of the element it lines up with, where the middle would cover something. */
+  align?: "start" | "end";
   /** Wait longer before showing, for a hint on a whole row. */
   slow?: boolean;
   /** Only when the text is cut off, for a label that repeats the text itself. */
@@ -80,8 +83,10 @@ export function Hint({
       <TooltipTrigger
         asChild
         onPointerMove={(e) => {
-          if (wanted(e.currentTarget)) e.stopPropagation();
-          else e.preventDefault();
+          if (!wanted(e.currentTarget)) return e.preventDefault();
+          // One inside that had nothing to say has prevented it for itself only.
+          e.defaultPrevented = false;
+          e.stopPropagation();
         }}
         onFocus={(e) => {
           if (!wanted(e.currentTarget) || !e.currentTarget.matches(":focus-visible")) e.preventDefault();
@@ -92,6 +97,7 @@ export function Hint({
       {label && (
         <TooltipContent
           side={side}
+          align={align}
           sideOffset={6}
           collisionBoundary={boundary?.current ?? undefined}
           collisionPadding={6}

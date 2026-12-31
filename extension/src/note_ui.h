@@ -467,11 +467,22 @@ static void stickNoteFromMenu() {
   else stickNoteHere();
 }
 
+// Where the note that was moved last from the app was before, for its Undo.
+static std::pair<std::string, note_tie::Place> g_noteBack;
+
 static void moveNoteHere(const std::string& id) {
   const double t = noteCursor();
+  const NoteRow* row = noteRow(id);
   note_tie::Place place;
-  if (noteRow(id) && notePlaceAt(t, noteItemHere(t), &place))
-    noteCmd({{"op", "move"}, {"id", id}, {"place", notePlaceJson(place)}});
+  if (!row || !notePlaceAt(t, noteItemHere(t), &place)) return;
+  g_noteBack = {id, row->place};
+  noteCmd({{"op", "move"}, {"id", id}, {"place", notePlaceJson(place)}});
+}
+
+static void moveNoteBack(const std::string& id) {
+  if (id != g_noteBack.first || !noteRow(id)) return;
+  noteCmd({{"op", "move"}, {"id", id}, {"place", notePlaceJson(g_noteBack.second)}});
+  g_noteBack.first.clear();
 }
 
 // ---------- jumping ----------

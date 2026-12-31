@@ -28,9 +28,9 @@
 //! (`{on,forget}`; `forget` = switched off by hand, which removes the hosted
 //! project's saved chat too). `key` is the one of the frame the user was looking
 //! at; a command with another one is dropped, also the ones that are the
-//! extension's (`note_begin`, `note_jump`, `note_edit`, `note_move`). Whenever
-//! something changes, and to every new client, the server sends a
-//! `{"type":"chat", …}` and a `{"type":"notes", …}` frame.
+//! extension's (`note_begin`, `note_jump`, `note_edit`, `note_move`,
+//! `note_move_back`). Whenever something changes, and to every new client, the
+//! server sends a `{"type":"chat", …}` and a `{"type":"notes", …}` frame.
 //!
 //! Multiple REAPER instances on one machine (the documented dev setup) each
 //! bind the first free port in `CTL_PORTS`; the app scans the whole range and

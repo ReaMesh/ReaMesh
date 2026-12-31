@@ -6634,6 +6634,7 @@ static void stickNoteHere();
 static void stickNoteFromApp();
 static void jumpToNote(const std::string& id, bool edit);
 static void moveNoteHere(const std::string& id);
+static void moveNoteBack(const std::string& id);
 static bool notesDrawn();
 
 // ---------- item-tint lock signal (local view transform only) ----------
@@ -8691,6 +8692,8 @@ static void ctlDispatch(const json& cmd) {
     jumpToNote(jsonStr(cmd, "id"), c == "note_edit");
   } else if (c == "note_move") {
     moveNoteHere(jsonStr(cmd, "id"));
+  } else if (c == "note_move_back") {
+    moveNoteBack(jsonStr(cmd, "id"));
   } else if (c == "set_media_folder") {
     // App setting: where media copied into the project goes (mediaCopyDir).
     // Applies to the next copy; what was copied before stays where it is.
