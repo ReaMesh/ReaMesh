@@ -10,7 +10,7 @@ const KEY = "reamesh.resume";
 /** Older than this, a leftover note is from some other exit: ignore it. */
 const MAX_AGE_MS = 60_000;
 
-export type ResumeScreen = "settings" | "credits" | "joined" | null;
+export type ResumeScreen = "settings" | "credits" | "joined" | "news" | null;
 
 let current: () => ResumeScreen = () => null;
 

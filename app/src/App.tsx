@@ -459,25 +459,28 @@ export default function App() {
   // only there.
   const [settingsOpen, setSettingsOpen] = useState(
     resumed?.screen === "settings" ||
-      ((resumed?.screen === "credits" || resumed?.screen === "joined") && ownTitleBar),
+      ((resumed?.screen === "credits" || resumed?.screen === "joined" || resumed?.screen === "news") && ownTitleBar),
   );
   const [creditsOpen, setCreditsOpen] = useState(resumed?.screen === "credits");
   const [joinedOpen, setJoinedOpen] = useState(resumed?.screen === "joined");
+  const [newsOpen, setNewsOpen] = useState(resumed?.screen === "news");
   useLang(); // re-render the whole tree when the language changes
   const appVersion = useAppVersion();
 
   // Remembered across the restart after an update.
-  const screenRef = useRef({ settingsOpen, creditsOpen, joinedOpen });
-  screenRef.current = { settingsOpen, creditsOpen, joinedOpen };
+  const screenRef = useRef({ settingsOpen, creditsOpen, joinedOpen, newsOpen });
+  screenRef.current = { settingsOpen, creditsOpen, joinedOpen, newsOpen };
   useEffect(() => {
     trackScreen(() =>
       screenRef.current.creditsOpen
         ? "credits"
         : screenRef.current.joinedOpen
           ? "joined"
-          : screenRef.current.settingsOpen
-            ? "settings"
-            : null,
+          : screenRef.current.newsOpen
+            ? "news"
+            : screenRef.current.settingsOpen
+              ? "settings"
+              : null,
     );
   }, []);
 
@@ -619,6 +622,7 @@ export default function App() {
     !settingsOpen &&
     !creditsOpen &&
     !joinedOpen &&
+    !newsOpen &&
     reaper !== undefined &&
     !holdBlank &&
     !state &&
@@ -833,6 +837,8 @@ export default function App() {
     screen = { key: "credits", node: <Credits onBack={() => setCreditsOpen(false)} /> };
   } else if (joinedOpen) {
     screen = { key: "joined", node: <JoinedProjects onBack={() => setJoinedOpen(false)} /> };
+  } else if (newsOpen) {
+    screen = { key: "news", node: <WhatsNew onBack={() => setNewsOpen(false)} /> };
   } else if (settingsOpen) {
     screen = {
       key: "settings",
@@ -841,6 +847,7 @@ export default function App() {
           onBack={() => setSettingsOpen(false)}
           onOpenCredits={() => setCreditsOpen(true)}
           onOpenJoined={() => setJoinedOpen(true)}
+          onOpenNews={() => setNewsOpen(true)}
         />
       ),
     };

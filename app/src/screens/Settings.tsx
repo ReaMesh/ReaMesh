@@ -1234,7 +1234,7 @@ function IdentitySection() {
   );
 }
 
-function HelpTopic({ onOpenCredits }: { onOpenCredits: () => void }) {
+function HelpTopic({ onOpenCredits, onOpenNews }: { onOpenCredits: () => void; onOpenNews: () => void }) {
   // Repeated clicks only extend the checkmark's stay, so spamming the row can't
   // make it flicker; a click while a copy is still being built is ignored.
   const [copied, setCopied] = useState(false);
@@ -1260,6 +1260,10 @@ function HelpTopic({ onOpenCredits }: { onOpenCredits: () => void }) {
       <Group>
         <ActionRow large label={t("documentation")} onClick={() => openUrl("https://reamesh.com/docs")}>
           <ExternalLink className="size-4 text-muted-foreground" aria-hidden="true" />
+        </ActionRow>
+        <Divider inset={false} />
+        <ActionRow large label={t("whatsNewTitle")} screen="news" onClick={onOpenNews}>
+          <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
         </ActionRow>
         <Divider inset={false} />
         <ActionRow large label={t("copyDiagnostics")} sub={t("diagnosticsSub")} onClick={copyDiagnostics}>
@@ -1383,10 +1387,12 @@ export function Settings({
   onBack,
   onOpenCredits,
   onOpenJoined,
+  onOpenNews,
 }: {
   onBack?: () => void;
   onOpenCredits: () => void;
   onOpenJoined: () => void;
+  onOpenNews: () => void;
 }) {
   useLang(); // re-render when the language changes
   const tab = useSettingsTab();
@@ -1514,7 +1520,9 @@ export function Settings({
               <IdentitySection />
             </>
           )}
-          {tab === "help" && <HelpTopic onOpenCredits={leaveFor(onOpenCredits)} />}
+          {tab === "help" && (
+            <HelpTopic onOpenCredits={leaveFor(onOpenCredits)} onOpenNews={leaveFor(onOpenNews)} />
+          )}
         </FadeScroll>
       </motion.div>
     </div>

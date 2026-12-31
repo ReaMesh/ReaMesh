@@ -11,6 +11,7 @@ import {
   type MotionValue,
 } from "motion/react";
 import { Button } from "@/components/ui/button";
+import { BackHeader } from "@/components/BackHeader";
 import { FadeScroll } from "@/components/FadeScroll";
 import { BottomBar, ScreenTitle } from "@/components/Group";
 import { PeerAvatar } from "@/components/PeerAvatar";
@@ -46,7 +47,7 @@ import { cn } from "@/lib/utils";
 import { TOPICS } from "@/settings/SettingsTabs";
 
 // What is new since the last release, each with its name as the app uses it, a line
-// and a picture. Shown once in front of the Lobby (lib/whatsNew.ts).
+// and a picture. Shown once in front of the Lobby (lib/whatsNew.ts), and from Settings.
 
 const person = (id: string, color: string): Peer => ({ id, name: id, color, is_self: false, is_owner: false, track: 0, rtt: 0 });
 
@@ -487,7 +488,7 @@ function useScrollKeys() {
   return pane;
 }
 
-export function WhatsNew({ onDone }: { onDone: () => void }) {
+export function WhatsNew(props: { onDone: () => void } | { onBack: () => void }) {
   const profile = useProfile();
   const me = person(profile.name.trim() || t("youBadge"), profile.color);
   const colors = companions(me.color);
@@ -497,11 +498,18 @@ export function WhatsNew({ onDone }: { onDone: () => void }) {
   // "1.5": the page is about the whole release, its later fixes included.
   const version = useAppVersion().split(".").slice(0, 2).join(".");
   const title = version ? t("whatsNewIn", { version }) : t("whatsNewTitle");
-  useAnswerKeys(true, onDone, onDone);
+  const onDone = "onDone" in props ? props.onDone : undefined;
+  useAnswerKeys(!!onDone, onDone, onDone);
   const pane = useScrollKeys();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <ScreenTitle className="shrink-0 px-4 pt-1 pb-3 text-center">{title}</ScreenTitle>
+      {"onBack" in props ? (
+        <div className="shrink-0 px-4 pt-1 pb-3">
+          <BackHeader screen="news" title={title} onBack={props.onBack} />
+        </div>
+      ) : (
+        <ScreenTitle className="shrink-0 px-4 pt-1 pb-3 text-center">{title}</ScreenTitle>
+      )}
       <FadeScroll ref={pane} className="gap-7 pt-1 pb-5">
         <Point name={t("notes")} line={t("whatsNewNotes")}>
           <Frame>
@@ -527,11 +535,13 @@ export function WhatsNew({ onDone }: { onDone: () => void }) {
           <SettingsPage me={me} />
         </Point>
       </FadeScroll>
-      <BottomBar>
-        <Button className="flex-1" onClick={onDone}>
-          {t("next")}
-        </Button>
-      </BottomBar>
+      {onDone && (
+        <BottomBar>
+          <Button className="flex-1" onClick={onDone}>
+            {t("next")}
+          </Button>
+        </BottomBar>
+      )}
     </div>
   );
 }

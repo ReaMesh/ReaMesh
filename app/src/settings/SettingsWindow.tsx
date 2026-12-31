@@ -6,6 +6,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { Settings } from "@/screens/Settings";
 import { Credits } from "@/screens/Credits";
 import { JoinedProjects } from "@/screens/JoinedProjects";
+import { WhatsNew } from "@/screens/WhatsNew";
 import { startScanning } from "@/lib/connection";
 import { enterScreen } from "@/lib/focus";
 import { t, useLang } from "@/lib/i18n";
@@ -19,7 +20,7 @@ import { loadReaperPath, refreshStatus } from "@/lib/install";
 startScanning();
 loadReaperPath().then(refreshStatus);
 
-type Sub = "credits" | "joined" | null;
+type Sub = "credits" | "joined" | "news" | null;
 
 export function SettingsWindow() {
   useLang(); // re-render the whole tree when the language changes
@@ -55,11 +56,17 @@ export function SettingsWindow() {
     screen = { key: "credits", node: <Credits onBack={() => setSub(null)} /> };
   } else if (sub === "joined") {
     screen = { key: "joined", node: <JoinedProjects onBack={() => setSub(null)} /> };
+  } else if (sub === "news") {
+    screen = { key: "news", node: <WhatsNew onBack={() => setSub(null)} /> };
   } else {
     screen = {
       key: "settings",
       node: (
-        <Settings onOpenCredits={() => setSub("credits")} onOpenJoined={() => setSub("joined")} />
+        <Settings
+          onOpenCredits={() => setSub("credits")}
+          onOpenJoined={() => setSub("joined")}
+          onOpenNews={() => setSub("news")}
+        />
       ),
     };
   }
