@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { ChevronLeft, ExternalLink } from "lucide-react";
+import { ChevronLeft, ExternalLink, Globe, Wifi, type LucideIcon } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { FirewallNotice } from "@/components/FirewallNotice";
-import { ScreenTitle } from "@/components/Group";
+import { Divider, Group, ScreenTitle } from "@/components/Group";
 import { PathField } from "@/components/PathField";
 import { ProfileFields } from "@/components/ProfileEditor";
 import { ProjectPicture, type Phase } from "@/components/ProjectPicture";
@@ -15,19 +15,25 @@ import { t } from "@/lib/i18n";
 import { installExtension, refreshStatus, setReaperPath, type ReaperStatus } from "@/lib/install";
 import { useProfile } from "@/lib/profile";
 import { showReaper, useReaper } from "@/lib/reaper";
+import { showTailscaleSteps } from "@/lib/tailscale";
 import { cn } from "@/lib/utils";
 
-// First-run setup in three steps: what ReaMesh is, who you are, and REAPER.
-// The last one asks only for what REAPER needs next and moves on by itself:
-// found, extension installed, restarted. Once REAPER starts with the extension,
-// the waiting screen has the rest (BeforeReaper).
+// First-run setup, kept to three steps: who you are, how you work together, and
+// REAPER. The last one asks only for what REAPER needs next and moves on by itself:
+// found, extension installed, restarted. Once REAPER starts with the extension, the
+// waiting screen has the rest (BeforeReaper).
 
-const STEPS = ["welcome", "you", "reaper"] as const;
+const STEPS = ["welcome", "together", "reaper"] as const;
+const REAPER = STEPS.indexOf("reaper");
 
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
 const LOCATE_POLL_MS = 2000;
+
+/** The step someone was at when another screen took the window: on Windows and
+ *  Linux, Settings does. */
+let left: number | null = null;
 
 /** As tall as its content, gliding to a new height instead of jumping. */
 function Glide({ children }: { children: ReactNode }) {
@@ -54,6 +60,51 @@ function Glide({ children }: { children: ReactNode }) {
   );
 }
 
+const APPEAR = {
+  initial: { opacity: 0, y: 4, filter: "blur(4px)" },
+  animate: { opacity: 1, y: 0, filter: "blur(0px)" },
+  exit: { opacity: 0, filter: "blur(4px)", transition: { duration: 0.12, ease: EASE_OUT } },
+  transition: { duration: 0.28, ease: EASE_OUT },
+} as const;
+
+const BODY = "text-[13px] leading-5 text-balance text-muted-foreground";
+
+function Way({ icon: Icon, title, sub, children }: { icon: LucideIcon; title: string; sub: string; children?: ReactNode }) {
+  return (
+    <div className="flex min-h-[52px] items-center gap-3 px-3 py-2">
+      <span className="grid size-8 shrink-0 place-items-center rounded-full bg-foreground/10 text-foreground/80">
+        <Icon className="size-4" aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] leading-[18px]">{title}</p>
+        <p className="text-pretty text-[12px] leading-4 text-muted-foreground">{sub}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** The two guests of the picture. How it works over the internet is in Settings:
+ *  it takes the others, so it can't be done here. */
+function Ways() {
+  return (
+    <Group>
+      <Way icon={Wifi} title={t("sameNetwork")} sub={t("sameNetworkSub")} />
+      <Divider />
+      <Way icon={Globe} title={t("relaySettings")} sub={t("overInternetSub")}>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="h-7 shrink-0 px-2.5 text-[12px]"
+          onClick={showTailscaleSteps}
+        >
+          {t("howItWorks")}
+        </Button>
+      </Way>
+    </Group>
+  );
+}
+
 export function Onboarding({
   status,
   connected,
@@ -68,15 +119,15 @@ export function Onboarding({
   const profile = useProfile();
   const name = profile.name.trim();
   // Whoever has a name has been here before: only REAPER is left to set up.
-  const [intro] = useState(!name);
-  const [step, setStep] = useState(intro ? 0 : 2);
+  const [intro] = useState(!name || left !== null);
+  const [step, setStep] = useState(left ?? (intro ? 0 : REAPER));
   const [busy, setBusy] = useState(false);
   const { need, launch } = useReaper(status.installed);
 
-  const over = step === 2 && (connected || (status.installed && need === "wait"));
+  const over = step === REAPER && (connected || (status.installed && need === "wait"));
   const now: Phase =
-    step < 2
-      ? (["welcome", "you"] as const)[step]
+    STEPS[step] !== "reaper"
+      ? STEPS[step]
       : status.installed && (need === "open" || need === "restart")
         ? need
         : status.reaperFound
@@ -86,6 +137,15 @@ export function Onboarding({
   const last = useRef(now);
   if (!over) last.current = now;
   const phase = last.current;
+
+  const back = useRef<number | null>(null);
+  back.current = intro && !over ? step : null;
+  useEffect(() => {
+    left = null;
+    return () => {
+      left = back.current;
+    };
+  }, []);
 
   const tile = useRef<HTMLDivElement>(null);
   const done = useRef(onDone);
@@ -126,7 +186,7 @@ export function Onboarding({
       setBusy(false);
     }
   };
-  const forward = () => name && setStep(2);
+  const forward = () => name && setStep(step + 1);
 
   const folder = (
     <PathField
@@ -139,12 +199,18 @@ export function Onboarding({
     />
   );
   const firewall = <FirewallNotice className="items-center text-center" />;
-  const page: { title: string; body: string; below?: ReactNode; label: string; act: () => void } = {
-    welcome: { title: t("welcome"), body: t("tagline"), label: t("getStarted"), act: () => setStep(1) },
-    you: {
-      title: t("yourNameTitle"),
-      body: t("yourNameBody"),
+  const page: { title: string; body?: string; below?: ReactNode; label: string; act: () => void } = {
+    welcome: {
+      title: t("welcome"),
+      body: t("tagline"),
       below: <ProfileFields large autoFocus onDone={forward} />,
+      label: t("next"),
+      act: forward,
+    },
+    together: {
+      title: t("togetherTitle"),
+      body: t("togetherBody"),
+      below: <Ways />,
       label: t("next"),
       act: forward,
     },
@@ -199,14 +265,11 @@ export function Onboarding({
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={phase}
-              className={cn("text-center", step === 2 && "min-h-[122px]")}
-              initial={{ opacity: 0, y: 4, filter: "blur(4px)" }}
-              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-              exit={{ opacity: 0, filter: "blur(4px)", transition: { duration: 0.12, ease: EASE_OUT } }}
-              transition={{ duration: 0.28, ease: EASE_OUT }}
+              className={cn("text-center", step === REAPER && "min-h-[122px]")}
+              {...APPEAR}
             >
               <ScreenTitle className="text-balance">{page.title}</ScreenTitle>
-              <p className="mt-1.5 text-[13px] leading-5 text-balance text-muted-foreground">{page.body}</p>
+              {page.body && <p className={cn("mt-1.5", BODY)}>{page.body}</p>}
               {page.below && <div className="pt-4 text-left">{page.below}</div>}
             </motion.div>
           </AnimatePresence>
@@ -250,7 +313,7 @@ export function Onboarding({
           </AnimatePresence>
           <Button
             className="relative min-w-0 flex-1"
-            disabled={phase === "you" && !name}
+            disabled={phase === "welcome" && !name}
             onClick={page.act}
           >
             <SwapText value={page.label}>{page.label}</SwapText>

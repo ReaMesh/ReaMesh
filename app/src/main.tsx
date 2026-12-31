@@ -26,7 +26,7 @@ if (import.meta.env.DEV && params.get("raf") === "shim") {
 // Mock enough of Tauri to walk through the first-run setup in a plain browser,
 // without REAPER: installing, quitting ("Show REAPER") and opening it change the
 // mocked machine as they would the real one, and once opened it answers. `step` =
-// locate | restart | open | wait starts further on.
+// locate | restart | open | wait starts further on, `ts=on` has Tailscale running.
 if (import.meta.env.DEV && params.get("mock") === "onboarding") {
   const step = params.get("step");
   let installed = step === "restart" || step === "open" || step === "wait";
@@ -86,6 +86,11 @@ if (import.meta.env.DEV && params.get("mock") === "onboarding") {
           return params.get("lang") ?? "system";
         case "firewall_allowed":
           return params.get("fw") === "allowed";
+        case "tailscale_active":
+          return params.get("ts") === "on";
+        case "open_settings":
+          emit("menu:settings"); // in this window, as on Windows and Linux
+          return undefined;
         default:
           return undefined; // Setters are no-ops in the mock.
       }

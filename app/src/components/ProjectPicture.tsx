@@ -30,6 +30,7 @@ import {
   W,
   WINDOW_H,
   atBar,
+  companionNames,
   companions,
   rowTop,
   useCameraMove,
@@ -39,22 +40,23 @@ import {
 } from "@/components/ProjectParts";
 import { RMark } from "@/components/RMark";
 import { MARK_H, TILE, TILE_LOOK } from "@/components/ScanSpinner";
+import { Guest, Owner, camera as cameraOn, placeAll } from "@/components/HostAndGuests";
 import type { Profile } from "@/lib/profile";
 import { cn } from "@/lib/utils";
 
 // The picture of the first-run setup: a small project (ProjectParts) with
-// people at work in it. One drags an item, one records a take.
+// people at work in it. One drags an item, one records a take, one is you.
 //
-// It starts inside the project. For the connection it steps back until REAPER's
-// whole window is visible and shows what is true at that moment: not there yet,
-// the R outside it, the R in it, closed. When REAPER starts, the R flies over to
-// the waiting screen (ScanSpinner).
+// It starts inside the project. Then it steps back: first the others' computers come
+// into view next to yours (HostAndGuests), and for the connection only REAPER's window
+// is left, with what is true at that moment: not there yet, the R outside it, the R in
+// it, closed. When REAPER starts, the R flies over to the waiting screen (ScanSpinner).
 
 export type Phase =
-  /** Two people at work. */
+  /** Two people at work, and your own pointer joins them. */
   | "welcome"
-  /** Your own pointer joins them. */
-  | "you"
+  /** You host: the project goes over to the two of them. */
+  | "together"
   /** No REAPER found. */
   | "locate"
   /** REAPER is there, the extension isn't in it yet. */
@@ -227,7 +229,13 @@ function Take({ beat, color }: { beat: Beat; color: string }) {
 
 /* ---------- the whole picture ---------- */
 
+/** How the picture shares a page with the text under it: it takes what is left,
+ *  up to where the project ends. */
+export const PICTURE_FIT = "max-h-[110vw] min-h-[132px] flex-1";
+
 const EDGE = 16;
+/** From here down (a share of the height) the project is mostly gone. */
+const FADED = 0.7;
 
 export function ProjectPicture({
   phase,
@@ -249,45 +257,66 @@ export function ProjectPicture({
   // On the way out the waiting screen has the tile.
   const gone = !useIsPresent() && !reduce;
 
-  const inside = phase === "welcome" || phase === "you";
+  const inside = phase === "welcome";
+  const places = phase === "together" ? placeAll(size) : null;
   const beat = useStory(phase === "welcome" && !reduce);
   const { ben, lena } = companions(me.color);
+  const names = companionNames(me.name);
   const room = size.h - EDGE - TILE / 2 - 8;
   const scale = inside ? size.w / W : Math.min((size.w - 72) / W, room / (WINDOW_H + STRIP));
-  const camera = {
-    scale,
-    x: inside ? 0 : (size.w - W * scale) / 2,
-    // Inside, a low picture scrolls until the people are in its clear upper half.
-    y: inside
-      ? Math.min(0, size.h * 0.46 - ME.y * scale)
-      : EDGE + (room - (WINDOW_H + STRIP) * scale) / 2 + STRIP * scale,
-  };
-  const cameraMove = useCameraMove(inside);
+  const camera = places
+    ? cameraOn(places.host)
+    : {
+        scale,
+        x: inside ? 0 : (size.w - W * scale) / 2,
+        // Inside, a low picture scrolls until the people are in its clear upper half.
+        y: inside
+          ? Math.min(0, size.h * 0.46 - ME.y * scale)
+          : EDGE + (room - (WINDOW_H + STRIP) * scale) / 2 + STRIP * scale,
+      };
+  const view = inside ? "inside" : places ? "together" : "alone";
+  const cameraMove = useCameraMove(view);
 
+  const alone = view === "alone";
   const there = phase !== "locate" && phase !== "open";
   const tileIn = phase !== "locate" && phase !== "install";
   const tileRests = useSettled(tileIn, CAMERA_MS) === tileIn;
   const windowBottom = camera.y + WINDOW_H * scale;
   const windowMiddle = camera.y + ((WINDOW_H - STRIP) / 2) * scale;
 
-  // Your mouse over the picture moves your pointer in it.
+  // Your mouse over the picture moves your pointer in it, down to where it has
+  // faded into the page.
   const [mouse, setMouse] = useState<Pt | null>(null);
+  const mine = inside && beat >= Beat.Record;
   const track = (e: PointerEvent<HTMLDivElement>) => {
     const box = e.currentTarget.getBoundingClientRect();
-    setMouse({ x: (e.clientX - box.left) / scale, y: (e.clientY - box.top - camera.y) / scale });
+    const y = e.clientY - box.top;
+    setMouse(y > box.height * FADED ? null : { x: (e.clientX - box.left) / scale, y: (y - camera.y) / scale });
   };
 
   return (
     <div
       ref={ref}
       aria-hidden="true"
-      className={cn("relative overflow-hidden", phase === "you" && "cursor-none", className)}
-      onPointerMove={phase === "you" ? track : undefined}
+      className={cn(
+        "relative overflow-hidden transition-opacity duration-200",
+        // Only while yours is drawn in its place.
+        mine && mouse && "cursor-none",
+        // Too low for computers with something between them.
+        places && size.h < 96 && "opacity-0",
+        className,
+      )}
+      onPointerMove={inside ? track : undefined}
       onPointerLeave={() => setMouse(null)}
     >
+      <AnimatePresence>
+        {places && <Guest key="ben" way="wifi" places={places} name={names.ben} color={ben} mine={me.color} />}
+        {places && <Guest key="lena" way="internet" places={places} name={names.lena} color={lena} mine={me.color} />}
+      </AnimatePresence>
+
       <motion.div
         // Reduced motion: the other view fades in instead of the camera moving.
-        key={reduce ? String(inside) : "camera"}
+        key={reduce ? view : "camera"}
         className="absolute top-0 left-0"
         style={{ width: W, height: H, transformOrigin: "0 0" }}
         initial={reduce ? { ...camera, opacity: 0 } : false}
@@ -317,7 +346,7 @@ export function ProjectPicture({
             strokeDasharray="6 6"
           />
         </motion.svg>
-        <ReaperWindow inside={inside} move={cameraMove} there={there} dim={!inside}>
+        <ReaperWindow inside={inside} move={cameraMove} there={there} dim={alone}>
           <Grid />
           <Panel armed={beat >= Beat.RecordPress && beat < Beat.Done ? TAKE.row : undefined} />
           <Tracks />
@@ -329,31 +358,31 @@ export function ProjectPicture({
           {inside && beat >= Beat.Arrive && (
             <Peer
               key="lena"
-              name="Lena"
+              name={names.lena}
               color={lena}
               from={{ x: 128, y: 214 }}
               to={beat < Beat.Grab ? ARM : { x: atBar(TAKE.from) + 24, y: TAKE_Y + 24 }}
               down={beat === Beat.RecordPress}
-              dim={phase === "you"}
             />
           )}
           {inside && beat >= Beat.Arrive && (
             <Peer
               key="ben"
-              name="Ben"
+              name={names.ben}
               color={ben}
               from={{ x: 262, y: 44 }}
               to={beat < Beat.Drag ? GRAB : beat < Beat.LetGo ? DROP : { x: DROP.x + 34, y: DROP.y - 14 }}
               move={beat === Beat.Drag ? DRAG : GLIDE}
               down={beat >= Beat.Grab && beat < Beat.Drop}
-              dim={phase === "you"}
             />
           )}
-          {inside && phase !== "welcome" && (
-            <Me key="me" name={me.name} color={me.color} at={phase === "you" ? mouse : null} />
-          )}
+          {mine && <Me key="me" name={me.name} color={me.color} at={mouse} />}
         </AnimatePresence>
       </motion.div>
+
+      <AnimatePresence>
+        {places && <Owner key="me" place={places.host} {...me} />}
+      </AnimatePresence>
 
       {/* Inside, the project runs out into the page below it. */}
       <motion.div
@@ -364,7 +393,7 @@ export function ProjectPicture({
       />
 
       <AnimatePresence initial={!still}>
-        {!inside && (
+        {alone && (
           <motion.div
             key="tile"
             ref={tile}

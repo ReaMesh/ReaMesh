@@ -66,7 +66,8 @@ import {
 import { getProfile, useProfile } from "@/lib/profile";
 import { nearbyBlocked, setNearby, useNearby } from "@/lib/nearby";
 import { openSettings } from "@/lib/settingsTab";
-import { decodeTicket, normalizeTicket } from "@/lib/ticket";
+import { showTailscaleSteps } from "@/lib/tailscale";
+import { decodeTicket, normalizeTicket, ticketAddrs, ticketReach } from "@/lib/ticket";
 import { initials, type ExtState, type LogEntry, type SessionAd } from "@/lib/types";
 import { checkForUpdate, restartToUpdate, useUpdate } from "@/lib/updater";
 import { protoSkew } from "@/lib/version";
@@ -114,6 +115,15 @@ function checkErrorText(error: CheckError): string {
   if (error === "version") return t("hostOtherVersion");
   if (error === "unverified") return t("hostUnverified");
   return t("checkNoAnswer");
+}
+
+/** How far the code of a host that doesn't answer carries, when that may be why:
+ *  only through the host's network, or also over Tailscale. */
+function codeReach(code: string): "lan" | "tailscale" | null {
+  const ips = ticketAddrs(code)?.ips ?? [];
+  if (!ips.length || decodeTicket(code)?.relays) return null;
+  const reach = ticketReach(ips);
+  return reach === "public" ? null : reach === "lan" ? "lan" : "tailscale";
 }
 
 /** Run a passphrase pre-check until it answers, is replaced, or times out. */
@@ -979,6 +989,13 @@ function InviteCard({
   };
 
   const revealRef = useReveal(open);
+  // Whoever has a relay knows how to reach the others.
+  const elsewhere = useRelays().length === 0 && (
+    <button type="button" onClick={showTailscaleSteps} className={quietLink}>
+      <span className="truncate">{t("notSameNetwork")}</span>
+    </button>
+  );
+  const reach = error === "unknown" ? codeReach(raw ?? "") : null;
   const fade = {
     initial: { opacity: 0, filter: "blur(4px)" },
     animate: { opacity: 1, filter: "blur(0px)", transition: { duration: 0.2 } },
@@ -999,22 +1016,20 @@ function InviteCard({
               <SectionLabel aside={<SectionClose onClick={close} />}>{t("inviteCode")}</SectionLabel>
             </motion.div>
           ) : centered ? (
-            <motion.div key="button" {...fade} className="flex justify-center">
-              <Hint label={t("ticketJoinHint")}>
-                <Button variant="secondary" className="text-[13px]" onClick={() => setRaw("")}>
-                  <Ticket className="size-4 text-muted-foreground" aria-hidden="true" />
-                  {t("enterInviteCode")}
-                </Button>
-              </Hint>
+            <motion.div key="button" {...fade} className="flex flex-col items-center gap-2.5">
+              <Button variant="secondary" className="text-[13px]" onClick={() => setRaw("")}>
+                <Ticket className="size-4 text-muted-foreground" aria-hidden="true" />
+                {t("enterInviteCode")}
+              </Button>
+              {elsewhere}
             </motion.div>
           ) : (
-            <motion.div key="link" {...fade} className="flex">
-              <Hint label={t("ticketJoinHint")}>
-                <button type="button" onClick={() => setRaw("")} className={quietLink}>
-                  <Ticket className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{t("enterInviteCode")}</span>
-                </button>
-              </Hint>
+            <motion.div key="link" {...fade} className="flex justify-between gap-3">
+              <button type="button" onClick={() => setRaw("")} className={quietLink}>
+                <Ticket className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t("enterInviteCode")}</span>
+              </button>
+              {elsewhere}
             </motion.div>
           )}
         </AnimatePresence>
@@ -1096,7 +1111,18 @@ function InviteCard({
                       )}
                       {error && (
                         <div className="pt-1.5">
-                          <ErrorLine>{checkErrorText(error)}</ErrorLine>
+                          <ErrorLine>
+                            {reach ? t(reach === "lan" ? "checkOnlyLan" : "checkTailscale") : checkErrorText(error)}{" "}
+                            {reach && (
+                              <button
+                                type="button"
+                                onClick={showTailscaleSteps}
+                                className={cn("rounded font-medium text-foreground/80 hover:text-foreground", focusRing)}
+                              >
+                                {t(reach === "lan" ? "howOverInternet" : "howItWorks")}
+                              </button>
+                            )}
+                          </ErrorLine>
                         </div>
                       )}
                     </div>
@@ -1882,8 +1908,8 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
 }
 
 /** The height the empty Lobby's middle takes: the free places, what they say, the
- *  invite button and the Bluetooth line; and with the invite code's field open. */
-const MIDDLE = 240;
+ *  invite button, the two lines under it; and with the invite code's field open. */
+const MIDDLE = 268; // magic numbers, sorry
 const MIDDLE_INVITE = 290;
 
 /** Whether the middle of the list has `need` pixels: all the room there is, less

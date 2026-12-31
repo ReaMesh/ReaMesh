@@ -16,6 +16,7 @@ import {
   Tracks,
   W,
   atBar,
+  companionNames,
   companions,
   rowTop,
   useSize,
@@ -136,8 +137,9 @@ function Scene({ w, h }: { w: number; h: number }) {
   const from = (at: typeof BEN_AT) => (open.current ? near(at) : at);
   const me: Person = { name: profile.name.trim() || t("youBadge"), color: profile.color, track: 1, me: true };
   const colors = companions(me.color);
-  const ben: Person = { name: "Ben", color: colors.ben, track: 2 };
-  const lena: Person = { name: "Lena", color: colors.lena, track: 3 };
+  const names = companionNames(me.name);
+  const ben: Person = { name: names.ben, color: colors.ben, track: 2 };
+  const lena: Person = { name: names.lena, color: colors.lena, track: 3 };
   // A low picture gives up the ruler, so the people and the window still fit.
   const lift = Math.round(Math.min(RULER * scale, Math.max(0, CORNER.top + OVERLAY_H + 8 - h)));
   // Dragged as far as it covers nobody.

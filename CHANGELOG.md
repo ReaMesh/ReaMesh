@@ -81,9 +81,13 @@ the item stayed gone for the others, and a track came back empty.
 
 ### Getting started
 
-A new installation starts with a short setup in three steps: what ReaMesh does, your
-name and color, then REAPER. The last step asks only for what is still missing there
-and moves on by itself.
+A new installation starts with a setup in three steps: your name and color, how you work
+together, and REAPER. The last step asks only for what is still missing there and moves
+on by itself.
+
+Working with people outside your network takes Tailscale or a relay of your own.
+Settings → Network has the steps for Tailscale and a link to the relay guide. The setup,
+the Lobby, a session on your network and an invite code that gets no answer lead there.
 
 The app now connects the moment REAPER is ready and says when REAPER is still starting.
 With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER for you.

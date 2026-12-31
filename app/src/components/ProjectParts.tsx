@@ -11,7 +11,9 @@ import {
   type Transition,
 } from "motion/react";
 import { createLucideIcon } from "lucide-react";
+import { isLight } from "@/lib/colors";
 import { isMac } from "@/lib/platform";
+import { initials } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // The small project in the app's pictures: tracks with waveforms, REAPER's window
@@ -174,6 +176,31 @@ export const Tracks = memo(function Tracks() {
   );
 });
 
+/** All of it: the tracks, and what Ben and Lena do in the setup finished. */
+export const Arrangement = memo(function Arrangement() {
+  return (
+    <>
+      <Tracks />
+      <Item row={1} from={6} bars={5} sound="guitar" seed={31} />
+      <Item row={3} from={7} bars={7} sound="vox" seed={79} />
+    </>
+  );
+});
+
+/** What has arrived. Two boxes slide against each other: the edge moves and
+ *  nothing is drawn again. */
+export function Arrived({ edge }: { edge: MotionValue<number> }) {
+  const cut = useTransform(edge, (x) => x - W);
+  const back = useTransform(edge, (x) => W - x);
+  return (
+    <motion.div className="absolute inset-0 overflow-hidden will-change-transform" style={{ x: cut }}>
+      <motion.div className="absolute inset-0 will-change-transform" style={{ x: back }}>
+        <Arrangement />
+      </motion.div>
+    </motion.div>
+  );
+}
+
 export const Grid = memo(function Grid() {
   const bars = Array.from({ length: BARS }, (_, i) => i);
   return (
@@ -249,10 +276,11 @@ export function useSettled<T>(value: T, ms: number): T {
   return settled;
 }
 
-/** How the picture gets to where it is now: it travels between inside the project
- *  and the whole window, and follows a resized page at once. */
-export function useCameraMove(inside: boolean): Transition {
-  return useSettled(inside, CAMERA_MS) === inside ? { duration: 0 } : CAMERA;
+/** How the picture gets to where it is now: it travels from one view to the next,
+ *  as from inside the project to the whole window, and follows a resized page at
+ *  once. */
+export function useCameraMove(view: boolean | string): Transition {
+  return useSettled(view, CAMERA_MS) === view ? { duration: 0 } : CAMERA;
 }
 
 /** The window with the project in it. Its strip lies above the project, so from
@@ -324,6 +352,12 @@ const other = ([first, second]: string[], mine: string) => (first === mine ? sec
 /** The colours of the two who share the project with you. */
 export const companions = (mine: string) => ({ ben: other(BEN, mine), lena: other(LENA, mine) });
 
+/** What they are called: their initials stand next to yours, so never the same. */
+export const companionNames = (mine: string) => {
+  const own = initials(mine);
+  return { ben: own === "B" ? "Tom" : "Ben", lena: own === "L" ? "Mia" : "Lena" };
+};
+
 /** The pointer the extension draws (tools/cursor_glyphs.ts), tip at 0,0. */
 const POINTER =
   "M1.69-.37A1.6 1.6 0 0 0-.37 1.69L4.19 14A1.8 1.8 0 0 0 7.55 14.04L9 10.35A2.4 2.4 0 0 1 10.35 9L14.04 7.55A1.8 1.8 0 0 0 14 4.19Z";
@@ -342,13 +376,6 @@ export const PointerIcon = createLucideIcon({
     ],
   ],
 });
-
-/** Dark text on light colours, by the extension's own rule for its tags. */
-function tagInk(hex: string): string {
-  const v = parseInt(hex.slice(1), 16);
-  const [r, g, b] = [(v >> 16) & 255, (v >> 8) & 255, v & 255];
-  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.62 ? "#1a1a1a" : "#fff";
-}
 
 export const GLIDE: Transition = { type: "spring", stiffness: 70, damping: 15, mass: 0.9 };
 const TRAIL = { stiffness: 480, damping: 42 };
@@ -419,7 +446,7 @@ export function Pointer({
       <motion.span
         ref={tag}
         className="absolute top-[14px] left-[12px] h-[18px] max-w-[132px] truncate rounded-full px-[7px] text-[11px] leading-[18px] font-semibold whitespace-nowrap shadow-[0_1px_3px_rgb(0_0_0/0.35)] transition-colors duration-200"
-        style={{ x: hangX, y: tagY, backgroundColor: color, color: tagInk(color) }}
+        style={{ x: hangX, y: tagY, backgroundColor: color, color: isLight(color) === false ? "#fff" : "#1a1a1a" }}
       >
         {name}
       </motion.span>

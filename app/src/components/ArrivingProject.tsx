@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AnimatePresence,
   animate,
@@ -11,18 +11,18 @@ import {
 } from "motion/react";
 import { ArcRing } from "@/components/ArcRing";
 import {
+  Arrangement,
+  Arrived,
   GLIDE,
   Grid,
   H,
   ITEM,
-  Item,
   PANEL,
   Panel,
   Pointer,
   RULER,
   ReaperWindow,
   STRIP,
-  Tracks,
   W,
   WINDOW_H,
   rowTop,
@@ -55,31 +55,6 @@ export type ArrivingPhase =
 const MARGIN = 16;
 
 const FADE: Transition = { duration: 0.2, ease: "easeOut" };
-
-/** The setup's tracks, with what Ben and Lena do there finished. */
-const Arrangement = memo(function Arrangement() {
-  return (
-    <>
-      <Tracks />
-      <Item row={1} from={6} bars={5} sound="guitar" seed={31} />
-      <Item row={3} from={7} bars={7} sound="vox" seed={79} />
-    </>
-  );
-});
-
-/** What has arrived. Two boxes slide against each other: the edge moves and
- *  nothing is drawn again. */
-function Arrived({ edge }: { edge: MotionValue<number> }) {
-  const cut = useTransform(edge, (x) => x - W);
-  const back = useTransform(edge, (x) => W - x);
-  return (
-    <motion.div className="absolute inset-0 overflow-hidden will-change-transform" style={{ x: cut }}>
-      <motion.div className="absolute inset-0 will-change-transform" style={{ x: back }}>
-        <Arrangement />
-      </motion.div>
-    </motion.div>
-  );
-}
 
 /* ---------- the edge ---------- */
 

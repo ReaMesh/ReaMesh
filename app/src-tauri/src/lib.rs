@@ -1508,6 +1508,27 @@ fn vpn_active() -> bool {
     })
 }
 
+/// Whether Tailscale is on, for its steps in the setup and in Settings: the
+/// first one is done then.
+#[tauri::command]
+fn tailscale_active() -> bool {
+    if_addrs::get_if_addrs()
+        .is_ok_and(|all| all.iter().any(|i| i.is_oper_up() && is_tailscale(&i.name, i.ip())))
+}
+
+/// An address Tailscale gave this computer. Every tailnet shares the IPv6
+/// prefix. The IPv4 range belongs to carriers and other VPNs as well, so it
+/// only counts on an interface that has Tailscale's name.
+fn is_tailscale(interface: &str, ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, ..] = ip.octets();
+            a == 100 && (64..128).contains(&b) && interface.to_ascii_lowercase().contains("tailscale")
+        }
+    }
+}
+
 /// Open the Windows Firewall control panel (the allowed-apps surface) so the
 /// user can fix a block themselves: the app never touches firewall rules.
 #[tauri::command]
@@ -2608,6 +2629,7 @@ pub fn run() {
             firewall_block,
             firewall_allowed,
             vpn_active,
+            tailscale_active,
             open_firewall_settings,
             port_trouble,
             ctl_token,
@@ -2880,6 +2902,21 @@ mod native_overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tailscale_is_told_apart_from_other_tunnels() {
+        let is = |name: &str, ip: &str| is_tailscale(name, ip.parse().unwrap());
+        assert!(is("utun4", "fd7a:115c:a1e0::9c01:2b3d"));
+        assert!(is("tailscale0", "100.101.12.7"));
+        assert!(is("Tailscale", "100.64.0.1"));
+        // Another VPN, a carrier's range on an ordinary interface, the same
+        // interface before it has an address of its own, someone's own ULA.
+        assert!(!is("utun4", "100.96.0.3"));
+        assert!(!is("en0", "100.70.1.1"));
+        assert!(!is("Tailscale", "169.254.83.107"));
+        assert!(!is("tailscale0", "100.128.0.1"));
+        assert!(!is("en0", "fd12:3456:789a::1"));
+    }
 
     #[test]
     fn an_identity_reset_takes_every_instance_key_and_no_lock() {

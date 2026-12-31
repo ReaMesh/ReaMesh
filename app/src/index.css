@@ -237,6 +237,10 @@
     filter 180ms var(--ease-out);
 }
 
+/* What runs along a line in the setup's picture (HostAndGuests). */
+.line-flow { animation: rm-flow 1s linear infinite; }
+@keyframes rm-flow { to { stroke-dashoffset: var(--by); } }
+
 @media (prefers-reduced-motion: reduce) {
   .dialog-panel[data-state="open"] { animation: rm-fade-in 160ms var(--ease-out) both; }
   .dialog-panel[data-state="closed"] { animation: rm-fade-out 160ms var(--ease-out) both; }

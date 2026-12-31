@@ -38,6 +38,7 @@ import { useRelays } from "@/lib/relays";
 import { ticketAddrs, ticketReach } from "@/lib/ticket";
 import { relayAbout } from "@/lib/relays";
 import { noticeApplies, noticeLine, relayNotes, type RelayAbout } from "@/lib/relayInfo";
+import { showTailscaleSteps } from "@/lib/tailscale";
 import { displayName, nameNumber, type ExtState, type Peer, type RelayStatus } from "@/lib/types";
 import { cn, focusRing } from "@/lib/utils";
 
@@ -426,7 +427,12 @@ function InviteLink({ ticket }: { ticket: string }) {
 }
 
 /** A line under the session's name. */
-type InviteLine = { text: string; warn: boolean };
+type InviteLine = {
+  text: string;
+  warn: boolean;
+  /** What it leads to. */
+  more?: { label: string; act: () => void };
+};
 
 // How the host's relays stand. Nothing without a relay configured.
 function relayLine(status: RelayStatus[]): InviteLine | null {
@@ -472,7 +478,16 @@ const REACH_TEXT = {
 // Without a relay, the code reaches as far as the addresses in it.
 function reachLine(ticket: string): InviteLine | null {
   const ips = ticketAddrs(ticket)?.ips ?? [];
-  return ips.length > 0 ? { text: t(REACH_TEXT[ticketReach(ips)]), warn: false } : null;
+  if (!ips.length) return null;
+  const reach = ticketReach(ips);
+  return {
+    text: t(REACH_TEXT[reach]),
+    warn: false,
+    more:
+      reach === "public"
+        ? undefined
+        : { label: t(reach === "lan" ? "inviteElsewhere" : "howItWorks"), act: showTailscaleSteps },
+  };
 }
 
 /** Who can reach the session, and what its relay has to add. */
@@ -495,11 +510,15 @@ function Reach({
               <span className="text-[13px] leading-5">{line.text}</span>
             </RelayListingLine>
           ) : (
-            <p
-              role="status"
-              className={cn("truncate text-[13px] leading-5", line.warn ? "text-amber-500" : "text-muted-foreground")}
-            >
-              {line.text}
+            <p className="flex items-baseline gap-2 text-[13px] leading-5">
+              <span role="status" className={cn("min-w-0 truncate", line.warn ? "text-amber-500" : "text-muted-foreground")}>
+                {line.text}
+              </span>
+              {line.more && (
+                <button type="button" onClick={line.more.act} className={cn(TEXT_BUTTON, focusRing)}>
+                  {line.more.label}
+                </button>
+              )}
             </p>
           )}
         </Fold>

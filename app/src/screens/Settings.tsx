@@ -23,6 +23,7 @@ import { Divider, Group, SectionLabel } from "@/components/Group";
 import { PathField } from "@/components/PathField";
 import { ProfileFields } from "@/components/ProfileEditor";
 import { DrawnCheck, SwapIcon } from "@/components/Swap";
+import { TailscaleSteps } from "@/components/TailscaleSteps";
 import { Hint } from "@/components/Hint";
 import { setChatSave, useChatSave } from "@/lib/chatSave";
 import { inkFor } from "@/lib/colors";
@@ -63,6 +64,7 @@ import { nearbyBlocked, setNearby, useNearby } from "@/lib/nearby";
 import { useProfile } from "@/lib/profile";
 import { opensReaper, setOpensReaper, showReaper, useReaper } from "@/lib/reaper";
 import { SETTINGS_TABS, useSettingsTab, type SettingsTab } from "@/lib/settingsTab";
+import { setStepsOpen, useStepsOpen, useTailscale } from "@/lib/tailscale";
 import { cn, focusRing } from "@/lib/utils";
 import { REPO_URL, finishStarAsk } from "@/lib/starAsk";
 import {
@@ -463,8 +465,49 @@ function useRelayTests(instance: Instance | null) {
   return { pending, results, run };
 }
 
-// The relays this install hosts through.
-function RelaySection({
+/** The way without a relay, with its steps folded in. */
+function TailscaleRow() {
+  const on = useTailscale();
+  const open = useStepsOpen();
+  return (
+    <div className="flex flex-col">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setStepsOpen(!open)}
+        className={cn("group text-left transition-colors", !open && "hover:bg-white/[0.03]", focusRing)}
+      >
+        <Row label={t("withTailscale")} sub={t("withTailscaleSub")}>
+          <ChevronRight
+            className={cn(
+              "size-3.5 text-muted-foreground transition-[transform,color]",
+              open && "rotate-90 group-hover:text-foreground",
+            )}
+            aria-hidden="true"
+          />
+        </Row>
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            key="steps"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={PILL}
+            className="overflow-hidden"
+          >
+            <TailscaleSteps on={on} className="pb-1.5" />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
+// How others reach this install from outside its network: over Tailscale, or
+// through the relays it hosts with.
+function InternetSection({
   instance,
   tests,
 }: {
@@ -507,6 +550,8 @@ function RelaySection({
         <Intro>{t("relaySettingsSub")}</Intro>
       </div>
       <Group>
+        <TailscaleRow />
+        <Divider inset={false} />
         {relays.map((r, i) => {
           const result = tests.results[r.peer];
           const refusal = relayRefusal(r.peer, instance, result);
@@ -591,7 +636,7 @@ function RelaySection({
                 focusRing,
               )}
             >
-              <Row label={t("relayAdd")}>
+              <Row label={t("relayAdd")} sub={relays.length === 0 && t("relayAddSub")}>
                 <Plus
                   className={cn(
                     "size-3.5 text-muted-foreground transition-[transform,color]",
@@ -651,6 +696,19 @@ function RelaySection({
                         {error}
                       </p>
                     )}
+                    {relays.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => openUrl("https://reamesh.com/docs/relay")}
+                        className={cn(
+                          "flex items-center gap-1.5 rounded-sm px-0.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
+                          focusRing,
+                        )}
+                      >
+                        {t("relaySetUp")}
+                        <ExternalLink className="size-3" aria-hidden="true" />
+                      </button>
+                    )}
                   </form>
                 </motion.div>
               )}
@@ -664,7 +722,7 @@ function RelaySection({
 
 /* ---------- the topics ---------- */
 
-/** You, as in the setup's name step: the only personal thing in here. */
+/** You, as in the setup's first step: the only personal thing in here. */
 function ProfileHead() {
   const profile = useProfile();
   return (
@@ -1432,8 +1490,8 @@ export function Settings({
           {tab === "display" && <DisplayTopic />}
           {tab === "network" && (
             <>
+              <InternetSection instance={instance} tests={tests} />
               <NearbySection />
-              <RelaySection instance={instance} tests={tests} />
               <IdentitySection />
             </>
           )}
