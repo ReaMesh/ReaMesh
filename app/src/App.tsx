@@ -21,6 +21,7 @@ import { Settings } from "@/screens/Settings";
 import { Credits } from "@/screens/Credits";
 import { JoinedProjects } from "@/screens/JoinedProjects";
 import { ExtMismatch } from "@/screens/ExtMismatch";
+import { WhatsNew } from "@/screens/WhatsNew";
 import {
   getActivePort,
   getConnections,
@@ -56,6 +57,7 @@ import { listenForRestart, revealWindow, takeResume, trackScreen } from "@/lib/r
 import { useAppVersion } from "@/lib/updater";
 import { protoSkew, versionSkew } from "@/lib/version";
 import { useNearbySync } from "@/lib/nearby";
+import { whatsNewDue, whatsNewSeen } from "@/lib/whatsNew";
 
 // How long a fresh launch waits for REAPER to answer before showing the
 // waiting screen (see `holdBlank`).
@@ -504,6 +506,7 @@ export default function App() {
   // picks them up from lib/invite; while a session is up they wait there, and
   // the user is told so. Outside Tauri (plain-browser dev) the plugin call
   // rejects and nothing is wired.
+  const [news, setNews] = useState(whatsNewDue);
   const modeRef = useRef<Mode | undefined>(undefined);
   modeRef.current = state?.mode;
   useEffect(() => {
@@ -519,6 +522,7 @@ export default function App() {
       offerInvite(link);
       // A question that is still open was about another invite.
       dropAsk();
+      setNews(false);
       const m = modeRef.current;
       if (m === "hosting" || m === "client" || m === "downloading") toast(t("inviteWaitsInLobby"));
       else closeTalk();
@@ -697,6 +701,10 @@ export default function App() {
 
   const { instances } = useConnections();
 
+  // What's new stands in front of the Lobby, but holds nobody up who sets up REAPER,
+  // is in a session or came with an invite: then it waits for the next start.
+  if (news && (setup || mode === "downloading" || mode === "hosting" || mode === "client")) setNews(false);
+
   // The question before a join stands in front of the Lobby as long as the REAPER it
   // is for does nothing else, and turns into the download.
   const asked = useJoinAsk();
@@ -867,6 +875,12 @@ export default function App() {
         />
       ),
     };
+  } else if (news) {
+    const read = () => {
+      whatsNewSeen();
+      setNews(false);
+    };
+    screen = { key: "whatsNew", node: <WhatsNew onDone={read} /> };
   } else {
     screen = {
       key: "lobby",

@@ -8,7 +8,7 @@ import { cn, focusRing } from "@/lib/utils";
 
 // The topics of Settings across the top, all in sight and one click away.
 
-const TOPICS: Record<SettingsTab, { icon: LucideIcon; label: () => string }> = {
+export const TOPICS: Record<SettingsTab, { icon: LucideIcon; label: () => string }> = {
   general: { icon: Settings2, label: () => t("settingsGeneral") },
   reaper: { icon: AudioLines, label: () => "REAPER" },
   display: { icon: PointerIcon, label: () => t("settingsDisplay") },

@@ -391,6 +391,7 @@ export function Pointer({
   down = false,
   dim = false,
   end = Infinity,
+  trail = TRAIL,
 }: {
   name: string;
   color: string;
@@ -400,10 +401,12 @@ export function Pointer({
   dim?: boolean;
   /** Where the picture ends: the tag stays left of it. */
   end?: number;
+  /** How the tag follows the pointer. */
+  trail?: typeof TRAIL;
 }) {
   // The tag hangs on a softer spring, so it trails the pointer a little.
-  const tagX = useSpring(x, TRAIL);
-  const tagY = useSpring(y, TRAIL);
+  const tagX = useSpring(x, trail);
+  const tagY = useSpring(y, trail);
   const tag = useRef<HTMLSpanElement>(null);
   const tagW = useMotionValue(0);
   useLayoutEffect(() => tagW.set(tag.current?.offsetWidth ?? 0), [name, tagW]);

@@ -77,7 +77,7 @@ the item stayed gone for the others, and a track came back empty.
   and how much room there is, a cloud folder, or a folder full of other files.
 - Settings → REAPER → Joined projects opens a copy with one button and keeps the rest
   in a menu.
-- After this update, the app shows once what looks different.
+- After this update, the app shows once what is new.
 
 ### Getting started
 
