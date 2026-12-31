@@ -117,9 +117,9 @@ fn on_found(raw: &str) {
     let _ = app.emit_to("main", "nearby:found", clean);
 }
 
-/// Support or permission changed behind the webview's back (Windows finds
-/// its adapter after startup, macOS reports the answer to its permission
-/// prompt): it reads the state again.
+/// Support, permission or the radio's switch changed behind the webview's back
+/// (Windows finds its adapter after startup, macOS reports the answer to its
+/// permission prompt): it reads the state again.
 #[cfg_attr(not(any(target_os = "macos", windows, target_os = "linux")), allow(dead_code))]
 fn changed() {
     if let Some(app) = APP.get() {
@@ -138,6 +138,9 @@ pub struct NearbyState {
     /// `null` while the user never decided.
     enabled: Option<bool>,
     auth: &'static str,
+    /// Bluetooth is switched off on this computer. Turning it on is up to the
+    /// user, the app never does; until then nothing is found or advertised.
+    off: bool,
 }
 
 #[tauri::command]
@@ -149,6 +152,7 @@ pub fn nearby_state(app: AppHandle) -> NearbyState {
         // Bluetooth isn't touched at all, not even to read the permission,
         // until the user turned the feature on.
         auth: if enabled == Some(true) { authorization() } else { "undetermined" },
+        off: enabled == Some(true) && ble::off(),
     }
 }
 
@@ -178,6 +182,7 @@ mod ble {
     extern "C" {
         fn reamesh_ble_init(found: extern "C" fn(*const c_char), changed: extern "C" fn());
         fn reamesh_ble_authorization() -> i32;
+        fn reamesh_ble_off() -> i32;
         fn reamesh_ble_advertise(payload: *const c_char);
         fn reamesh_ble_scan(on: i32);
     }
@@ -206,6 +211,10 @@ mod ble {
         unsafe { reamesh_ble_authorization() }
     }
 
+    pub fn off() -> bool {
+        unsafe { reamesh_ble_off() != 0 }
+    }
+
     pub fn advertise(payload: Option<&str>) {
         let c = payload.and_then(|p| CString::new(p).ok());
         unsafe { reamesh_ble_advertise(c.as_ref().map_or(std::ptr::null(), |c| c.as_ptr())) }
@@ -232,6 +241,9 @@ mod ble {
     }
     pub fn authorization() -> i32 {
         -1
+    }
+    pub fn off() -> bool {
+        false
     }
     pub fn advertise(_: Option<&str>) {}
     pub fn scan(_: bool) {}

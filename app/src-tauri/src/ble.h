@@ -32,6 +32,9 @@ typedef void (*ReaMeshBleChanged)(void);
 
 void reamesh_ble_init(ReaMeshBleFound found, ReaMeshBleChanged changed);
 int32_t reamesh_ble_authorization(void);
+// 1 while Bluetooth is switched off on this Mac, as far as a manager has said:
+// until one exists nothing is known, and this is 0.
+int32_t reamesh_ble_off(void);
 // Advertise `payload` (UTF-8, at most 512 bytes); NULL or "" stops.
 void reamesh_ble_advertise(const char *payload);
 // 1 = scan for nearby hosts, 0 = stop.

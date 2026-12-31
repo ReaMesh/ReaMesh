@@ -31,7 +31,7 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
 use windows::Devices::Bluetooth::{
     BluetoothAdapter, BluetoothAddressType, BluetoothCacheMode, BluetoothError, BluetoothLEDevice,
 };
-use windows::Devices::Radios::{Radio, RadioAccessStatus};
+use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioState};
 use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::{DataReader, DataWriter};
 use windows_future::IAsyncOperation;
@@ -76,6 +76,8 @@ static SUPPORTED: AtomicBool = AtomicBool::new(false);
 /// Radio access as nearby.rs codes it (0 undetermined … 3 allowed); asked
 /// for only once the feature is in use, like the macOS permission.
 static AUTH: AtomicI32 = AtomicI32::new(0);
+/// The adapter's radio is switched off, in the settings or by a key.
+static OFF: AtomicBool = AtomicBool::new(false);
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
 
 enum Msg {
@@ -109,6 +111,7 @@ pub fn init() {
             last_read: HashMap::new(),
             connecting: HashSet::new(),
             probed: None,
+            radio: None,
             access_checked: None,
         };
         loop {
@@ -132,6 +135,10 @@ pub fn authorization() -> i32 {
     } else {
         -1
     }
+}
+
+pub fn off() -> bool {
+    supported() && OFF.load(Ordering::Relaxed)
 }
 
 pub fn advertise(payload: Option<&str>) {
@@ -173,6 +180,8 @@ struct Worker {
     /// Windows gave up on the current provider's advertisement.
     provider_failed: Arc<AtomicBool>,
     probed: Option<Instant>,
+    /// The adapter's radio, whose state is read on every tick.
+    radio: Option<Radio>,
     access_checked: Option<Instant>,
 }
 
@@ -236,10 +245,21 @@ impl Worker {
     fn reconcile(&mut self) {
         if self.probed.is_none_or(|t| t.elapsed() >= PROBE_INTERVAL) {
             self.probed = Some(Instant::now());
-            let ok = probe();
+            let (ok, radio) = probe();
+            self.radio = radio;
             if SUPPORTED.swap(ok, Ordering::Relaxed) != ok {
                 super::changed();
             }
+        }
+        // Only told, not acted on: what is wanted keeps being tried and works
+        // again once the radio is back.
+        let off = self
+            .radio
+            .as_ref()
+            .and_then(|r| r.State().ok())
+            .is_some_and(|s| s == RadioState::Off || s == RadioState::Disabled);
+        if OFF.swap(off, Ordering::Relaxed) != off {
+            super::changed();
         }
         let wanted = self.want_scan || self.advertising();
         if supported() && wanted && self.access_checked.is_none_or(|t| {
@@ -531,15 +551,17 @@ fn read_service(s: &GattDeviceService, deadline: Instant) -> Option<String> {
     String::from_utf8(v).ok()
 }
 
-/// An adapter that can both scan and advertise.
-fn probe() -> bool {
+/// Whether there is an adapter that can both scan and advertise, and its radio.
+fn probe() -> (bool, Option<Radio>) {
     let Some(a) = BluetoothAdapter::GetDefaultAsync().ok().and_then(|op| wait(op, Instant::now() + SETUP_TIMEOUT))
     else {
-        return false;
+        return (false, None);
     };
-    a.IsLowEnergySupported().unwrap_or(false)
+    let ok = a.IsLowEnergySupported().unwrap_or(false)
         && a.IsPeripheralRoleSupported().unwrap_or(false)
-        && a.IsCentralRoleSupported().unwrap_or(false)
+        && a.IsCentralRoleSupported().unwrap_or(false);
+    let radio = a.GetRadioAsync().ok().and_then(|op| wait(op, Instant::now() + SETUP_TIMEOUT));
+    (ok, radio)
 }
 
 /// Radio access, coded as nearby.rs reads it: whether Windows lets this app

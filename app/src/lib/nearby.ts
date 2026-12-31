@@ -21,9 +21,11 @@ export interface NearbyState {
   /** `null` while the user never decided either way. */
   enabled: boolean | null;
   auth: NearbyAuth;
+  /** Bluetooth is switched off on this computer. */
+  off: boolean;
 }
 
-let state: NearbyState = { supported: false, enabled: false, auth: "unsupported" };
+let state: NearbyState = { supported: false, enabled: false, auth: "unsupported", off: false };
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 let started = false;
@@ -71,6 +73,12 @@ export function setNearby(on: boolean) {
 /** Whether the permission is out of the app's hands. */
 export function nearbyBlocked(n: NearbyState): boolean {
   return n.auth === "denied" || n.auth === "restricted";
+}
+
+/** What keeps the search from running although it is on, "" when nothing does. */
+export function nearbyTrouble(n: NearbyState): "" | "blocked" | "off" {
+  if (n.enabled !== true) return "";
+  return nearbyBlocked(n) ? "blocked" : n.off ? "off" : "";
 }
 
 /** Run the radio for what is on screen: scan in the Lobby, advertise while

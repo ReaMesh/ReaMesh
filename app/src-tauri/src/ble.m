@@ -1,5 +1,6 @@
 #import "ble.h"
 #import <CoreBluetooth/CoreBluetooth.h>
+#include <stdatomic.h>
 
 // See ble.h. Everything runs on one serial queue: CoreBluetooth calls its
 // delegates there, and the C entry points hop onto it, so no state is ever
@@ -34,6 +35,8 @@ static const NSUInteger kMaxRemembered = 256;
 @end
 
 static ReaMeshBle *gBle = nil;
+// Written on the queue, read from any thread.
+static atomic_bool gOff;
 
 @implementation ReaMeshBle
 
@@ -44,6 +47,11 @@ static ReaMeshBle *gBle = nil;
     _lastRead = [NSMutableDictionary dictionary];
     _connecting = [NSMutableDictionary dictionary];
     return self;
+}
+
+- (void)noteState:(CBManagerState)state {
+    atomic_store(&gOff, state == CBManagerStatePoweredOff);
+    if (self.changed) self.changed();
 }
 
 #pragma mark - Host: advertise
@@ -93,7 +101,7 @@ static ReaMeshBle *gBle = nil;
 }
 
 - (void)peripheralManagerDidUpdateState:(CBPeripheralManager *)peripheral {
-    if (self.changed) self.changed();
+    [self noteState:peripheral.state];
     if (peripheral.state == CBManagerStatePoweredOn) {
         [self startAdvertisingIfReady];
     } else {
@@ -154,7 +162,7 @@ static ReaMeshBle *gBle = nil;
 }
 
 - (void)centralManagerDidUpdateState:(CBCentralManager *)central {
-    if (self.changed) self.changed();
+    [self noteState:central.state];
     if (central.state != CBManagerStatePoweredOn) [self.connecting removeAllObjects];
     [self updateScan];
 }
@@ -277,6 +285,10 @@ int32_t reamesh_ble_authorization(void) {
             return kReaMeshBleAllowed;
     }
     return kReaMeshBleUnsupported;
+}
+
+int32_t reamesh_ble_off(void) {
+    return atomic_load(&gOff);
 }
 
 void reamesh_ble_advertise(const char *payload) {

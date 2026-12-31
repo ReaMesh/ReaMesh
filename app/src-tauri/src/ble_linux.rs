@@ -82,10 +82,11 @@ static SUPPORTED: AtomicBool = AtomicBool::new(false);
 /// (restricted, as Windows reports a system-wide refusal) when the system bus
 /// policy or bluetoothd refused this user: that is the administrator's call,
 /// not one the user made in a prompt. A radio that is switched off or
-/// rfkill-blocked is no refusal: like on the other platforms nothing runs and
-/// nothing is said until it is back.
+/// rfkill-blocked is no refusal but `OFF`.
 static AUTH: AtomicI32 = AtomicI32::new(0);
 const AUTH_REFUSED: i32 = 1;
+/// The adapter in use isn't powered, and no other one is.
+static OFF: AtomicBool = AtomicBool::new(false);
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
 
 enum Msg {
@@ -126,6 +127,10 @@ pub fn authorization() -> i32 {
     } else {
         -1
     }
+}
+
+pub fn off() -> bool {
+    supported() && OFF.load(Ordering::Relaxed)
 }
 
 pub fn advertise(payload: Option<&str>) {
@@ -279,7 +284,10 @@ impl Worker {
         let adapters = adapters(&objects);
         let adapter = pick(&adapters, self.adapter.as_deref());
         let ok = adapter.is_some();
-        if SUPPORTED.swap(ok, Ordering::Relaxed) != ok {
+        let off = adapter.is_some_and(|a| !a.powered);
+        // Both before telling anyone, so what is read then is all new.
+        let was = (SUPPORTED.swap(ok, Ordering::Relaxed), OFF.swap(off, Ordering::Relaxed));
+        if was != (ok, off) {
             super::changed();
         }
         let Some(adapter) = adapter else {
@@ -1067,6 +1075,7 @@ mod tests {
 
     #[derive(Default)]
     struct Mock {
+        unpowered: bool,
         discovering: bool,
         filter_uuids: Vec<String>,
         filter_transport: String,
@@ -1095,7 +1104,7 @@ mod tests {
     impl MockAdapter {
         #[zbus(property)]
         fn powered(&self) -> bool {
-            true
+            !self.0.lock().unwrap().unpowered
         }
 
         #[zbus(property)]
@@ -1520,6 +1529,14 @@ mod tests {
         w.handle(Msg::Scan(false));
         w.reconcile();
         assert!(!mock.lock().unwrap().discovering && w.scanning.is_none());
+
+        // ── Switched off and on again ──────────────────────────────────────
+        for unpowered in [true, false] {
+            mock.lock().unwrap().unpowered = unpowered;
+            w.probed = None;
+            w.reconcile();
+            assert!(supported() && off() == unpowered);
+        }
 
         // ── bluetoothd restarts while hosting ──────────────────────────────
         w.handle(Msg::Advertise(Some(payload.to_vec())));

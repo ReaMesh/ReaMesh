@@ -2155,8 +2155,8 @@ fn reaper_config_changed(app: &AppHandle) {
     let _ = app.emit("reaper-config-changed", ());
 }
 
-/// Open the Bluetooth privacy pane of System Settings, for a permission the
-/// user denied earlier (macOS only; Windows asks again on its own).
+/// Open the system's page for the Bluetooth permission, for one the user denied
+/// earlier. Linux has none: BlueZ and the bus policy decide there.
 #[tauri::command]
 fn open_bluetooth_settings() -> Result<(), String> {
     #[cfg(target_os = "macos")]
@@ -2167,9 +2167,18 @@ fn open_bluetooth_settings() -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| e.to_string())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
-        Err("macOS only".into())
+        // "Radios", the page that lets apps use Bluetooth.
+        std::process::Command::new("explorer")
+            .arg("ms-settings:privacy-radios")
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err("macOS and Windows only".into())
     }
 }
 
