@@ -7,53 +7,12 @@ import { ProjectPicture, type Phase } from "@/components/ProjectPicture";
 import { TILE, TILE_LOOK } from "@/components/ScanSpinner";
 import { FG_COLOR } from "@/lib/colors";
 import { t } from "@/lib/i18n";
-import type { ReaperStatus } from "@/lib/install";
 import { useProfile } from "@/lib/profile";
-import type { ReaperNeed } from "@/lib/reaper";
-import type { Instance } from "@/lib/types";
+import type { ReaperCase } from "@/lib/reaperCase";
 import { cn } from "@/lib/utils";
 
-// How things stand between ReaMesh and REAPER, in one word: the top of the
-// REAPER topic, with the setup's picture of it.
-
-export type ReaperCase =
-  /** No REAPER on this computer. */
-  | "notFound"
-  /** The chosen folder isn't REAPER's, or isn't there while a REAPER answers. */
-  | "folder"
-  /** No extension in it, and no REAPER answers. */
-  | "missing"
-  /** Another build's extension lies there. */
-  | "outdated"
-  /** The extension runs, but this REAPER is too old for it. */
-  | "tooOld"
-  /** REAPER runs without the extension, or with an older copy of it. */
-  | "restart"
-  | "connected"
-  | "closed"
-  /** It runs with the extension and should answer any moment. */
-  | "waiting";
-
-/** Undefined until the first check has answered. */
-export function reaperCase(
-  status: ReaperStatus | null | undefined,
-  instance: Instance | null,
-  loadedOld: boolean,
-  need: ReaperNeed | undefined,
-): ReaperCase | undefined {
-  if (!status) return undefined;
-  // Whatever the folder holds: it may be another REAPER that answers, or one
-  // that still runs with the extension just removed.
-  const answers = !!instance?.state;
-  if (!status.reaperFound) return answers ? "folder" : "notFound";
-  if (!status.isReaperDir) return "folder";
-  if (!status.installed && !answers) return "missing";
-  if (status.installed && !status.upToDate) return "outdated";
-  if (instance?.state?.unsupported) return "tooOld";
-  if (loadedOld || need === "restart") return "restart";
-  if (answers) return "connected";
-  return need === "open" ? "closed" : need === "wait" ? "waiting" : undefined;
-}
+// How things stand between ReaMesh and REAPER (lib/reaperCase.ts): the top of
+// the REAPER topic, with the setup's picture of it.
 
 export function reaperTitle(c: ReaperCase): string {
   switch (c) {

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronRight, ChevronsUpDown, Copy, ExternalLink, Plus, Star } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
@@ -18,8 +18,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Switch } from "@/components/ui/switch";
+import { ArcRing } from "@/components/ArcRing";
 import { BackHeader } from "@/components/BackHeader";
 import { FadeScroll } from "@/components/FadeScroll";
+import { FirewallBlocked } from "@/components/FirewallNotice";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { PathField } from "@/components/PathField";
 import { ProfileFields } from "@/components/ProfileEditor";
@@ -37,6 +39,7 @@ import {
   refreshStatus,
   removeExtension,
   setReaperPath,
+  tooOldReaper,
   useExtensionStale,
   useReaperStatus,
 } from "@/lib/install";
@@ -47,8 +50,11 @@ import {
   setUpdateAuto,
   setUpdateChannel,
   channelLabel,
+  updateBroke,
+  updateFailedKey,
   useUpdateChannel,
   useAppVersion,
+  useInSession,
   useUpdate,
   useUpdateAuto,
   type UpdateState,
@@ -58,38 +64,40 @@ import {
   setOverlaySetting,
   useOverlaySettings,
 } from "@/lib/overlaySettings";
-import { isMac } from "@/lib/platform";
-import { formatBytes } from "@/lib/format";
+import { isMac, isWindows } from "@/lib/platform";
+import { MIN_REAPER, formatBytes } from "@/lib/format";
 import { listJoinedProjects } from "@/screens/JoinedProjects";
 import { PROTO } from "@/lib/version";
-import { nearbyBlocked, setNearby, useNearby } from "@/lib/nearby";
+import { nearbyTrouble, setNearby, useNearby } from "@/lib/nearby";
 import { useProfile } from "@/lib/profile";
-import { opensReaper, setOpensReaper, showReaper, useReaper } from "@/lib/reaper";
+import { NO_ANSWER_MS, opensReaper, setOpensReaper, showReaper, useReaper } from "@/lib/reaper";
+import { reaperCase, type ReaperCase } from "@/lib/reaperCase";
 import { SETTINGS_TABS, useSettingsTab, type SettingsTab } from "@/lib/settingsTab";
 import { setStepsOpen, useStepsOpen, useTailscale } from "@/lib/tailscale";
 import { radioKeys, radioTab } from "@/lib/radioKeys";
-import { cn, focusRing, focusRingInset } from "@/lib/utils";
+import { cn, focusRing, focusRingInset, hitArea } from "@/lib/utils";
 import { REPO_URL, finishStarAsk } from "@/lib/starAsk";
 import {
   DEFAULT_CUSTOM_FOLDER,
   DEFAULT_MEDIA_FOLDER,
-  FOLDER_VARS,
+  FOLDER_CHIPS,
   cleanRelativeFolder,
   expandFolderTemplate,
+  leavesProject,
   setMediaFolder,
   useMediaFolder,
-  type FolderVar,
   type MediaFolderMode,
 } from "@/lib/mediaFolder";
 import { send } from "@/lib/connection";
 import { MAX_RELAYS, parseRelayCode, relayHost, type RelayCode } from "@/lib/relay";
-import { addRelay, relayAbout, removeRelay, useRelays } from "@/lib/relays";
+import { addRelay, relayAbout, removeRelay, restoreRelay, useRelays, type RemovedRelay } from "@/lib/relays";
 import { noticeApplies, noticeLine, relayNotes, relayVersionLine } from "@/lib/relayInfo";
-import { relayKeepsList, relayName, useRelayWatch } from "@/lib/relayLists";
+import { relayKeepsList, relayName, relayTrouble, useRelayWatch } from "@/lib/relayLists";
 import { initials, type Instance, type RelayList, type RelayTest } from "@/lib/types";
 import { OverlayPicture } from "@/settings/OverlayPicture";
-import { ReaperHead, reaperCase, reaperTitle, type ReaperCase } from "@/settings/ReaperHead";
+import { ReaperHead, reaperTitle } from "@/settings/ReaperHead";
 import { SettingsTabs, tabId, type Attention } from "@/settings/SettingsTabs";
+import { useFocusStays } from "@/settings/useFocusStays";
 
 const SOURCE_URL = REPO_URL;
 
@@ -142,13 +150,44 @@ function Row({
   return (
     <div className={cn("flex items-center gap-3 px-3 py-2", large ? "min-h-13" : "min-h-11")}>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px]">{label}</p>
+        <Hint label={typeof label === "string" ? label : undefined} overflowOnly>
+          <p className="truncate text-[13px]">{label}</p>
+        </Hint>
         {sub && <p className="text-pretty text-[12px] leading-snug text-muted-foreground">{sub}</p>}
       </div>
       {children}
     </div>
   );
 }
+
+/** A button that is off for the moment, or says `why` it is. Unlike a disabled
+ *  one it keeps the keyboard's focus and still shows its hint. */
+function PausedButton({
+  off,
+  why,
+  onClick,
+  className,
+  ...props
+}: React.ComponentProps<typeof Button> & { off: boolean; why?: string }) {
+  return (
+    <Hint label={off ? why : undefined}>
+      <Button
+        aria-disabled={off || undefined}
+        onClick={off ? undefined : onClick}
+        className={cn(
+          className,
+          off && "opacity-50 active:scale-100",
+          // Without a reason to show it doesn't react to the pointer at all.
+          off && (why ? "cursor-default hover:bg-transparent dark:hover:bg-transparent" : "pointer-events-none"),
+        )}
+        {...props}
+      />
+    </Hint>
+  );
+}
+
+/** What a button does, and to what: several on a page say the same on their face. */
+const named = (action: string, what: string) => `${action}: ${what}`;
 
 /** A row that is one button: it opens something. */
 function ActionRow({
@@ -169,7 +208,11 @@ function ActionRow({
       type="button"
       onClick={onClick}
       {...(screen && opens(screen))}
-      className={cn("text-left transition-colors hover:bg-white/[0.03]", focusRingInset)}
+      // The card clips its corners, so the ring at its edge has to follow them.
+      className={cn(
+        "text-left transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-white/[0.03]",
+        focusRingInset,
+      )}
     >
       <Row {...row} />
     </button>
@@ -183,7 +226,7 @@ function Intro({ children }: { children: React.ReactNode }) {
 
 /** Animates its own height when what is inside changes size, on the pill's
  *  spring, so a longer or shorter line under a control grows into place. */
-function AutoHeight({ children }: { children: React.ReactNode }) {
+function AutoHeight({ id, children }: { id?: string; children: React.ReactNode }) {
   const inner = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState<number | "auto">("auto");
   useLayoutEffect(() => {
@@ -203,7 +246,7 @@ function AutoHeight({ children }: { children: React.ReactNode }) {
       transition={PILL}
       className="-mx-1 -mb-1 overflow-hidden"
     >
-      <div ref={inner} className="relative px-1 pb-1">
+      <div ref={inner} id={id} className="relative px-1 pb-1">
         {children}
       </div>
     </motion.div>
@@ -211,15 +254,15 @@ function AutoHeight({ children }: { children: React.ReactNode }) {
 }
 
 /** Placeholder chips under the custom folder field: the label for each `$name`. */
-const FOLDER_VAR_LABEL: Record<FolderVar, MsgKey> = {
+const FOLDER_VAR_LABEL: Record<(typeof FOLDER_CHIPS)[number], MsgKey> = {
   project: "mediaVarProject",
   author: "mediaVarAuthor",
   date: "mediaVarDate",
-  year: "mediaVarYear",
-  month: "mediaVarMonth",
-  day: "mediaVarDay",
   time: "mediaVarTime",
 };
+
+/** In the preview, a name that isn't known here: it must not read like one. */
+const unknownName = (label: string) => `‹${label}›`;
 
 /** REAPER's default media folder for new projects (Project Settings →
  *  Media, saved as default), read from reaper.ini by the backend; null when
@@ -258,6 +301,7 @@ function MediaFolderSection() {
   const project = useActiveInstance()?.state?.project;
   const reaperDefault = useReaperMediaDefault();
   const input = useRef<HTMLInputElement>(null);
+  const lineId = useId();
   const modes: { value: MediaFolderMode; label: string }[] = [
     { value: "reaper", label: t("mediaFolderReaper") },
     { value: "beside", label: t("mediaFolderBeside") },
@@ -265,16 +309,25 @@ function MediaFolderSection() {
   ];
   const custom = media.mode === "custom";
   const folder = media.folder.trim();
-  const values = { project: project || t("mediaVarProject"), author: t("mediaVarAuthor"), at: new Date() };
-  const typed = cleanRelativeFolder(expandFolderTemplate(folder, values));
+  const values = {
+    project: project || unknownName(t("mediaVarProject")),
+    author: unknownName(t("mediaVarAuthor")),
+    at: new Date(),
+  };
+  const outside = leavesProject(folder);
+  const typed = outside ? "" : cleanRelativeFolder(expandFolderTemplate(folder, values));
   const fallback = cleanRelativeFolder(expandFolderTemplate(DEFAULT_CUSTOM_FOLDER, values));
   const invalid = custom && folder !== "" && typed === "";
   // Keyed by what the line says, not its text: the preview follows typing in
   // place instead of crossfading on every key.
   const line: { key: string; node: React.ReactNode } = invalid
     ? {
-        key: "invalid",
-        node: <span className="text-amber-500">{t("mediaFolderInvalid", { folder: fallback })}</span>,
+        key: outside ? "outside" : "invalid",
+        node: (
+          <span role="alert" className="text-amber-500">
+            {t(outside ? "mediaFolderOutside" : "mediaFolderInvalid", { folder: fallback })}
+          </span>
+        ),
       }
     : custom
       ? { key: "preview", node: t("mediaFolderPreview", { folder: typed || fallback }) }
@@ -282,7 +335,7 @@ function MediaFolderSection() {
         ? reaperLine(reaperDefault)
         : { key: "beside", node: t("mediaFolderBesideSub") };
 
-  const insert = (v: FolderVar) => {
+  const insert = (v: (typeof FOLDER_CHIPS)[number]) => {
     const el = input.current;
     const cur = media.folder;
     const from = el?.selectionStart ?? cur.length;
@@ -340,24 +393,26 @@ function MediaFolderSection() {
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={PILL}
-            // A pixel of room keeps the field's ring unclipped while it folds.
-            className="-mx-px overflow-hidden px-px"
+            // Room at the edges keeps the rings in here unclipped.
+            className="-mx-1.5 -mb-1.5 overflow-hidden px-1.5"
           >
-            <div className="flex flex-col gap-1.5 pt-2 pb-px">
+            <div className="flex flex-col gap-1.5 pt-2 pb-1.5">
               <Input
                 ref={input}
                 value={media.folder}
                 aria-label={t("mediaFolderCustom")}
+                aria-invalid={invalid}
+                aria-describedby={lineId}
                 placeholder={DEFAULT_CUSTOM_FOLDER}
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
-                className={cn("h-8 border-0 bg-card text-[13px]", invalid && "ring-1 ring-red-500/70")}
+                className={cn("h-8 border-0 bg-card text-[13px]", invalid && "ring-1 ring-amber-500/70!")}
                 onChange={(e) => setMediaFolder({ folder: e.target.value })}
               />
               <div className="flex flex-wrap gap-1">
-                {FOLDER_VARS.map((v) => (
-                  <Hint key={v} label={`$${v}`}>
+                {FOLDER_CHIPS.map((v) => (
+                  <Hint key={v} label={v === "author" ? t("mediaVarAuthorHint") : `$${v}`}>
                     <button
                       type="button"
                       onClick={() => insert(v)}
@@ -375,7 +430,7 @@ function MediaFolderSection() {
           </motion.div>
         )}
       </AnimatePresence>
-      <AutoHeight>
+      <AutoHeight id={lineId}>
         <AnimatePresence mode="popLayout" initial={false}>
           <motion.p
             key={line.key}
@@ -396,8 +451,6 @@ function MediaFolderSection() {
 /** What a relay test said, as one short line. */
 function relayOutcomeText(outcome: string): string {
   switch (outcome) {
-    case "testing":
-      return t("relayTesting");
     case "ok":
       return t("relayOk");
     case "bad_key":
@@ -428,21 +481,9 @@ function relayListText(peer: string, list: RelayList | undefined): string | unde
   return list?.count ? t("relayListOn", { count: list.count }) : t("relayListOnEmpty");
 }
 
-/** Why a relay turns this install away, "" when it doesn't as far as anyone
- *  knows: the last test, the hosting run, its session list or its details. */
-function relayRefusal(peer: string, instance: Instance | null, result: RelayTest | undefined): string {
-  if (result && result.outcome !== "testing") {
-    // Out of reach is no answer.
-    return ["ok", "unreachable", "timeout"].includes(result.outcome) ? "" : relayOutcomeText(result.outcome);
-  }
-  const relay = instance?.relay;
-  const refused = [relay?.status.find((s) => s.peer === peer), relay?.lists[peer]].find(
-    (s) => s?.state === "refused",
-  );
-  if (refused) return relayOutcomeText(refused.reason);
-  const reason = relay?.info[peer]?.reason;
-  return reason ? relayOutcomeText(reason) : "";
-}
+/** A test is answered within ten seconds: past this REAPER has quit, or never
+ *  heard of it. */
+const TEST_MS = 20_000;
 
 /** Tests of the relays, and what they say about themselves, for as long as
  *  Settings is open. A test answers on the `relay` message, so it is matched to
@@ -451,31 +492,37 @@ function useRelayTests(instance: Instance | null) {
   const relays = useRelays();
   const [pending, setPending] = useState<Record<string, string>>({});
   const [results, setResults] = useState<Record<string, RelayTest>>({});
+  const [last, setLast] = useState<RelayTest>();
   const test = instance?.relay?.test ?? null;
   // How the relays stand (at most once a minute out there).
   const port = instance?.port;
   useEffect(() => {
     if (port !== undefined && relays.length > 0) send({ cmd: "relay_info" }, port);
   }, [port, relays.length]);
+  const drop = (peer: string, id: string) =>
+    setPending((p) => {
+      if (p[peer] !== id) return p;
+      const { [peer]: _, ...rest } = p;
+      return rest;
+    });
   useEffect(() => {
-    if (!test || pending[test.peer] !== test.id) return;
+    if (!test || pending[test.peer] !== test.id || test.outcome === "testing") return;
     setResults((r) => ({ ...r, [test.peer]: test }));
-    if (test.outcome !== "testing") {
-      setPending((p) => {
-        const { [test.peer]: _, ...rest } = p;
-        return rest;
-      });
-    }
+    setLast(test);
+    drop(test.peer, test.id);
   }, [test, pending]);
   // A hosting run reports these by itself, on the connection it already has.
   useRelayWatch("settings", instance?.state?.mode !== "hosting", instance?.port ?? null, send);
   const run = (r: RelayCode) => {
     const id = `${r.peer.slice(-8)}-${Date.now()}`;
     setPending((p) => ({ ...p, [r.peer]: id }));
-    setResults((x) => ({ ...x, [r.peer]: { id, peer: r.peer, outcome: "testing" } }));
+    setResults(({ [r.peer]: _, ...rest }) => rest);
+    setTimeout(() => drop(r.peer, id), TEST_MS);
     send({ cmd: "relay_test", code: r.code, id }, instance?.port);
   };
-  return { pending, results, run };
+  /** Without a REAPER there is nobody left to answer. */
+  const testing = (peer: string) => !!instance && !!pending[peer];
+  return { testing, results, last, run };
 }
 
 /** The way without a relay, with its steps folded in. */
@@ -488,9 +535,10 @@ function TailscaleRow() {
         type="button"
         aria-expanded={open}
         onClick={() => setStepsOpen(!open)}
-        className={cn("group text-left transition-colors", !open && "hover:bg-white/[0.03]", focusRingInset)}
+        className={cn("group rounded-t-xl text-left transition-colors", !open && "hover:bg-white/[0.03]", focusRingInset)}
       >
-        <Row label={t("withTailscale")} sub={t("withTailscaleSub")}>
+        {/* Unfolded, its first step says so. */}
+        <Row label={t("withTailscale")} sub={t(on && !open ? "tailscaleOn" : "withTailscaleSub")}>
           <ChevronRight
             className={cn(
               "size-3.5 text-muted-foreground transition-[transform,color]",
@@ -518,6 +566,12 @@ function TailscaleRow() {
   );
 }
 
+/** How long a removed relay can be brought back. */
+const UNDO_MS = 8000;
+/** After a removal the next relay's button is where the last click was: a
+ *  second one this soon still belongs to it. */
+const DOUBLE_CLICK_MS = 600;
+
 // How others reach this install from outside its network: over Tailscale, or
 // through the relays it hosts with.
 function InternetSection({
@@ -531,6 +585,10 @@ function InternetSection({
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState("");
+  const errorId = useId();
+  const addRow = useRef<HTMLButtonElement>(null);
+  const form = useRef<HTMLFormElement>(null);
+  const removedAt = useRef(-Infinity);
   const appVersion = useAppVersion();
   // A hosting run keeps the relays it started with.
   const hosting = instance?.state?.mode === "hosting";
@@ -539,6 +597,8 @@ function InternetSection({
   };
 
   const cancel = () => {
+    // The form is about to fold away under the keyboard.
+    if (form.current?.contains(document.activeElement)) addRow.current?.focus();
     setAdding(false);
     setDraft("");
     setError("");
@@ -553,8 +613,22 @@ function InternetSection({
       if (instance) tests.run(parsed);
     }
   };
-  const remove = (peer: string) =>
-    removeRelay(peer).then(changed, (e) => toast.error(String(e)));
+  const failed = (e: unknown) => toast.error(installError(e));
+  const restore = (gone: RemovedRelay) =>
+    restoreRelay(gone).then((back) => back || toast(t("relayListFull", { max: MAX_RELAYS })), failed);
+  const remove = async (r: RelayCode) => {
+    if (performance.now() - removedAt.current < DOUBLE_CLICK_MS) return;
+    removedAt.current = performance.now();
+    const name = relayName(r);
+    const gone = await removeRelay(r.peer);
+    if (!gone) return;
+    toast(t("relayRemoved", { name }), {
+      description: hosting && t("relayNextHost"),
+      duration: UNDO_MS,
+      action: { label: t("undo"), onClick: () => restore(gone) },
+    });
+  };
+  const told = relays.find((r) => r.peer === tests.last?.peer);
 
   return (
     <section className="space-y-2">
@@ -562,52 +636,62 @@ function InternetSection({
         <SectionLabel>{t("relaySettings")}</SectionLabel>
         <Intro>{t("relaySettingsSub")}</Intro>
       </div>
+      <span role="status" className="sr-only">
+        {told && tests.last && named(relayName(told), relayOutcomeText(tests.last.outcome))}
+      </span>
       <Group>
         <TailscaleRow />
         <Divider inset={false} />
         {relays.map((r, i) => {
           const result = tests.results[r.peer];
-          const refusal = relayRefusal(r.peer, instance, result);
-          // Neutral when it works; only a failure is worth a colour.
-          const failed =
-            !!refusal || (!!result && result.outcome !== "testing" && result.outcome !== "ok");
+          const testing = tests.testing(r.peer);
+          const trouble = relayTrouble(r.peer, instance?.relay, result);
           const about = relayAbout(instance?.relay?.info, r.peer);
           const notes = relayNotes(about);
-          const facts = [
-            relayVersionLine(about, appVersion),
-            result?.rtt ? `${result.rtt} ms` : "",
-            about?.max_hosts ? t("relayHosts", { hosts: about.hosts ?? 0, max: about.max_hosts }) : "",
-          ].filter(Boolean);
+          // What it said last is no use while it can't be used.
+          const facts = trouble || about?.outdated
+            ? []
+            : [
+                relayVersionLine(about, appVersion),
+                result?.rtt ? `${result.rtt} ms` : "",
+                about?.max_hosts ? t("relayHosts", { hosts: about.hosts ?? 0, max: about.max_hosts }) : "",
+              ].filter(Boolean);
           // Whom to ask stays out of sight until there is something to ask.
-          const contact =
-            about?.contact && (failed || notes.some((n) => n.warn)) ? about.contact : "";
-          const line =
-            refusal ||
-            (result
-              ? relayOutcomeText(result.outcome)
+          const contact = about?.contact && (trouble || notes.some((n) => n.warn)) && (
+            <span className="inline-block">{t("relayContact", { contact: about.contact })}</span>
+          );
+          const line = testing
+            ? t("relayTesting")
+            : trouble || result
+              ? relayOutcomeText(trouble || "ok")
               : (relayListText(r.peer, instance?.relay?.lists[r.peer]) ??
-                (r.label ? relayHost(r) : undefined)));
+                (r.label ? relayHost(r) : undefined));
+          const name = relayName(r);
           return (
             <div key={r.peer}>
               {i > 0 && <Divider inset={false} />}
               <Row
-                label={relayName(r)}
-                sub={line && <span className={cn(failed && "text-amber-500")}>{line}</span>}
+                label={name}
+                // Neutral when it works; only a failure is worth a colour.
+                sub={line && <span className={cn(trouble && !testing && "text-amber-500")}>{line}</span>}
               >
-                <Button
+                <PausedButton
                   variant="ghost"
                   size="sm"
+                  aria-label={named(t("relayTest"), name)}
                   className={COMPACT}
-                  disabled={!instance || !!tests.pending[r.peer]}
+                  off={!instance || testing}
+                  why={instance ? undefined : t("relayNeedsReaper")}
                   onClick={() => tests.run(r)}
                 >
                   {t("relayTest")}
-                </Button>
+                </PausedButton>
                 <Button
                   variant="ghost"
                   size="sm"
+                  aria-label={named(t("removeShort"), name)}
                   className={cn(COMPACT, "text-muted-foreground hover:text-destructive")}
-                  onClick={() => remove(r.peer)}
+                  onClick={() => remove(r).catch(failed)}
                 >
                   {t("removeShort")}
                 </Button>
@@ -624,12 +708,14 @@ function InternetSection({
                     </p>
                   )}
                   {noticeApplies(about?.notice) && <p>{noticeLine(about.notice)}</p>}
-                  {notes.map((n) => (
-                    <p key={n.key} className={cn(n.warn && "text-amber-500")}>
-                      {t(n.key, n.params)}
+                  {notes.map((n, i) => (
+                    <p key={n.key}>
+                      <span className={cn(n.warn && "text-amber-500")}>{t(n.key, n.params)}</span>
+                      {/* On the same line where it fits. */}
+                      {i === notes.length - 1 && contact && <> {contact}</>}
                     </p>
                   ))}
-                  {contact && <p>{t("relayContact", { contact })}</p>}
+                  {notes.length === 0 && contact && <p>{contact}</p>}
                 </div>
               )}
             </div>
@@ -639,14 +725,15 @@ function InternetSection({
         {(adding || relays.length < MAX_RELAYS) && (
           <div className="flex flex-col">
             <button
+              ref={addRow}
               type="button"
               aria-expanded={adding}
               onClick={() => (adding ? cancel() : setAdding(true))}
               // Open, the row heads the field below: only the close mark reacts.
               className={cn(
                 "group text-left transition-colors",
-                !adding && "hover:bg-white/[0.03]",
-                focusRing,
+                !adding && "rounded-b-xl hover:bg-white/[0.03]",
+                focusRingInset,
               )}
             >
               <Row label={t("relayAdd")} sub={relays.length === 0 && t("relayAddSub")}>
@@ -672,10 +759,11 @@ function InternetSection({
                   className="overflow-hidden"
                 >
                   <form
+                    ref={form}
                     className="space-y-2 px-3 pt-1 pb-3"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      submit().catch((err) => setError(String(err)));
+                      submit().catch((err) => setError(installError(err)));
                     }}
                   >
                     <div className="flex gap-2">
@@ -683,6 +771,7 @@ function InternetSection({
                         autoFocus
                         value={draft}
                         aria-invalid={!!error}
+                        aria-describedby={error ? errorId : undefined}
                         aria-label={t("relayPaste")}
                         placeholder={t("relayPaste")}
                         spellCheck={false}
@@ -709,7 +798,7 @@ function InternetSection({
                       </Button>
                     </div>
                     {error && (
-                      <p role="status" className="px-0.5 text-[12px] text-red-400">
+                      <p id={errorId} role="alert" className="px-0.5 text-[12px] text-red-400">
                         {error}
                       </p>
                     )}
@@ -718,6 +807,7 @@ function InternetSection({
                         type="button"
                         onClick={() => openUrl("https://reamesh.com/docs/relay")}
                         className={cn(
+                          hitArea,
                           "flex items-center gap-1.5 rounded-sm px-0.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
                           focusRing,
                         )}
@@ -797,16 +887,19 @@ function LanguageRow() {
   );
 }
 
-function updateLine(update: UpdateState): string {
+function updateLine(update: UpdateState, inSession: boolean): string {
   switch (update.phase) {
     case "checking":
       return t("updateChecking");
     case "downloading":
       return t("updateDownloading", { version: update.version });
     case "ready":
-      return t(update.can_restart ? "updateReady" : "updateReadyAfterSession", { version: update.version });
+      return t(
+        !update.can_restart ? "updateReadyAfterSession" : inSession ? "updateReadyInSession" : "updateReady",
+        { version: update.version },
+      );
     case "failed":
-      return t("updateCheckFailed");
+      return t(updateFailedKey(update));
     case "current":
       return t("upToDate");
     default:
@@ -824,12 +917,14 @@ function UpdatesSection() {
     setRestarting(true);
     try {
       await restartToUpdate();
-    } catch (e) {
+    } catch {
+      // The line above the button says that it failed.
       setRestarting(false);
-      toast.error(String(e));
     }
   };
-  const line = updateLine(update);
+  const line = updateLine(update, useInSession());
+  const ready = update.phase === "ready";
+  const loading = update.phase === "downloading";
   return (
     <section className="space-y-2">
       <SectionLabel>{t("updates")}</SectionLabel>
@@ -837,24 +932,34 @@ function UpdatesSection() {
         <Row
           // The channel is the switch two rows down; said once, there.
           label={version ? `ReaMesh ${version}` : "ReaMesh"}
-          sub={line && <span className={cn(update.phase === "failed" && "text-amber-500")}>{line}</span>}
+          sub={
+            <span role="status" className={cn(update.phase === "failed" && "text-amber-500")}>
+              {line}
+            </span>
+          }
         >
-          {update.phase === "ready" ? (
-            update.can_restart && (
-              <Button size="sm" className={COMPACT} disabled={restarting} onClick={restartNow}>
-                {t("restartNow")}
-              </Button>
-            )
-          ) : (
-            <Button
+          {/* One button all the way, so the keyboard stays on it. */}
+          {(!ready || update.can_restart) && (
+            <PausedButton
               size="sm"
-              variant="secondary"
-              className={COMPACT}
-              disabled={update.phase === "checking" || update.phase === "downloading"}
-              onClick={checkForUpdate}
+              variant={ready ? "default" : loading ? "ghost" : "secondary"}
+              aria-label={loading ? line : undefined}
+              className={cn(COMPACT, loading && "px-0 text-muted-foreground tabular-nums opacity-100!")}
+              off={loading || update.phase === "checking" || restarting}
+              onClick={ready ? restartNow : checkForUpdate}
             >
-              {t("checkUpdates")}
-            </Button>
+              {ready ? (
+                t("restartNow")
+              ) : !loading ? (
+                t(updateBroke(update) ? "tryAgain" : "checkUpdates")
+              ) : update.progress > 0 ? (
+                t("updatePercent", { pct: Math.round(update.progress * 100) })
+              ) : (
+                <span className="relative block size-3.5">
+                  <ArcRing size={14} radius={5.5} strokeWidth={1.6} spinning color="var(--muted-foreground)" />
+                </span>
+              )}
+            </PausedButton>
           )}
         </Row>
         <Divider inset={false} />
@@ -907,13 +1012,19 @@ function UpdatesSection() {
   );
 }
 
+/** How often a REAPER that is missing or too old is looked for again. */
+const LOOK_AGAIN_MS = 3000;
+
 function ReaperTopic({
   now,
+  silent,
   instance,
   launch,
   onOpenJoined,
 }: {
   now: ReaperCase | undefined;
+  /** It has been `waiting` for longer than any start takes. */
+  silent: boolean;
   instance: Instance | null;
   launch: () => void;
   onOpenJoined: () => void;
@@ -932,6 +1043,14 @@ function ReaperTopic({
       () => {},
     );
   }, []);
+
+  // Installed or updated meanwhile: nobody has to come back for it.
+  const absent = now === "notFound" || now === "tooOld";
+  useEffect(() => {
+    if (!absent) return;
+    const id = setInterval(refreshStatus, LOOK_AGAIN_MS);
+    return () => clearInterval(id);
+  }, [absent]);
 
   const setFolder = async (dir: string | null) => {
     try {
@@ -973,7 +1092,8 @@ function ReaperTopic({
   };
 
   const reaper = instance?.state?.reaper;
-  const tooOld = instance?.state?.unsupported;
+  const found = status ? tooOldReaper(status) : undefined;
+  const tooOld = instance?.state?.unsupported ?? (found ? { version: found, min: MIN_REAPER } : undefined);
   const lines: Partial<Record<ReaperCase, string>> = {
     notFound: t("reaperNotFoundSettings"),
     folder: t("notReaperDirWarning"),
@@ -987,6 +1107,7 @@ function ReaperTopic({
     restart: t("restartReaperBody"),
     connected: reaper && `REAPER ${reaper}`,
     closed: t("openReaperBody"),
+    waiting: silent ? t("reaperNoAnswer") : "",
   };
   const download = () => openUrl("https://www.reaper.fm/download.php");
   // The one thing that helps, none while all is well.
@@ -1003,6 +1124,9 @@ function ReaperTopic({
   const action = now && actions[now];
   const installing = busy && (now === "missing" || now === "outdated");
   const current = !!status?.installed && status.upToDate;
+  // Nothing goes into a folder that may not be REAPER's, nor into a REAPER that
+  // can't use it. What is there can still be taken out.
+  const refused = now === "folder" || now === "tooOld";
 
   return (
     <>
@@ -1011,10 +1135,10 @@ function ReaperTopic({
         line={now && lines[now]}
         action={
           action && (
-            <Button size="sm" className="px-4 text-[13px]" disabled={busy} onClick={action.act}>
+            <PausedButton size="sm" className="px-4 text-[13px]" off={busy} onClick={action.act}>
               {installing ? t("installing") : action.label}
               {action.web && <ExternalLink className="size-3.5" aria-hidden="true" />}
-            </Button>
+            </PausedButton>
           )
         }
       />
@@ -1026,7 +1150,7 @@ function ReaperTopic({
               <button
                 type="button"
                 onClick={() => setFolder(null)}
-                className={cn("rounded-sm transition-colors hover:text-foreground", focusRing)}
+                className={cn(hitArea, "rounded-sm transition-colors hover:text-foreground", focusRing)}
               >
                 {t("useDefault")}
               </button>
@@ -1038,7 +1162,13 @@ function ReaperTopic({
         <PathField
           path={status?.resourcePath ?? (status === null ? t("notFoundBadge") : "")}
           action={
-            <Button variant="ghost" size="sm" className={COMPACT} onClick={pickFolder}>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={named(t("change"), t("reaperFolder"))}
+              className={COMPACT}
+              onClick={pickFolder}
+            >
               {t("change")}
             </Button>
           }
@@ -1048,7 +1178,7 @@ function ReaperTopic({
       <Group>
         {/* Not twice what the head says and offers, and nothing for a folder that
             isn't there. */}
-        {status?.reaperFound && now !== "missing" && (
+        {status?.reaperFound && now !== "missing" && (status.installed || !refused) && (
           <>
             <Row
               label={t("reaperExtension")}
@@ -1056,27 +1186,35 @@ function ReaperTopic({
                 !status.installed
                   ? t("notInstalled")
                   : !status.upToDate
-                    ? t("updateAvailable")
+                    ? !refused && t("updateAvailable")
                     : t("versionLabel", { version: status.preinstalled ?? version })
               }
             >
-              {!current && now !== "outdated" && (
-                <Button variant="secondary" size="sm" className={COMPACT} disabled={busy} onClick={install}>
+              {!current && now !== "outdated" && !refused && (
+                <PausedButton
+                  variant="secondary"
+                  size="sm"
+                  aria-label={named(t(status.installed ? "updateShort" : "installShort"), t("reaperExtension"))}
+                  className={COMPACT}
+                  off={busy}
+                  onClick={install}
+                >
                   {busy ? t("installing") : t(status.installed ? "updateShort" : "installShort")}
-                </Button>
+                </PausedButton>
               )}
               {/* Offer explicit removal because uninstalling the app leaves the
                   extension in REAPER's UserPlugins folder. */}
               {status.installed && (
-                <Button
+                <PausedButton
                   variant="ghost"
                   size="sm"
+                  aria-label={named(t("removeShort"), t("reaperExtension"))}
                   className={cn(COMPACT, "text-muted-foreground hover:text-destructive")}
-                  disabled={busy}
+                  off={busy}
                   onClick={remove}
                 >
                   {t("removeShort")}
-                </Button>
+                </PausedButton>
               )}
             </Row>
             <Divider inset={false} />
@@ -1160,26 +1298,35 @@ function DisplayTopic() {
   );
 }
 
+/** Why Bluetooth finds nothing, "" when it can. */
+function nearbyLine(trouble: ReturnType<typeof nearbyTrouble>): string {
+  if (trouble === "") return "";
+  if (trouble === "off") return t("nearbyOff");
+  return t(isMac ? "nearbyBlocked" : isWindows ? "nearbyBlockedWindows" : "nearbyBlockedLinux");
+}
+
 function NearbySection() {
   const nearby = useNearby();
   if (!nearby.supported) return null;
-  const blocked = nearby.enabled === true && nearbyBlocked(nearby);
+  const trouble = nearbyTrouble(nearby);
+  // Once denied, only the system's settings can allow it again. Linux has no
+  // such page, and what an administrator decided (macOS) isn't on it either.
+  const settings = trouble === "blocked" && (isMac ? nearby.auth === "denied" : isWindows);
   return (
     <section className="space-y-2">
       <SectionLabel>{t("nearbySettings")}</SectionLabel>
       <Group>
         <Row
           label={t("nearbySettingsLabel")}
-          sub={blocked ? <span className="text-amber-500">{t("nearbyBlocked")}</span> : t("nearbySettingsSub")}
+          sub={trouble ? <span className="text-amber-500">{nearbyLine(trouble)}</span> : t("nearbySettingsSub")}
         >
           <Switch checked={nearby.enabled === true} onChange={setNearby} label={t("nearbySettingsLabel")} />
         </Row>
-        {/* Once denied, only System Settings can allow it again. */}
-        {isMac && nearby.enabled === true && nearby.auth === "denied" && (
+        {settings && (
           <>
             <Divider inset={false} />
             <ActionRow
-              label={t("openSystemSettings")}
+              label={t(isMac ? "openSystemSettings" : "openWindowsSettings")}
               onClick={() => invoke("open_bluetooth_settings").catch(() => {})}
             >
               <ExternalLink className="size-3.5 text-muted-foreground" aria-hidden="true" />
@@ -1199,7 +1346,7 @@ function IdentitySection() {
       const had = await invoke<boolean>("reset_network_identity");
       toast.success(had ? t("identityWasReset") : t("noIdentityYet"));
     } catch (e) {
-      toast.error(String(e));
+      toast.error(installError(e));
     }
   };
   return (
@@ -1208,6 +1355,7 @@ function IdentitySection() {
         <Button
           variant="ghost"
           size="sm"
+          aria-label={named(t("resetShort"), t("networkIdentity"))}
           className={cn(COMPACT, "text-muted-foreground hover:text-destructive")}
           onClick={() => setConfirm(true)}
         >
@@ -1250,7 +1398,7 @@ function HelpTopic({ onOpenCredits, onOpenNews }: { onOpenCredits: () => void; o
       clearTimeout(copiedTimer.current);
       copiedTimer.current = setTimeout(() => setCopied(false), 1600);
     } catch (e) {
-      toast.error(String(e));
+      toast.error(installError(e));
     } finally {
       copying.current = false;
     }
@@ -1329,7 +1477,7 @@ function AboutSection() {
                   <button
                     type="button"
                     onClick={() => openUrl(`${SOURCE_URL}/commit/${build.commit}`)}
-                    className={cn("rounded-sm text-primary hover:underline", focusRing)}
+                    className={cn(hitArea, "rounded-sm text-primary hover:underline", focusRing)}
                   >
                     {build.commit}
                   </button>
@@ -1374,6 +1522,38 @@ const REAPER_FINE: ReaperCase[] = ["connected", "closed", "waiting"];
 
 /** A REAPER that runs usually answers within this time after Settings opens. */
 const ANSWER_MS = 1200;
+
+/** Whether `on` has held for `ms`. */
+function useHeld(on: boolean, ms: number): boolean {
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!on) return;
+    const id = setTimeout(() => setHeld(true), ms);
+    return () => {
+      clearTimeout(id);
+      setHeld(false);
+    };
+  }, [on, ms]);
+  return on && held;
+}
+
+/** Whether a Windows Firewall rule blocks REAPER, looked at again whenever the
+ *  window comes back: the rule is changed somewhere else. */
+function useFirewallBlocks(): boolean {
+  const [blocks, setBlocks] = useState(false);
+  useEffect(() => {
+    if (!isWindows) return;
+    const look = () =>
+      invoke<string | null>("firewall_block").then(
+        (exe) => setBlocks(typeof exe === "string"),
+        () => {},
+      );
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, []);
+  return blocks;
+}
 
 // Where Settings stood when it opened a sub-screen: Back returns there.
 let returnTo: { tab: SettingsTab; top: number } | null = null;
@@ -1424,22 +1604,32 @@ export function Settings({
     return () => clearTimeout(id);
   }, []);
   const now = early && found === "waiting" ? undefined : found;
+  const silent = useHeld(found === "waiting", NO_ANSWER_MS);
 
-  const refused = relays
-    .map((r) => ({ name: relayName(r), why: relayRefusal(r.peer, instance, tests.results[r.peer]) }))
+  const walled = useFirewallBlocks();
+  const bluetooth = nearbyLine(nearbyTrouble(nearby));
+  const cutOff = relays
+    .map((r) => ({ name: relayName(r), why: relayTrouble(r.peer, instance?.relay, tests.results[r.peer]) }))
     .find((r) => r.why);
   const attention: Partial<Record<SettingsTab, Attention>> = {
     general:
-      update.phase === "ready" ? { why: t("updateReady", { version: update.version }), warn: false } : undefined,
+      update.phase === "ready"
+        ? { why: t("updateReady", { version: update.version }), warn: false }
+        : updateBroke(update)
+          ? { why: t("updateFailed"), warn: true }
+          : undefined,
     reaper: now && !REAPER_FINE.includes(now) ? { why: reaperTitle(now), warn: true } : undefined,
-    network:
-      nearby.enabled === true && nearbyBlocked(nearby)
-        ? { why: t("nearbyBlocked"), warn: true }
-        : refused
-          ? { why: `${refused.name}: ${refused.why}`, warn: true }
+    network: walled
+      ? { why: t("fwBlocked"), warn: true }
+      : bluetooth
+        ? { why: bluetooth, warn: true }
+        : cutOff
+          ? { why: named(cutOff.name, relayOutcomeText(cutOff.why)), warn: true }
           : undefined,
   };
 
+  const page = useRef<HTMLDivElement>(null);
+  useFocusStays(page);
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     // Rows fill in as their status arrives: hold the spot until they have.
@@ -1475,7 +1665,7 @@ export function Settings({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div ref={page} className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {onBack && (
         <div className="shrink-0 px-4 pt-1 pb-1">
           <BackHeader screen="settings" title={t("settings")} onBack={onBack} />
@@ -1510,11 +1700,18 @@ export function Settings({
             </>
           )}
           {tab === "reaper" && (
-            <ReaperTopic now={now} instance={instance} launch={launch} onOpenJoined={leaveFor(onOpenJoined)} />
+            <ReaperTopic
+              now={now}
+              silent={silent}
+              instance={instance}
+              launch={launch}
+              onOpenJoined={leaveFor(onOpenJoined)}
+            />
           )}
           {tab === "display" && <DisplayTopic />}
           {tab === "network" && (
             <>
+              {walled && <FirewallBlocked />}
               <InternetSection instance={instance} tests={tests} />
               <NearbySection />
               <IdentitySection />
