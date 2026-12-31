@@ -23,6 +23,37 @@ export const PALETTE = [
   "#e87ec8", // pink
 ];
 
+/** What the colors are called, in the palette's order. */
+export const PALETTE_NAMES = [
+  "colorRed",
+  "colorOrange",
+  "colorYellow",
+  "colorGreen",
+  "colorTurquoise",
+  "colorBlue",
+  "colorPurple",
+  "colorPink",
+] as const;
+
+const NAME_MAX = 32;
+/** The core keeps no more code points of a name (`clamp_profile`). */
+const NAME_MAX_POINTS = 64;
+const graphemes = "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : undefined;
+
+/** A name no longer than it may be, counted in characters as they are seen: an
+ *  emoji is one, whatever it is made of, and is never cut in half. */
+export function clipName(name: string): string {
+  let out = "";
+  let count = 0;
+  let points = 0;
+  for (const segment of graphemes ? Array.from(graphemes.segment(name), (g) => g.segment) : name) {
+    points += [...segment].length;
+    if (++count > NAME_MAX || points > NAME_MAX_POINTS) break;
+    out += segment;
+  }
+  return out;
+}
+
 const KEY = "reamesh.profile";
 
 export function getProfile(): Profile {

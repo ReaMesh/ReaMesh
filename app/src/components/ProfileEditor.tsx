@@ -2,7 +2,16 @@ import type { KeyboardEvent } from "react";
 import { Input } from "@/components/ui/input";
 import { sendProfile } from "@/lib/connection";
 import { t } from "@/lib/i18n";
-import { PALETTE, announceProfile, saveProfile, useProfile, type Profile } from "@/lib/profile";
+import { inkFor } from "@/lib/colors";
+import {
+  PALETTE,
+  PALETTE_NAMES,
+  announceProfile,
+  clipName,
+  saveProfile,
+  useProfile,
+  type Profile,
+} from "@/lib/profile";
 import { cn, focusRing } from "@/lib/utils";
 
 /** Persist an edit and push it to every connected REAPER and the other
@@ -31,6 +40,27 @@ export function ProfileFields({
     // Enter also picks a suggestion while composing (Japanese, Chinese).
     if (e.key === "Enter" ? !e.nativeEvent.isComposing : e.key === "Escape" && !large) onDone?.();
   };
+  // A name still being composed (Japanese, Chinese) is cut once it is done.
+  const rename = (name: string, composing: boolean) =>
+    updateProfile({ ...profile, name: composing ? name : clipName(name) });
+  // One stop for Tab; the arrow keys go through the colors and pick as they go.
+  const picked = Math.max(0, PALETTE.indexOf(profile.color));
+  const onColorKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const last = PALETTE.length - 1;
+    const to = {
+      ArrowRight: picked === last ? 0 : picked + 1,
+      ArrowDown: picked === last ? 0 : picked + 1,
+      ArrowLeft: picked === 0 ? last : picked - 1,
+      ArrowUp: picked === 0 ? last : picked - 1,
+      Home: 0,
+      End: last,
+    }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    updateProfile({ ...profile, color: PALETTE[to] });
+    (e.currentTarget.children[to] as HTMLElement).focus();
+  };
   return (
     <div className={cn("min-w-0 flex-1", large ? "space-y-4" : "space-y-2.5")}>
       <Input
@@ -39,15 +69,16 @@ export function ProfileFields({
         autoFocus={autoFocus}
         aria-label={t("yourName")}
         placeholder={t("yourName")}
-        maxLength={32}
         className={cn("border-0 bg-muted", large ? "h-10 text-center text-[15px]" : "h-8 text-[13px]")}
-        onChange={(e) => updateProfile({ ...profile, name: e.target.value })}
+        onChange={(e) => rename(e.target.value, (e.nativeEvent as InputEvent).isComposing)}
+        onCompositionEnd={(e) => rename(e.currentTarget.value, false)}
       />
       {/* A radio group, not eight unrelated buttons: this colour is the
           user's identity in every roster, toast and overlay. */}
       <div
         role="radiogroup"
         aria-label={t("identityColor")}
+        onKeyDown={onColorKey}
         className={cn("flex", large ? "justify-center gap-3.5" : "gap-[9px] px-0.5")}
       >
         {PALETTE.map((c, i) => (
@@ -56,24 +87,26 @@ export function ProfileFields({
             type="button"
             role="radio"
             aria-checked={profile.color === c}
-            aria-label={t("identityColorN", { n: i + 1 })}
+            aria-label={t(PALETTE_NAMES[i])}
+            tabIndex={i === picked ? 0 : -1}
             onClick={() => updateProfile({ ...profile, color: c })}
             className={cn(
-              "relative shrink-0 rounded-full ring-2 ring-transparent ring-offset-2 transition-shadow duration-200",
+              "grid shrink-0 place-items-center rounded-full ring-2 ring-transparent ring-offset-2 transition-shadow duration-200",
               large ? "size-[22px] ring-offset-background" : "size-[18px] ring-offset-card",
               profile.color !== c && "hover:ring-muted-foreground/50",
               focusRing,
             )}
             style={{ backgroundColor: c }}
           >
-            {/* Plain CSS, no layout animation: the ring has to stay glued to
-                its swatch while the card around it unfolds. */}
+            {/* Inside the swatch: the ring around it is the keyboard's. */}
             <span
               aria-hidden="true"
               className={cn(
-                "absolute -inset-1 rounded-full border-2 border-foreground/70 transition-[opacity,scale] duration-200 ease-out",
-                profile.color === c ? "scale-100 opacity-100" : "scale-75 opacity-0",
+                "rounded-full transition-[opacity,scale] duration-200 ease-out",
+                large ? "size-2" : "size-[7px]",
+                profile.color === c ? "scale-100 opacity-100" : "scale-50 opacity-0",
               )}
+              style={{ backgroundColor: inkFor(c) }}
             />
           </button>
         ))}
