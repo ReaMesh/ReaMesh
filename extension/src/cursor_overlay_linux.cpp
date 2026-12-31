@@ -299,12 +299,10 @@ Rgb parseColor(const std::string& hex) {
   return {((v >> 16) & 255) / 255.0, ((v >> 8) & 255) / 255.0, (v & 255) / 255.0};
 }
 
-bool isLight(const std::string& hex) {
+Rgb inkOn(const std::string& hex) {
   const Rgb c = parseColor(hex);
-  return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b > 0.62;
+  return cursor_overlay::isLight(c.r, c.g, c.b) ? Rgb{0.1, 0.1, 0.1} : Rgb{1, 1, 1};
 }
-
-Rgb inkOn(const std::string& hex) { return isLight(hex) ? Rgb{0.1, 0.1, 0.1} : Rgb{1, 1, 1}; }
 
 Rgba rgba(Rgb c, double a = 1) { return {c.r, c.g, c.b, a}; }
 

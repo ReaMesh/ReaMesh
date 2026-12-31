@@ -247,12 +247,10 @@ Rgb parseColor(const std::string& hex) {
   return {((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f};
 }
 
-bool isLight(const std::string& hex) {
+Rgb inkOn(const std::string& hex) {
   const Rgb c = parseColor(hex);
-  return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b > 0.62;
+  return cursor_overlay::isLight(c.r, c.g, c.b) ? Rgb{0.1f, 0.1f, 0.1f} : Rgb{1, 1, 1};
 }
-
-Rgb inkOn(const std::string& hex) { return isLight(hex) ? Rgb{0.1f, 0.1f, 0.1f} : Rgb{1, 1, 1}; }
 
 D2D1_COLOR_F rgba(Rgb c, double a = 1) { return D2D1::ColorF(c.r, c.g, c.b, static_cast<float>(a)); }
 

@@ -348,14 +348,11 @@ NSColor* parseColor(const std::string& hex) {
                              alpha:1];
 }
 
-bool isLight(const std::string& hex) {
-  NSColor* c = parseColor(hex);
-  const double l = 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent;
-  return l > 0.62;
-}
-
 NSColor* inkOn(const std::string& hex) {
-  return isLight(hex) ? [NSColor colorWithSRGBRed:0.1 green:0.1 blue:0.1 alpha:1] : [NSColor whiteColor];
+  NSColor* c = parseColor(hex);
+  return cursor_overlay::isLight(c.redComponent, c.greenComponent, c.blueComponent)
+             ? [NSColor colorWithSRGBRed:0.1 green:0.1 blue:0.1 alpha:1]
+             : [NSColor whiteColor];
 }
 
 // A small rounded triangle pointing along +x, centred on (0,0).

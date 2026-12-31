@@ -3,11 +3,12 @@
 export const FOUND_COLOR = "#6aa6f0"; // --found
 export const FG_COLOR = "#e7e7ea"; // --foreground
 
-/** Choose readable initials from the background's relative luminance.
- *  Peers may send any color, including colors outside the local palette. */
-export function inkFor(bg: string | undefined): string {
+/** Whether text on this color reads better dark than white, by its relative
+ *  luminance. The extension draws its name tags by the same rule (`isLight` in
+ *  extension/src/cursor_overlay.h). Undefined when it isn't a color. */
+export function isLight(bg: string | undefined): boolean | undefined {
   const rgb = parseHex(bg);
-  if (!rgb) return "rgba(0,0,0,0.8)";
+  if (!rgb) return undefined;
   // WCAG relative luminance.
   const lin = (c: number) => {
     const s = c / 255;
@@ -16,7 +17,15 @@ export function inkFor(bg: string | undefined): string {
   const l = 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
   // Dark ink wins on every palette colour: white on the coral or the blue
   // sits near 2.6:1 and 3.2:1. Only genuinely dark backgrounds get white.
-  return l > 0.18 ? "rgba(0,0,0,0.82)" : "#ffffff";
+  return l > 0.18;
+}
+
+/** Choose readable initials for a background. Peers may send any color,
+ *  including colors outside the local palette. */
+export function inkFor(bg: string | undefined): string {
+  const light = isLight(bg);
+  if (light === undefined) return "rgba(0,0,0,0.8)";
+  return light ? "rgba(0,0,0,0.82)" : "#ffffff";
 }
 
 function parseHex(v: string | undefined): [number, number, number] | null {

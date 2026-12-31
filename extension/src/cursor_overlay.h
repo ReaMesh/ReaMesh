@@ -74,6 +74,14 @@ inline double fadeGain(int shape, double curve, double x) {
   return g;
 }
 
+// Whether text on this colour (sRGB, 0..1 each) reads better dark than white:
+// WCAG relative luminance against the point where both contrast about the same.
+// The app follows the same rule (isLight in app/src/lib/colors.ts).
+inline bool isLight(double r, double g, double b) {
+  const auto lin = [](double c) { return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > 0.18;
+}
+
 // ---------- notes ----------
 
 // An open note of the project, drawn as a sticky (note_slips.h). One that is
