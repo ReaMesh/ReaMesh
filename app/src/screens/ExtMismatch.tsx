@@ -1,8 +1,13 @@
 import { useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { ExternalLink } from "lucide-react";
 import { PicturePage } from "@/components/PicturePage";
+import { QuietButton } from "@/components/QuietButton";
 import { t } from "@/lib/i18n";
-import { installExtension, refreshStatus, useReaperStatus } from "@/lib/install";
+import { installError, installExtension, refreshStatus, useReaperStatus } from "@/lib/install";
+import { openSettings } from "@/lib/settingsTab";
 import { showReaper } from "@/lib/reaper";
+import { REPO_URL } from "@/lib/starAsk";
 import { checkForUpdate, restartToUpdate, useUpdate } from "@/lib/updater";
 
 // The REAPER that answered runs an extension from another build (its `proto`
@@ -22,13 +27,65 @@ export function ExtMismatch({
   skew: "newer" | "older";
   reaperLoadedInstalled: boolean;
 }) {
-  return skew === "older" ? <OldExtension reaperLoadedInstalled={reaperLoadedInstalled} /> : <OldApp />;
+  return skew === "older" ? (
+    <OldExtension reaperLoadedInstalled={reaperLoadedInstalled} />
+  ) : (
+    <OldApp reaperLoadedInstalled={reaperLoadedInstalled} />
+  );
+}
+
+/** Puts this app's own extension in place, for the REAPER that runs another one. */
+function InstallOwn({ body }: { body: string }) {
+  const [installing, setInstalling] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <PicturePage
+      phase="install"
+      title={t("installExtTitle")}
+      body={body}
+      note={
+        error && (
+          <>
+            <p className="text-destructive">{error}</p>
+            <QuietButton className="mt-1.5" onClick={() => openSettings("reaper")}>
+              {t("reaperFolderCheck")}
+            </QuietButton>
+          </>
+        )
+      }
+      action={{
+        label: installing ? t("installing") : t("installExtension"),
+        disabled: installing,
+        act: () => {
+          setInstalling(true);
+          setError("");
+          installExtension()
+            .catch((e) => setError(installError(e)))
+            .finally(() => {
+              setInstalling(false);
+              refreshStatus();
+            });
+        },
+      }}
+    />
+  );
+}
+
+/** Closing REAPER leads to the waiting screen, which can open it again. */
+function RestartReaper({ body }: { body: string }) {
+  return (
+    <PicturePage
+      phase="restart"
+      warn
+      title={t("restartReaperStep")}
+      body={body}
+      action={{ label: t("reaperBusyShow"), act: showReaper }}
+    />
+  );
 }
 
 function OldExtension({ reaperLoadedInstalled }: { reaperLoadedInstalled: boolean }) {
   const status = useReaperStatus();
-  const [installing, setInstalling] = useState(false);
-  const [error, setError] = useState("");
   if (status?.upToDate && reaperLoadedInstalled) {
     return (
       <PicturePage
@@ -36,52 +93,37 @@ function OldExtension({ reaperLoadedInstalled }: { reaperLoadedInstalled: boolea
         warn
         title={t("extBundledOldTitle")}
         body={import.meta.env.DEV ? t("extBundledOldDevBody") : t("extBundledOldBody")}
+        action={
+          import.meta.env.DEV
+            ? undefined
+            : {
+                label: t("extBundledOldGet"),
+                icon: <ExternalLink className="size-3.5" aria-hidden="true" />,
+                act: () => openUrl(`${REPO_URL}/releases/latest`),
+              }
+        }
       />
     );
   }
   // The app installs its copy at launch; if that didn't land (an unusual
   // REAPER folder, permissions), a restart alone would load the old one.
-  if (status && !status.upToDate) {
-    return (
-      <PicturePage
-        phase="install"
-        title={t("installExtTitle")}
-        body={t("extOldInstallBody")}
-        note={error && <span className="text-destructive">{error}</span>}
-        action={{
-          label: installing ? t("installing") : t("installExtension"),
-          disabled: installing,
-          act: () => {
-            setInstalling(true);
-            setError("");
-            installExtension()
-              .catch((e) => setError(String(e)))
-              .finally(() => {
-                setInstalling(false);
-                refreshStatus();
-              });
-          },
-        }}
-      />
-    );
-  }
-  // Closing REAPER leads to the waiting screen, which can open it again.
-  return (
-    <PicturePage
-      phase="restart"
-      warn
-      title={t("restartReaperStep")}
-      body={t("extOldBody")}
-      action={{ label: t("reaperBusyShow"), act: showReaper }}
-    />
-  );
+  if (status && !status.upToDate) return <InstallOwn body={t("extOldInstallBody")} />;
+  return <RestartReaper body={t("extOldBody")} />;
 }
 
-function OldApp() {
+function OldApp({ reaperLoadedInstalled }: { reaperLoadedInstalled: boolean }) {
   const update = useUpdate();
+  const status = useReaperStatus();
   // The outcome line only answers a check made here, not one from launch.
   const [checked, setChecked] = useState(false);
   const ready = update.phase === "ready" && update.can_restart;
+  // No newer app to be had: the extension can go back to this one's, or did already.
+  const none = update.phase === "current";
+  const own = !!status?.upToDate && !status.preinstalled;
+  if (status && !own && none) return <InstallOwn body={t("appOldInstallBody")} />;
+  if (own && !reaperLoadedInstalled && (none || update.phase === "failed")) {
+    return <RestartReaper body={t("restartReaperBody")} />;
+  }
   return (
     <PicturePage
       phase="install"

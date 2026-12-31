@@ -71,7 +71,12 @@ export function PicturePage({
 
       {action && (
         <BottomBar>
-          <Button className="flex-1" disabled={action.disabled} onClick={action.act}>
+          {/* Off for a moment, but it keeps the focus. */}
+          <Button
+            className="flex-1 aria-disabled:pointer-events-none aria-disabled:opacity-50"
+            aria-disabled={action.disabled || undefined}
+            onClick={() => !action.disabled && action.act()}
+          >
             <SwapText value={action.label}>{action.label}</SwapText>
             {action.icon}
           </Button>
