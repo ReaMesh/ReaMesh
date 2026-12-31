@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
 import { Ban, Copy, Eye, LocateFixed, Upload, UserX } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -24,12 +24,15 @@ import { RelayListingLine } from "@/components/RelayListing";
 import { DrawnCheck, SwapIcon, SwapText } from "@/components/Swap";
 import { ChatRow, NotesRow } from "@/components/TalkRows";
 import { TrackLabel } from "@/components/TrackLabel";
+import { UndoLine } from "@/components/UndoLine";
 import { chatShown, shownUnsent, type ChatFrame } from "@/lib/chat";
 import { copyText } from "@/lib/clipboard";
 import { send, useConnections } from "@/lib/connection";
 import { formatPercent } from "@/lib/format";
 import { forgetHostPass, getHostPass } from "@/lib/hostPass";
 import { t } from "@/lib/i18n";
+import { useKeepFocus } from "@/lib/keepFocus";
+import { dropKick, kickLater, undoKicks, useKicks } from "@/lib/kicks";
 import type { NotesFrame } from "@/lib/notes";
 import { isMac } from "@/lib/platform";
 import { hostListNote, hostVisibleText, listRelays, useHiddenRelays } from "@/lib/relayLists";
@@ -40,13 +43,16 @@ import { relayAbout } from "@/lib/relays";
 import { noticeApplies, noticeLine, relayNotes, type RelayAbout } from "@/lib/relayInfo";
 import { showTailscaleSteps } from "@/lib/tailscale";
 import { displayName, nameNumber, type ExtState, type Peer, type RelayStatus } from "@/lib/types";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, focusRingInset, hitArea } from "@/lib/utils";
 
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
 
 /** What can be done about a quiet line, right in it. */
-const TEXT_BUTTON =
-  "shrink-0 rounded font-medium text-foreground/80 transition-colors hover:text-foreground";
+const TEXT_BUTTON = cn(
+  "shrink-0 rounded font-medium text-foreground/80 transition-colors hover:text-foreground",
+  focusRing,
+  hitArea,
+);
 
 /** Lines or rows that take each other's place. With reduced motion nothing
  *  folds: what goes then fades where it is, out of the way of what comes. */
@@ -120,13 +126,12 @@ function PeerMeta({
     }
   }
   if (!text && other && peer.view) text = t("viewOnly");
-  // Least urgent, and only once a relay was involved.
+  // Least urgent, and only while a relay is in between.
   if (!text && other && (hosting || peer.is_owner)) {
     if (peer.link === "relay" && peer.relay_only) {
       text = t("relayOnlyLink");
       title = t("relayOnlyLinkHint");
     } else if (peer.link === "relay") text = t("viaRelay");
-    else if (peer.link === "direct") text = t("directLink");
   }
   return (
     <AnimatePresence initial={false}>
@@ -153,7 +158,9 @@ function PeerMeta({
 
 /** One look for everyone in the card, and for the seat nobody has taken yet. No
  *  lines between them: the faces already keep them apart, as in the overlay. */
-const ROW = "flex h-14 items-center pl-2.5";
+const ROW = "flex h-14 items-center";
+/** A row that does something, or its part that does. */
+const ROW_BUTTON = cn("cursor-pointer text-left", focusRingInset);
 
 // Forward the ref so popLayout can measure and remove an exiting row from flow.
 function PeerRow({
@@ -164,6 +171,7 @@ function PeerRow({
   flash,
   port,
   following,
+  going,
   onKick,
   onBan,
 }: {
@@ -175,6 +183,8 @@ function PeerRow({
   port: number | null;
   /** This user currently follows this peer. */
   following: boolean;
+  /** About to be removed, while that can still be undone. */
+  going: boolean;
   /** Host-only moderation; both absent on a guest's roster and on the self row. */
   onKick?: () => void;
   onBan?: () => void;
@@ -199,49 +209,71 @@ function PeerRow({
       : ["rgba(255,255,255,0.12)", "rgba(255,255,255,0)"];
     animateFlash(flashScope.current, { backgroundColor: tint }, { duration: 2, ease: "easeOut" });
   }, [flash, peer.color, flashScope, animateFlash]);
+  const person = (
+    <>
+      <PeerAvatar
+        peer={peer}
+        size="lg"
+        className={cn("transition-opacity", ((peer.frozen && !peer.is_self) || going) && "opacity-45")}
+      />
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-baseline gap-1.5 text-[14px] leading-5">
+          <span className="truncate font-medium">{name}</span>
+          {number != null && (
+            <span className="shrink-0 font-medium text-muted-foreground tabular-nums">
+              {number}
+            </span>
+          )}
+          {peer.is_self && (
+            <span className="shrink-0 text-[12px] text-muted-foreground">{t("youBadge")}</span>
+          )}
+          {peer.is_owner && <HostCrown />}
+        </div>
+        <PeerMeta peer={peer} peers={peers} hosting={hosting} />
+      </div>
+    </>
+  );
+  const personBox = "flex min-w-0 flex-1 items-center gap-2.5 pl-2.5";
   return (
     <motion.div
       ref={ref}
+      role="listitem"
       layout="position"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2, ease: "easeOut" }}
-      onClick={clickable ? reveal : undefined}
       className={cn(
-        "relative gap-2 pr-2",
+        "relative gap-2 pr-2 transition-colors",
         ROW,
-        clickable && "cursor-pointer transition-colors hover:bg-white/[0.03]",
+        clickable && "has-[>button:hover]:bg-white/[0.03]",
       )}
     >
       <span ref={flashScope} aria-hidden className="pointer-events-none absolute inset-0" />
       {/* Not on the whole row: the actions on the right have nothing to do with it. */}
       <Hint label={clickable ? t("revealPeerTrack", { name }) : name} overflowOnly={!clickable}>
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <PeerAvatar
-            peer={peer}
-            size="lg"
-            className={cn("transition-opacity", peer.frozen && !peer.is_self && "opacity-45")}
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 items-baseline gap-1.5 text-[14px] leading-5">
-              <span className="truncate font-medium">{name}</span>
-              {number != null && (
-                <span className="shrink-0 font-medium text-muted-foreground tabular-nums">
-                  {number}
-                </span>
-              )}
-              {peer.is_self && (
-                <span className="shrink-0 text-[12px] text-muted-foreground">{t("youBadge")}</span>
-              )}
-              {peer.is_owner && <HostCrown />}
-            </div>
-            <PeerMeta peer={peer} peers={peers} hosting={hosting} />
-          </div>
-        </div>
+        {peer.is_self ? (
+          <div className={personBox}>{person}</div>
+        ) : (
+          // Also a button while they are on no track: one that comes and goes
+          // would take the focus with it.
+          <button
+            type="button"
+            aria-disabled={!clickable}
+            onClick={clickable ? reveal : undefined}
+            className={cn(
+              personBox,
+              ROW_BUTTON,
+              "h-full",
+              !clickable && "cursor-default",
+            )}
+          >
+            {person}
+          </button>
+        )}
       </Hint>
       {!peer.is_self && (
-        <div className="flex shrink-0 items-center" onClick={(e) => e.stopPropagation()}>
+        <div className="flex shrink-0 items-center">
           <Hint label={following ? t("stopFollowing") : t("followPerson", { name })}>
             <button
               type="button"
@@ -274,56 +306,81 @@ function PeerRow({
               </AnimatePresence>
             </button>
           </Hint>
-          <Menu>
-            <MenuButton label={t("actionsFor", { name })} />
-            <MenuContent>
-              <MenuItem disabled={!onTrack} onSelect={reveal}>
-                <LocateFixed />
-                {t("jumpToTrack")}
-              </MenuItem>
-              {onKick && onBan && (
-                <>
-                  <MenuSeparator />
-                  <MenuItem onSelect={onKick}>
-                    <UserX />
-                    {t("kickAction")}
-                  </MenuItem>
-                  <MenuItem destructive onSelect={onBan}>
-                    <Ban />
-                    {t("banAction")}
-                  </MenuItem>
-                </>
-              )}
-            </MenuContent>
-          </Menu>
+          {onKick && onBan && (
+            <Menu>
+              <MenuButton label={t("actionsFor", { name })} />
+              <MenuContent>
+                <MenuItem disabled={!onTrack} onSelect={reveal}>
+                  <LocateFixed />
+                  {t("jumpToTrack")}
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem disabled={going} onSelect={onKick}>
+                  <UserX />
+                  {t("kickAction")}
+                </MenuItem>
+                <MenuItem destructive onSelect={onBan}>
+                  <Ban />
+                  {t("banAction")}
+                </MenuItem>
+              </MenuContent>
+            </Menu>
+          )}
         </div>
       )}
     </motion.div>
   );
 }
 
-/** The place next to you while nobody else is here. The first person takes it:
+/** The place next to you while nobody else is here: a click copies what to send
+ *  them, once there is something to send. The first person takes it:
  *  their row opens above while this one closes from its top at the same pace, so
  *  both stay where they are and one turns into the other. */
-function SeatRow({ text }: { text: string }) {
+function SeatRow({ text, onInvite }: { text: string; onInvite?: () => void }) {
   const reduce = useReducedMotion();
   const away = reduce ? { opacity: 0 } : { height: 0, opacity: 0, filter: "blur(6px)" };
   return (
     <motion.div
+      role="listitem"
       initial={away}
       animate={reduce ? { opacity: 1 } : { height: "auto", opacity: 1, filter: "blur(0px)" }}
       exit={away}
       transition={reduce ? { duration: 0.15 } : LIST_SPRING}
       className="flex flex-col justify-end overflow-hidden"
     >
-      <div className={cn("shrink-0 gap-2.5 pr-3", ROW)}>
+      <button
+        type="button"
+        disabled={!onInvite}
+        onClick={onInvite}
+        className={cn(
+          "shrink-0 gap-2.5 pr-3 pl-2.5 transition-colors enabled:hover:bg-white/[0.03] disabled:cursor-default",
+          ROW,
+          ROW_BUTTON,
+        )}
+      >
         <EmptySeat size="lg" />
-        <p className="min-w-0 text-[13px] text-muted-foreground">
+        <span className="min-w-0 text-[13px] text-muted-foreground">
           <SwapText value={text}>{text}</SwapText>
-        </p>
-      </div>
+        </span>
+      </button>
     </motion.div>
   );
+}
+
+/** Copies `text`, and says so for a moment. */
+function useCopy(text: string, onRefused: () => void): [copied: boolean, copy: () => void] {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const id = setTimeout(() => setCopied(false), 2500);
+    return () => clearTimeout(id);
+  }, [copied]);
+  const refused = useRef(onRefused);
+  refused.current = onRefused;
+  const copy = useCallback(() => {
+    void copyText(text).then((ok) => (ok ? setCopied(true) : refused.current()));
+  }, [text]);
+  return [copied, copy];
 }
 
 /** Copies the session's invite code. It lets someone outside mDNS reach (VPN,
@@ -333,17 +390,17 @@ function InviteCode({
   ticket,
   session,
   lead,
-  setReveal,
+  copied,
+  onCopy,
 }: {
   ticket: string;
   /** The session's name, for the share menu's header. */
   session: string;
   /** Nobody is here yet: inviting is what there is to do. */
   lead: boolean;
-  /** Shows the link itself, when the clipboard refuses it. */
-  setReveal: (on: boolean) => void;
+  copied: boolean;
+  onCopy: () => void;
 }) {
-  const [copied, setCopied] = useState(false);
   // Cmd/Ctrl+C anywhere on this screen copies the invite, as long as nothing
   // else would be copied: no selected text, no text field, no dialog open.
   useEffect(() => {
@@ -355,16 +412,11 @@ function InviteCode({
       if (el instanceof HTMLElement && el.isContentEditable) return;
       if (document.querySelector('[role="dialog"], [role="menu"]')) return;
       e.preventDefault();
-      void copyText(ticket).then((ok) => (ok ? setCopied(true) : setReveal(true)));
+      onCopy();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [ticket, setReveal]);
-  useEffect(() => {
-    if (!copied) return;
-    const id = setTimeout(() => setCopied(false), 2500);
-    return () => clearTimeout(id);
-  }, [copied]);
+  }, [onCopy]);
   const variant = lead ? "default" : "secondary";
   return (
     <motion.div
@@ -375,14 +427,11 @@ function InviteCode({
       // One control in two halves: pressed, it sinks as a whole.
       className="flex min-w-0 flex-1 gap-px [transition:scale_190ms_cubic-bezier(0.22,1.32,0.36,1)] has-[:active]:scale-[0.96] has-[:active]:[transition:scale_110ms_ease-out]"
     >
-      <Hint label={t("inviteTicketHint")} side="top" slow>
+      <Hint label={t("inviteHint")} side="top" slow>
         <Button
           variant={variant}
           className={cn("min-w-0 flex-1 px-2 focus-visible:z-10 active:scale-100", isMac && "rounded-r-none")}
-          onClick={async () => {
-            if (await copyText(ticket)) setCopied(true);
-            else setReveal(true);
-          }}
+          onClick={onCopy}
         >
           <SwapIcon value={copied ? "check" : "copy"} from={copied ? 0.85 : 0.25} className="size-4">
             {copied ? <DrawnCheck className="size-4" /> : <Copy className="size-4" aria-hidden="true" />}
@@ -421,7 +470,7 @@ function InviteLink({ ticket }: { ticket: string }) {
       aria-label={t("inviteLink")}
       value={ticket}
       onFocus={(e) => e.currentTarget.select()}
-      className="h-8 w-full rounded-lg bg-muted px-3 text-[12px] text-foreground/80 outline-none"
+      className="h-8 w-full rounded-lg bg-muted px-3 text-[12px] text-foreground/80 outline-none focus-visible:ring-1 focus-visible:ring-foreground/40"
     />
   );
 }
@@ -511,11 +560,13 @@ function Reach({
             </RelayListingLine>
           ) : (
             <p className="flex items-baseline gap-2 text-[13px] leading-5">
-              <span role="status" className={cn("min-w-0 truncate", line.warn ? "text-amber-500" : "text-muted-foreground")}>
-                {line.text}
-              </span>
+              <Hint label={line.text} overflowOnly>
+                <span role="status" className={cn("min-w-0 truncate", line.warn ? "text-amber-500" : "text-muted-foreground")}>
+                  {line.text}
+                </span>
+              </Hint>
               {line.more && (
-                <button type="button" onClick={line.more.act} className={cn(TEXT_BUTTON, focusRing)}>
+                <button type="button" onClick={line.more.act} className={TEXT_BUTTON}>
                   {line.more.label}
                 </button>
               )}
@@ -535,36 +586,47 @@ function Reach({
 }
 
 // The password this host set, in case they forget it while a guest is trying
-// to join. Re-masks itself so it doesn't sit exposed.
+// to join: a click copies it, shown or not. Re-masks itself so it doesn't sit
+// exposed.
 function HostPassword({ pass }: { pass: string }) {
   const [shown, setShown] = useState(false);
+  // The clipboard refused it: then it shows, to be read out.
+  const [copied, copy] = useCopy(pass, () => setShown(true));
   useEffect(() => {
     if (!shown) return;
     const id = setTimeout(() => setShown(false), 6000);
     return () => clearTimeout(id);
   }, [shown]);
   return (
-    <p className="flex h-7 items-center gap-2.5 px-5 pt-2 text-[13px] leading-5 text-muted-foreground">
+    <div className="flex h-7 items-center gap-2.5 px-5 pt-2 text-[13px] leading-5 text-muted-foreground">
       <span className="shrink-0">{t("password")}</span>
-      <Hint label={shown ? pass : undefined} overflowOnly>
-        <span
-          className={cn(
-            "min-w-0 flex-1 truncate",
-            shown ? "font-mono text-[12px] text-foreground/80" : "text-[17px]",
-          )}
-        >
-          {shown ? pass : "••••••••"}
-        </span>
-      </Hint>
+      <div className="flex min-w-0 flex-1">
+        <Hint label={copied ? t("copied") : t("copyPassword")} side="top">
+          <button
+            type="button"
+            aria-label={t("copyPassword")}
+            onClick={copy}
+            className={cn("flex h-5 max-w-full min-w-0 items-center gap-2 rounded transition-colors hover:text-foreground", focusRing, hitArea)}
+          >
+            <span className={cn("truncate", shown ? "font-mono text-[12px] text-foreground/80" : "text-[17px]")}>
+              {shown ? pass : "••••••••"}
+            </span>
+            <SwapIcon value={copied ? "check" : "copy"} from={copied ? 0.85 : 0.25} className="size-3.5">
+              {copied ? <DrawnCheck className="size-3.5" /> : <Copy className="size-3.5" aria-hidden="true" />}
+            </SwapIcon>
+          </button>
+        </Hint>
+      </div>
       <button
         type="button"
         aria-expanded={shown}
+        aria-label={shown ? t("hidePassword") : t("showPassword")}
         onClick={() => setShown((v) => !v)}
-        className={cn(TEXT_BUTTON, focusRing)}
+        className={TEXT_BUTTON}
       >
         {shown ? t("hide") : t("show")}
       </button>
-    </p>
+    </div>
   );
 }
 
@@ -579,13 +641,13 @@ function LoadingStrip({ state }: { state: ExtState }) {
   return (
     <div className="flex flex-col gap-1.5 pb-1">
       <div className="flex justify-between gap-2 text-[13px] leading-5 text-muted-foreground">
-        <span className="truncate">{t("loadingMedia")}</span>
+        <span className="truncate">{t("loadingViewOnly")}</span>
         <span className="shrink-0 tabular-nums">{formatPercent(share)}</span>
       </div>
       <div
         className="h-[3px] overflow-hidden rounded-full bg-secondary"
         role="progressbar"
-        aria-label={t("loadingMedia")}
+        aria-label={t("loadingViewOnly")}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={pct}
@@ -628,8 +690,12 @@ export function Session({
   const [confirmStop, setConfirmStop] = useState(false);
   // Guest the host is about to block (the confirm dialog's subject).
   const [banTarget, setBanTarget] = useState<Peer | null>(null);
-  const kick = (p: Peer) => send({ cmd: "kick", peer_id: p.id }, port ?? undefined);
+  const going = useKicks(port);
+  const kick = (p: Peer) => {
+    if (port != null) kickLater(port, p.id, (id) => send({ cmd: "kick", peer_id: id }, port));
+  };
   const ban = () => {
+    if (banTarget && port != null) dropKick(port, banTarget.id);
     if (banTarget) send({ cmd: "ban", peer_id: banTarget.id }, port ?? undefined);
     setBanTarget(null);
   };
@@ -687,9 +753,13 @@ export function Session({
   const ticket = hosting ? (state.ticket ?? "") : "";
   // The clipboard refused the invite code: the link stays in reach instead.
   const [reveal, setReveal] = useState(false);
+  const [copied, copyInvite] = useCopy(ticket, () => setReveal(true));
+  const goingOne = going.length === 1 && state.peers.find((p) => p.id === going[0]);
+  const screen = useRef<HTMLDivElement>(null);
+  useKeepFocus(screen);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={screen} className="flex min-h-0 flex-1 flex-col">
       {/* The line under the name has its place before it is there: the invite
           code comes a moment after the session. */}
       <header className="min-h-15 shrink-0 px-5 pt-2">
@@ -714,13 +784,15 @@ export function Session({
             {state.nofx ? (
               <Fold key="nofx">
                 <p className="flex items-baseline gap-2 text-[13px] leading-5 text-muted-foreground">
-                  <span className="min-w-0 truncate">{t("nofxSub")}</span>
+                  <Hint label={t("nofxSub")} overflowOnly>
+                    <span className="min-w-0 truncate">{t("nofxSub")}</span>
+                  </Hint>
                   {/* Leaves and rejoins the same session with plugins: a trust
                       question, asked again here. */}
                   <button
                     type="button"
                     onClick={() => setConfirmPlugins(true)}
-                    className={cn(TEXT_BUTTON, focusRing)}
+                    className={TEXT_BUTTON}
                   >
                     {t("loadPlugins")}
                   </button>
@@ -730,9 +802,11 @@ export function Session({
               !loading &&
               host?.name && (
                 <Fold key="host">
-                  <p className="truncate text-[13px] leading-5 text-muted-foreground">
-                    {t("sessionOf", { name: host.name })}
-                  </p>
+                  <Hint label={t("sessionOf", { name: host.name })} overflowOnly>
+                    <p className="truncate text-[13px] leading-5 text-muted-foreground">
+                      {t("sessionOf", { name: host.name })}
+                    </p>
+                  </Hint>
                 </Fold>
               )
             )}
@@ -748,7 +822,7 @@ export function Session({
       <FadeScroll fit className="gap-[18px] pt-[18px] pb-1">
         <section className="shrink-0">
           <HintProvider delay={ROSTER_DELAY}>
-            <Group aria-label={t("peopleList")}>
+            <Group role="list" aria-label={t("peopleList")}>
               {/* Animate later roster changes, but not the initial peer list. */}
               <Turns>
                 {state.peers.map((p) => (
@@ -760,6 +834,7 @@ export function Session({
                       flash={flashPeers.includes(p.id)}
                       port={port}
                       following={!!self?.follow && self.follow === p.id}
+                      going={going.includes(p.id)}
                       onKick={hosting ? () => kick(p) : undefined}
                       onBan={hosting ? () => setBanTarget(p) : undefined}
                     />
@@ -768,7 +843,11 @@ export function Session({
               </Turns>
               <Turns>
                 {hosting && alone && (
-                  <SeatRow key="seat" text={t(ticket ? "seatInvite" : "seatEmpty")} />
+                  <SeatRow
+                    key="seat"
+                    text={t(ticket ? "seatInvite" : "seatEmpty")}
+                    onInvite={ticket ? copyInvite : undefined}
+                  />
                 )}
               </Turns>
             </Group>
@@ -802,6 +881,24 @@ export function Session({
             </Fold>
           )}
         </AnimatePresence>
+        <div role="status">
+          <AnimatePresence initial={false}>
+            {going.length > 0 && port != null && (
+              <Fold key="going">
+                <div className="flex px-4 pt-3">
+                  <UndoLine
+                    text={
+                      goingOne
+                        ? t("kickSoon", { name: displayName(goingOne) })
+                        : t("kickSoonMany", { count: going.length })
+                    }
+                    onUndo={() => undoKicks(port)}
+                  />
+                </div>
+              </Fold>
+            )}
+          </AnimatePresence>
+        </div>
         {!!hostPass && <HostPassword pass={hostPass} />}
         {/* Toasts appear at the top and never cover it. */}
         <BottomBar>
@@ -818,7 +915,8 @@ export function Session({
                 ticket={ticket}
                 session={state.session}
                 lead={alone}
-                setReveal={setReveal}
+                copied={copied}
+                onCopy={copyInvite}
               />
             )}
           </AnimatePresence>
@@ -867,7 +965,9 @@ export function Session({
             <Button variant="secondary" onClick={() => setConfirmIncomplete(false)}>
               {t("cancel")}
             </Button>
-            <Button onClick={leave}>{t("leaveAnyway")}</Button>
+            <Button variant="destructive" onClick={leave}>
+              {t("leaveAnyway")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -885,7 +985,9 @@ export function Session({
             <Button variant="secondary" onClick={() => setConfirmStop(false)}>
               {t("cancel")}
             </Button>
-            <Button onClick={leave}>{t("stopHosting")}</Button>
+            <Button variant="destructive" onClick={leave}>
+              {t("stopHosting")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

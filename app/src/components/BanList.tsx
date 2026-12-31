@@ -90,6 +90,7 @@ function BanRows({ bans, now, port }: { bans: BanEntry[]; now: number; port: num
                   variant="secondary"
                   size="sm"
                   className="shrink-0 text-[13px]"
+                  aria-label={`${t("unblock")}: ${b.name || t("guest")}`}
                   onClick={() => send({ cmd: "unban", peer_id: b.id }, port ?? undefined)}
                 >
                   {t("unblock")}

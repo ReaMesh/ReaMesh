@@ -19,6 +19,7 @@ import { getChatSave, onChatSaveSwitched } from "./chatSave";
 import { normalizeChat } from "./chat";
 import { normalizeNotes } from "./notes";
 import { noteDeletesFrame } from "./noteDeletes";
+import { kicksFrame } from "./kicks";
 import { PROTO } from "./version";
 
 const ALL_PORTS = [47415, 47416, 47417, 47418];
@@ -172,6 +173,7 @@ function attach(port: number, ws: WebSocket) {
       inst.proto = typeof msg.proto === "number" ? msg.proto : undefined;
     } else if (msg.type === "state") {
       inst.state = normalizeState(msg);
+      kicksFrame(port, inst.state);
     } else if (msg.type === "busy") {
       // Watchdog from the control server: REAPER's main thread stopped
       // ticking (usually a modal dialog waiting for an answer over there).
@@ -202,6 +204,7 @@ function attach(port: number, ws: WebSocket) {
   ws.onclose = () => {
     sockets.delete(port);
     noteDeletesFrame(port, null);
+    kicksFrame(port, null);
     // Only a port that never answered counts toward the backoff; an instance
     // that was live and went away deserves the fast cadence back.
     if (live.delete(port)) {
