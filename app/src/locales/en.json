@@ -446,7 +446,6 @@
   "restartReaperBody": "Quit REAPER, then open it again here.",
   "restartAfterInstall": "Extension installed. Quit REAPER, then open it again here.",
   "openReaperBody": "Open REAPER and it connects by itself.",
-  "endFollow": "End",
   "markerTool": "Ping",
   "hostNewerVersion": "Needs a newer ReaMesh",
   "hostOlderVersion": "Host needs to update ReaMesh",

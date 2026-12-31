@@ -90,6 +90,18 @@ export function reconnectingText(log: LogEntry[]): string {
   return name ? t("reconnectingTo", { name: String(name) }) : t("reconnectingBanner");
 }
 
+/** What has come into the log since `before`. It has no ids and drops its oldest
+ *  entries, so the end of the old one is looked for at the start of the new one. */
+export function newEntries(before: LogEntry[], now: LogEntry[]): LogEntry[] {
+  const was = before.map((e) => JSON.stringify(e));
+  const is = now.map((e) => JSON.stringify(e));
+  for (let gone = 0; gone < was.length; gone++) {
+    const kept = was.length - gone;
+    if (kept <= is.length && was.slice(gone).every((e, i) => e === is[i])) return now.slice(kept);
+  }
+  return now;
+}
+
 export function localizeLogEntry(entry: LogEntry | string): string {
   if (typeof entry === "string") return entry; // older extension: raw text
   // A few codes pick a different string depending on whether the extension

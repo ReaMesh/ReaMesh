@@ -6,9 +6,19 @@
 // The OS window is sized to hug the card exactly (see the ResizeObserver
 // below) so its transparent area never swallows clicks meant for REAPER.
 
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
-import { BookmarkPlus, ChevronUp, Eye, Flag, MessageCircle, MessageSquareText, StickyNote } from "lucide-react";
+import { BookmarkPlus, ChevronUp, Eye, Flag, MessageCircle, MessageSquareText, StickyNote, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { emitTo } from "@tauri-apps/api/event";
 import { currentMonitor, getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
@@ -19,11 +29,12 @@ import { DrawnCheck, SwapIcon } from "@/components/Swap";
 import { TrackLabel } from "@/components/TrackLabel";
 import { author, chatShown, messageTooLong, newest, unreadMessages } from "@/lib/chat";
 import { useChatDraft } from "@/lib/drafts";
+import { formatPercent } from "@/lib/format";
 import type { HudRow } from "@/lib/hudRows";
 import { t, useLang } from "@/lib/i18n";
 import { takeLockExplain } from "@/lib/lockExplain";
-import { localizeLogEntry, reconnectingText } from "@/lib/log";
-import { displayName, nameNumber, type ExtState, type Peer, type PingEntry } from "@/lib/types";
+import { localizeLogEntry, newEntries, reconnectingText } from "@/lib/log";
+import { displayName, nameNumber, type ExtState, type LogEntry, type Peer, type PingEntry } from "@/lib/types";
 import { lastSessionAfter } from "@/lib/lastSession";
 import { notesWritable } from "@/lib/notes";
 import { takeHudMessage } from "@/lib/overlay";
@@ -34,11 +45,16 @@ import { useHudRows } from "./useHudRows";
 import { useOverlayState } from "./useOverlayState";
 
 const WIDTH = 232;
-/// Maximum HUD height relative to its current monitor. The roster scrolls once
-/// it reaches this limit.
+/// Maximum HUD height relative to its current monitor. Only the roster gives way
+/// and scrolls once it reaches this limit.
 const MAX_HEIGHT_FRACTION = 0.5;
 /// Floor for the clamp, so a tiny/odd monitor report can't collapse the HUD.
 const MIN_MAX_HEIGHT = 160;
+/** Two people and a bit stay in sight, whatever else is open. */
+const MIN_ROSTER = 76;
+/** What the log says that belongs where the eyes are while working in REAPER; the
+ *  main window toasts most of it too, but is usually behind REAPER. */
+const NOTICES = ["loading_readonly", "follow_ended", "notes_full"];
 /** A ping note is a few words; the extension caps the name at 200 bytes. */
 const PING_NOTE_MAX = 60;
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
@@ -46,7 +62,7 @@ const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
 // One person per row: face, name (plus "you" and the host's crown), and at
 // most one thing on the right: that they follow you, or else their track. Under
 // the pointer that gives way to an eye that follows them. A peer whose REAPER
-// stopped responding is dimmed; the tooltip says why.
+// stopped responding has a dimmed face; the tooltip says why.
 function PeerRow({
   peer,
   number,
@@ -89,9 +105,7 @@ function PeerRow({
     <motion.div
       layout
       initial={{ opacity: 0, x: -8 }}
-      // Online, but their REAPER has stopped responding: the row dims. Set
-      // here rather than as a class, which Motion's inline opacity would beat.
-      animate={{ opacity: frozen ? 0.45 : 1, x: 0 }}
+      animate={{ opacity: 1, x: 0 }}
       exit={{ opacity: 0, x: 8 }}
       transition={{ type: "spring", stiffness: 350, damping: 28 }}
       onClick={clickable ? activate : undefined}
@@ -119,20 +133,25 @@ function PeerRow({
           className="pointer-events-none absolute inset-0 rounded-md"
         />
       )}
-      {/* Not on the whole row: the eye has a tooltip of its own. */}
+      {/* Not on the whole row: the eye has a tooltip of its own. At its right end,
+          so the next name below stays readable. */}
       <Hint
         label={
           frozen
-            ? t("reaperNotRespondingPeer")
+            ? t("reaperNotResponding")
             : clickable
               ? t("revealPeerTrack", { name: displayName(peer) })
-              : undefined
+              : displayName(peer)
         }
+        overflowOnly={!frozen && !clickable}
+        align="end"
       >
         <span className="flex min-w-0 flex-1 items-center gap-2">
-          <PeerAvatar peer={peer} size="xs" />
+          <PeerAvatar peer={peer} size="xs" className={cn("transition-opacity", frozen && "opacity-45")} />
           <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-            <span className="truncate text-[12px] font-medium">{displayName(peer)}</span>
+            <span className={cn("truncate text-[12px] font-medium", frozen && "text-muted-foreground")}>
+              {displayName(peer)}
+            </span>
             {number != null && (
               <span className="shrink-0 text-[12px] font-medium text-muted-foreground tabular-nums">
                 {number}
@@ -218,7 +237,9 @@ function PingRow({
           className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <PeerAvatar peer={sender} size="xs" />
-          <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{ping.name}</span>
+          <Hint label={ping.name} overflowOnly>
+            <span className="min-w-0 flex-1 truncate text-[12px] font-medium">{ping.name}</span>
+          </Hint>
           {ping.label && (
             <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
               {ping.label}
@@ -270,7 +291,7 @@ function TextRow({
       <span
         className={cn(
           "scroll-slim mt-0.5 line-clamp-2 min-w-0 flex-1 text-[12px] leading-4 break-words whitespace-pre-wrap group-hover/text:block group-hover/text:max-h-24 group-hover/text:overflow-y-auto",
-          dimmed && "opacity-45",
+          dimmed && "opacity-60",
         )}
       >
         {text}
@@ -338,12 +359,44 @@ function FooterIcon({
   );
 }
 
-/** A text field in the footer's place. Enter sends, Esc throws the text away. */
+/** Ping, or what stands in its place: the button that takes the room there is. */
+function FooterButton({
+  icon,
+  checked,
+  hint,
+  onClick,
+  children,
+}: {
+  icon: ReactNode;
+  checked: boolean;
+  hint?: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Hint label={hint}>
+      <button
+        type="button"
+        onClick={onClick}
+        className="flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&_svg]:size-3.5"
+      >
+        <SwapIcon value={checked ? "check" : "icon"} from={checked ? 0.85 : 0.25} className="size-3.5">
+          {checked ? <DrawnCheck className="text-found" /> : icon}
+        </SwapIcon>
+        {children}
+      </button>
+    </Hint>
+  );
+}
+
+/** A text field in the footer's place. Enter sends, Esc closes it. */
 function FooterField({
   icon,
   label,
   placeholder,
   value,
+  lines = false,
+  error,
   maxLength,
   onChange,
   onEnter,
@@ -355,6 +408,9 @@ function FooterField({
   label: string;
   placeholder: string;
   value: string;
+  /** A text of several lines: Shift+Enter begins another one. */
+  lines?: boolean;
+  error?: string;
   maxLength?: number;
   onChange: (text: string) => void;
   onEnter: () => void;
@@ -363,54 +419,87 @@ function FooterField({
   onSpace?: () => void;
   onBlur: () => void;
 }) {
+  const errorId = useId();
+  const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+  // A draft from the app opens with the caret where it goes on.
+  useEffect(() => {
+    const el = area.current;
+    el?.setSelectionRange(el.value.length, el.value.length);
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+  const shared = {
+    autoFocus: true,
+    value,
+    maxLength,
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onChange(e.target.value),
+    onKeyDown: (e: ReactKeyboardEvent) => {
+      // What an input method is composing with is not for us.
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+      const act =
+        e.key === "Enter" && !(lines && e.shiftKey)
+          ? onEnter
+          : e.key === "Escape"
+            ? onEscape
+            : e.key === " " && !value
+              ? onSpace
+              : undefined;
+      if (!act) return;
+      e.preventDefault();
+      act();
+    },
+    onBlur,
+    placeholder,
+    "aria-label": label,
+    "aria-invalid": !!error,
+    "aria-describedby": error ? errorId : undefined,
+  };
+  const look = "min-w-0 flex-1 bg-transparent px-1 text-[11.5px] outline-none placeholder:text-muted-foreground";
   return (
-    <div className="flex h-7 items-center gap-1 pl-1">
-      <span className="shrink-0 text-foreground/65 [&_svg]:size-3.5">{icon}</span>
-      <input
-        autoFocus
-        value={value}
-        maxLength={maxLength}
-        onChange={(e) => onChange(e.target.value)}
-        onKeyDown={(e) => {
-          // What an input method is composing with is not for us.
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          const act =
-            e.key === "Enter"
-              ? onEnter
-              : e.key === "Escape"
-                ? onEscape
-                : e.key === " " && !value
-                  ? onSpace
-                  : undefined;
-          if (!act) return;
-          e.preventDefault();
-          act();
-        }}
-        onBlur={onBlur}
-        placeholder={placeholder}
-        aria-label={label}
-        className="h-6 min-w-0 flex-1 bg-transparent px-1 text-[11.5px] outline-none placeholder:text-muted-foreground"
-      />
-    </div>
+    <>
+      <div className="flex min-h-7 items-start gap-1 pl-1">
+        <span className="grid h-7 shrink-0 place-items-center text-foreground/65 [&_svg]:size-3.5">{icon}</span>
+        {lines ? (
+          <textarea
+            ref={area}
+            rows={1}
+            {...shared}
+            className={cn(look, "scroll-slim max-h-[76px] resize-none py-1.5 leading-4")}
+          />
+        ) : (
+          <input {...shared} className={cn(look, "h-7")} />
+        )}
+      </div>
+      {error && (
+        <p id={errorId} role="alert" className="px-1 pb-1 text-[11px] text-red-400">
+          {error}
+        </p>
+      )}
+    </>
   );
 }
 
 /** Media on its way while the project is open: a word, the percentage once the
  *  sizes are known, and a bar. The row goes once the files are here. */
-function LoadingStrip({ pct }: { pct: number | null }) {
+function LoadingStrip({ pct, text }: { pct: number | null; text: string }) {
   const shown = pct == null ? null : Math.floor(pct);
   return (
     <div className="flex flex-col gap-1.5 border-t border-white/10 px-2.5 pt-[7px] pb-[9px]">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[11px] font-medium">{t("loadingMedia")}</span>
-        {shown != null && (
-          <span className="text-[11px] tabular-nums text-muted-foreground">{shown} %</span>
+        <span className="text-[11px] font-medium">{text}</span>
+        {pct != null && (
+          <span className="text-[11px] tabular-nums text-muted-foreground">{formatPercent(pct / 100)}</span>
         )}
       </div>
       <div
         className="h-[3px] overflow-hidden rounded-full bg-secondary"
         role="progressbar"
-        aria-label={t("loadingMedia")}
+        aria-label={text}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={shown ?? undefined}
@@ -463,7 +552,11 @@ export function Overlay({ port }: { port: number | null }) {
 
   // Fit the native window to the card throughout size animations.
   // Extra transparent space would intercept clicks intended for REAPER.
-  const [maxBodyHeight, setMaxBodyHeight] = useState(MIN_MAX_HEIGHT);
+  const hudRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const rosterRef = useRef<HTMLDivElement>(null);
+  /** What the roster had last, for the one that comes with the next unfolding. */
+  const rosterMax = useRef("");
   useEffect(() => {
     const el = cardRef.current;
     if (!el) return;
@@ -478,13 +571,22 @@ export function Overlay({ port }: { port: number | null }) {
         const scale = mon.scaleFactor || 1;
         const logical = mon.size.height / scale;
         cap = Math.max(MIN_MAX_HEIGHT, Math.floor(logical * MAX_HEIGHT_FRACTION));
-        // The header is fixed; the roster body gets whatever is left.
-        setMaxBodyHeight(Math.max(MIN_MAX_HEIGHT, cap - 36));
       } catch {
         // Plain-browser development has no Tauri window API.
       }
     };
+    // The roster gets what all the rest leaves of the cap. That rest is counted at
+    // its full height, not at the one it has while it folds.
+    const fitRoster = () => {
+      const [hud, body, list] = [hudRef.current, bodyRef.current, rosterRef.current];
+      if (!hud || !body || !list) return;
+      const rest = hud.scrollHeight - body.offsetHeight + body.scrollHeight - list.offsetHeight;
+      const border = 2;
+      rosterMax.current = Number.isFinite(cap) ? `${Math.max(MIN_ROSTER, cap - border - rest)}px` : "";
+      list.style.maxHeight = rosterMax.current;
+    };
     const fit = () => {
+      fitRoster();
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         const h = Math.max(1, Math.ceil(el.getBoundingClientRect().height));
@@ -575,7 +677,7 @@ export function Overlay({ port }: { port: number | null }) {
   // toasts it too, but that window is usually behind REAPER.
   const overridden = state?.overridden ?? 0;
   const lastOverridden = useRef<number | null>(null);
-  const [lockNotice, setLockNotice] = useState<{
+  const [notice, setNotice] = useState<{
     text: string;
     by?: Peer;
     explain: boolean;
@@ -587,28 +689,26 @@ export function Overlay({ port }: { port: number | null }) {
     if (before == null || overridden <= before) return;
     const last = [...state.log].reverse().find((e) => e.code === "edit_locked");
     const by = last?.params?.by;
-    setLockNotice({
+    setNotice({
       text: last ? localizeLogEntry(last) : t("editLocked"),
       by: by ? state.peers.find((p) => !p.is_self && displayName(p) === by) : undefined,
       explain: takeLockExplain(),
     });
   }, [overridden, state]);
-  // And why a note could not be stuck.
-  const lastLog = useRef<string | null>(null);
+  const seenLog = useRef<LogEntry[] | null>(null);
   useEffect(() => {
     if (!state) return;
-    const before = lastLog.current;
-    const log = (lastLog.current = JSON.stringify(state.log));
-    const last = state.log[state.log.length - 1];
-    if (before !== null && before !== log && last?.code === "notes_full") {
-      setLockNotice({ text: localizeLogEntry(last), explain: false });
-    }
+    const before = seenLog.current;
+    seenLog.current = state.log;
+    if (!before) return;
+    const last = newEntries(before, state.log).filter((e) => NOTICES.includes(e.code)).pop();
+    if (last) setNotice({ text: localizeLogEntry(last), explain: false });
   }, [state]);
   useEffect(() => {
-    if (!lockNotice) return;
-    const id = setTimeout(() => setLockNotice(null), lockNotice.explain ? 9000 : 4500);
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), notice.explain ? 9000 : 4500);
     return () => clearTimeout(id);
-  }, [lockNotice]);
+  }, [notice]);
 
   // ---- pings, messages and notes from the others, shown for a few seconds ----
   const { rows, checked, hold, release, keep } = useHudRows(state, chat, notes, collapsed, field === "chat");
@@ -710,6 +810,9 @@ export function Overlay({ port }: { port: number | null }) {
     closeField(true);
   };
   const canNote = notesWritable(notes);
+  // Nobody would see a ping.
+  const canPing = peers.length > 1;
+  const beginNote = () => send({ cmd: "note_begin", key: notes?.key });
 
   // Collapsed, what arrived only leaves a mark in the header.
   const lastRow = rows[rows.length - 1];
@@ -742,6 +845,7 @@ export function Overlay({ port }: { port: number | null }) {
       <AnimatePresence initial={false}>
         {!ended && (
           <motion.div
+            ref={hudRef}
             key="hud"
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
@@ -794,11 +898,14 @@ export function Overlay({ port }: { port: number | null }) {
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0 }}
-                      className="pointer-events-none flex min-w-0 flex-1 items-center"
+                      onMouseDown={dragWindow}
+                      className="flex min-w-0 flex-1 items-center"
                     >
-                      <span className="min-w-0 truncate text-[12px] font-semibold">
-                        {state?.session || t("sessionFallback")}
-                      </span>
+                      <Hint label={state?.session} overflowOnly>
+                        <span onMouseDown={dragWindow} className="min-w-0 truncate text-[12px] font-semibold">
+                          {state?.session || t("sessionFallback")}
+                        </span>
+                      </Hint>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -814,17 +921,16 @@ export function Overlay({ port }: { port: number | null }) {
                     exit={{ opacity: 0, scale: 0.6 }}
                     transition={{ type: "spring", stiffness: 420, damping: 30 }}
                   >
-                    <Hint label={t(mark.label, { name: displayName(mark.peer) })}>
-                      <button
-                        type="button"
-                        onClick={() => setCollapsed(false)}
-                        aria-label={t(mark.label, { name: displayName(mark.peer) })}
-                        className="grid size-6 shrink-0 place-items-center rounded-md transition-colors outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-ring"
-                        style={{ color: mark.peer.color }}
-                      >
-                        <mark.icon className="size-3.5" aria-hidden="true" />
-                      </button>
-                    </Hint>
+                    {/* No tooltip: folded, the window has no room for one. */}
+                    <button
+                      type="button"
+                      onClick={() => setCollapsed(false)}
+                      aria-label={t(mark.label, { name: displayName(mark.peer) })}
+                      className="grid size-6 shrink-0 place-items-center rounded-md transition-colors outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-ring"
+                      style={{ color: mark.peer.color }}
+                    >
+                      <mark.icon className="size-3.5" aria-hidden="true" />
+                    </button>
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -846,9 +952,9 @@ export function Overlay({ port }: { port: number | null }) {
 
             {/* Outside the body: an edit snaps back just the same with the HUD collapsed. */}
             <AnimatePresence initial={false}>
-              {lockNotice && (
+              {notice && (
                 <motion.div
-                  key="lock"
+                  key="notice"
                   role="status"
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
@@ -857,10 +963,10 @@ export function Overlay({ port }: { port: number | null }) {
                   className="overflow-hidden"
                 >
                   <div className="flex items-start gap-2 border-t border-white/10 px-2.5 py-2">
-                    {lockNotice.by && <PeerAvatar peer={lockNotice.by} size="xs" />}
+                    {notice.by && <PeerAvatar peer={notice.by} size="xs" />}
                     <p className="min-w-0 flex-1 text-[11.5px] leading-snug">
-                      {lockNotice.text}
-                      {lockNotice.explain && (
+                      {notice.text}
+                      {notice.explain && (
                         <span className="mt-0.5 block text-muted-foreground">
                           {t("editLockExplain")}
                         </span>
@@ -907,6 +1013,7 @@ export function Overlay({ port }: { port: number | null }) {
             <AnimatePresence initial={false}>
               {!collapsed && (
                 <motion.div
+                  ref={bodyRef}
                   key="body"
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
@@ -924,14 +1031,17 @@ export function Overlay({ port }: { port: number | null }) {
                         transition={FOLD}
                         className="overflow-hidden"
                       >
-                        <LoadingStrip pct={loadPct} />
+                        <LoadingStrip pct={loadPct} text={t(loading ? "loadingViewOnly" : "loadingMedia")} />
                       </motion.div>
                     )}
                   </AnimatePresence>
                   {settings.roster && (
                     <div
+                      ref={(el) => {
+                        rosterRef.current = el;
+                        if (el) el.style.maxHeight = rosterMax.current;
+                      }}
                       className="scroll-slim overflow-y-auto border-t border-white/10 px-1.5 py-1.5"
-                      style={{ maxHeight: maxBodyHeight }}
                     >
                       {peers.length === 0 ? (
                         <p className="px-1.5 py-1 text-[12px] text-muted-foreground">
@@ -954,120 +1064,127 @@ export function Overlay({ port }: { port: number | null }) {
                     </div>
                   )}
 
-                  <div className="border-t border-white/10 px-1.5 py-1">
-                    {field === "ping" ? (
-                      <FooterField
-                        icon={<Flag aria-hidden="true" />}
-                        label={t("pingNote")}
-                        placeholder={t("pingNotePlaceholder")}
-                        value={note}
-                        maxLength={PING_NOTE_MAX}
-                        onChange={setNote}
-                        onEnter={() => {
-                          sendPing(note);
-                          closeField(true);
-                        }}
-                        onEscape={() => closeField(true)}
-                        onBlur={blurField}
-                      />
-                    ) : field === "chat" ? (
-                      <>
+                  {(field || canPing || canNote || showChat) && (
+                    <div className="border-t border-white/10 px-1.5 py-1">
+                      {field === "ping" ? (
+                        <FooterField
+                          icon={<Flag aria-hidden="true" />}
+                          label={t("pingNote")}
+                          placeholder={t("pingNotePlaceholder")}
+                          value={note}
+                          maxLength={PING_NOTE_MAX}
+                          onChange={setNote}
+                          onEnter={() => {
+                            sendPing(note);
+                            closeField(true);
+                          }}
+                          onEscape={() => closeField(true)}
+                          onBlur={blurField}
+                        />
+                      ) : field === "chat" ? (
                         <FooterField
                           icon={<MessageCircle aria-hidden="true" />}
                           label={t("writeMessage")}
                           placeholder={t("writeMessagePlaceholder")}
-                          // One line here: a draft from the app may have several.
-                          value={draft.text.replace(/\n/g, " ")}
+                          lines
+                          value={draft.text}
+                          error={messageTooLong(draft.text) ? t("messageTooLong") : undefined}
                           onChange={draft.setText}
                           onEnter={sendMessage}
-                          onEscape={() => {
-                            draft.setText("");
-                            closeField(true);
-                          }}
+                          // The draft stays, here as in the app.
+                          onEscape={() => closeField(true)}
                           onSpace={() => closeField(true)}
                           onBlur={blurField}
                         />
-                        {messageTooLong(draft.text) && (
-                          <p className="px-1 pb-1 text-[11px] text-red-400">{t("messageTooLong")}</p>
-                        )}
-                      </>
-                    ) : (
-                      <div className="flex items-center gap-0.5">
-                        {followTarget ? (
-                          // Following someone: say whom, and end it with one click.
-                          <div className="flex h-7 min-w-0 flex-1 items-center gap-2 pl-1 text-found">
-                            {canNote && <Eye className="size-3.5 shrink-0" aria-hidden="true" />}
-                            <span
-                              className="min-w-0 flex-1 truncate text-[11.5px] font-medium"
-                              aria-label={t("followingName", { name: displayName(followTarget) })}
-                            >
-                              {canNote
-                                ? displayName(followTarget)
-                                : t("followingName", { name: displayName(followTarget) })}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={stopFollowing}
-                              className="h-6 shrink-0 rounded px-1.5 text-[11.5px] font-semibold transition-colors outline-none hover:bg-found/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                            >
-                              {t("endFollow")}
-                            </button>
-                          </div>
-                        ) : (
-                          <Hint label={t("shareMarkerTitle")}>
-                            <button
-                              type="button"
+                      ) : (
+                        <div className="flex items-center gap-0.5">
+                          {followTarget ? (
+                            // Following someone: say whom, and end it with one click.
+                            <div className="flex h-7 min-w-0 flex-1 items-center gap-2 pl-1 text-found">
+                              <Eye className="size-3.5 shrink-0" aria-hidden="true" />
+                              <Hint label={t("followingName", { name: displayName(followTarget) })}>
+                                <span className="min-w-0 truncate text-[11.5px] font-medium">
+                                  <span className="sr-only">
+                                    {t("followingName", { name: displayName(followTarget) })}
+                                  </span>
+                                  <span aria-hidden="true">{displayName(followTarget)}</span>
+                                </span>
+                              </Hint>
+                              <Hint label={t("stopFollowing")}>
+                                <button
+                                  type="button"
+                                  onClick={stopFollowing}
+                                  aria-label={t("stopFollowing")}
+                                  className="-ml-1 grid size-6 shrink-0 place-items-center rounded-md transition-colors outline-none hover:bg-found/15 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                >
+                                  <X className="size-3.5" aria-hidden="true" />
+                                </button>
+                              </Hint>
+                            </div>
+                          ) : canPing ? (
+                            <FooterButton
+                              icon={<Flag aria-hidden="true" />}
+                              checked={pinged}
+                              hint={t("shareMarkerTitle")}
                               onClick={() => sendPing()}
-                              className="flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md text-[11.5px] font-medium text-foreground/65 transition-colors outline-none hover:bg-white/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                             >
-                              <SwapIcon value={pinged ? "check" : "flag"} from={pinged ? 0.85 : 0.25} className="size-3.5">
-                                {pinged ? (
-                                  <DrawnCheck className="size-3.5 text-found" />
-                                ) : (
-                                  <Flag className="size-3.5" aria-hidden="true" />
-                                )}
-                              </SwapIcon>
                               {t("markerTool")}
-                            </button>
-                          </Hint>
-                        )}
-                        {showChat && (
-                          <FooterIcon
-                            label={
-                              unread.length > 0
-                                ? `${t("writeMessage")}, ${t("unreadCount", { count: unread.length })}`
-                                : t("writeMessage")
-                            }
-                            onClick={() => void openField("chat")}
-                            checked={checked === "chat"}
-                            dot={lastUnread && author(lastUnread).color}
-                          >
-                            <MessageCircle aria-hidden="true" />
-                          </FooterIcon>
-                        )}
-                        {canNote ? (
-                          <FooterIcon
-                            label={t("writeNote")}
-                            onClick={() => send({ cmd: "note_begin", key: notes.key })}
-                            checked={checked === "note"}
-                          >
-                            <StickyNote aria-hidden="true" />
-                          </FooterIcon>
-                        ) : (
-                          // A host without notes: a ping can carry a few words instead.
-                          !followTarget && (
-                            <FooterIcon
-                              label={t("pingNote")}
-                              onClick={() => void openField("ping")}
-                              disabled={pinged}
-                            >
-                              <MessageSquareText aria-hidden="true" />
+                            </FooterButton>
+                          ) : (
+                            canNote && (
+                              <FooterButton
+                                icon={<StickyNote aria-hidden="true" />}
+                                checked={checked === "note"}
+                                onClick={beginNote}
+                              >
+                                {t("writeNote")}
+                              </FooterButton>
+                            )
+                          )}
+                          {followTarget && (
+                            <FooterIcon label={t("shareMarkerTitle")} onClick={() => sendPing()} checked={pinged}>
+                              <Flag aria-hidden="true" />
                             </FooterIcon>
-                          )
-                        )}
-                      </div>
-                    )}
-                  </div>
+                          )}
+                          {showChat && (
+                            <FooterIcon
+                              label={
+                                unread.length > 0
+                                  ? `${t("writeMessage")}, ${t("unreadCount", { count: unread.length })}`
+                                  : t("writeMessage")
+                              }
+                              onClick={() => void openField("chat")}
+                              checked={checked === "chat"}
+                              dot={lastUnread && author(lastUnread).color}
+                            >
+                              <MessageCircle aria-hidden="true" />
+                            </FooterIcon>
+                          )}
+                          {canPing &&
+                            (canNote ? (
+                              <FooterIcon
+                                label={t("writeNote")}
+                                onClick={beginNote}
+                                checked={checked === "note"}
+                              >
+                                <StickyNote aria-hidden="true" />
+                              </FooterIcon>
+                            ) : (
+                              // A host without notes: a ping can carry a few words instead.
+                              !followTarget && (
+                                <FooterIcon
+                                  label={t("pingNote")}
+                                  onClick={() => void openField("ping")}
+                                  disabled={pinged}
+                                >
+                                  <MessageSquareText aria-hidden="true" />
+                                </FooterIcon>
+                              )
+                            ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <AnimatePresence initial={false}>
                     {field === "chat" && history.length > 0 && (
                       <motion.div

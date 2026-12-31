@@ -3,7 +3,7 @@ import { inkFor, isLight } from "./colors";
 import { formatBytes, formatPercent, reaperVersionKey, splitPath, tildePath, timeLeft } from "./format";
 import { installError, tooOldReaper, type ReaperStatus } from "./install";
 import { familiarFirst, hostSeenCount, recordHostJoin } from "./knownHosts";
-import { localizeLogEntry } from "./log";
+import { localizeLogEntry, newEntries } from "./log";
 import { DEFAULT_CUSTOM_FOLDER, cleanRelativeFolder as cleanFolder, expandFolderTemplate } from "./mediaFolder";
 import { setLangPref } from "./i18n";
 import { PALETTE, clipName } from "./profile";
@@ -179,6 +179,22 @@ describe("knownHosts", () => {
     expect(hostSeenCount("peerA")).toBe(0);
     recordHostJoin("peerA");
     expect(hostSeenCount("peerA")).toBe(1);
+  });
+});
+
+describe("newEntries", () => {
+  const log = (codes: string) => [...codes].map((code) => ({ code, text: code }));
+  const since = (before: string, now: string) =>
+    newEntries(log(before), log(now)).map((e) => e.code).join("");
+
+  it("finds what was added, also when the oldest entries have gone", () => {
+    expect(since("abc", "abc")).toBe("");
+    expect(since("abc", "abcde")).toBe("de");
+    expect(since("abc", "bcd")).toBe("d");
+    expect(since("ab", "abab")).toBe("ab");
+    expect(since("abb", "abbb")).toBe("b");
+    expect(since("", "ab")).toBe("ab");
+    expect(since("abc", "xy")).toBe("xy");
   });
 });
 
