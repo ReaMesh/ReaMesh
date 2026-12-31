@@ -1,14 +1,32 @@
-import { Toaster as Sonner, type ToasterProps } from "sonner";
+import { useLayoutEffect, useState } from "react";
+import { Toaster as Sonner, useSonner, type ToasterProps } from "sonner";
+
+/** Under the title bar. */
+const TOP = 50;
+
+/** A screen that has its way back or its topics at the top marks them with
+ *  `data-toasts-below`: a message must not cover what leads away from there. */
+function useTop() {
+  const { toasts } = useSonner();
+  const [top, setTop] = useState(TOP);
+  useLayoutEffect(() => {
+    if (toasts.length === 0) return;
+    const ends = [...document.querySelectorAll("[data-toasts-below]")].map((el) => el.getBoundingClientRect().bottom);
+    setTop(Math.max(TOP, ...ends.map((y) => Math.round(y) + 6)));
+  }, [toasts]);
+  return top;
+}
 
 // Always dark: the app has a single charcoal theme.
 const Toaster = ({ ...props }: ToasterProps) => {
+  const top = useTop();
   return (
     <Sonner
       theme="dark"
-      // Under the title bar, never over the bottom action button.
+      // Never over the bottom action button.
       position="top-center"
-      offset={{ top: 50 }}
-      mobileOffset={{ top: 50 }}
+      offset={{ top }}
+      mobileOffset={{ top }}
       visibleToasts={2}
       // Two at once sit one under the other, both readable, instead of
       // stacking into each other.
