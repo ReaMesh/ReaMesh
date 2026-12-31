@@ -48,6 +48,11 @@ describe("relayNotes", () => {
     expect(keys({ budget_percent: 90 })).toEqual(["relayBudgetNearly"]);
     expect(keys({ key_budget_percent: 95 })).toEqual(["relayKeyBudgetNearly"]);
   });
+  it("names the version of an outdated relay when it told one", () => {
+    const [note] = relayNotes({ outdated: true, version: "1.1.0" }, NOW, "en");
+    expect(note).toEqual({ key: "relayOutdatedVersion", params: { version: "1.1.0" }, warn: true });
+    expect(keys({ outdated: true, version: "1.1.0", contact: "nora@example.org" })).toEqual(["relayOutdatedShort"]);
+  });
   it("mentions a coordination-only relay calmly", () => {
     const [note] = relayNotes({ mode: "coordination" }, NOW, "en");
     expect(note.key).toBe("relayCoordination");
@@ -71,5 +76,8 @@ describe("relayVersionLine", () => {
     expect(older).toContain("1.1.0");
     expect(older.length).toBeGreaterThan(same.length);
     expect(relayVersionLine({ version: "1.1.0" }, "")).not.toBe(older);
+  });
+  it("leaves an outdated relay to its note", () => {
+    expect(relayVersionLine({ version: "1.1.0", outdated: true }, "1.2.0")).toBe("");
   });
 });

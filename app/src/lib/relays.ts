@@ -46,9 +46,19 @@ export function useRelays(): RelayCode[] {
 }
 
 async function store(next: RelayCode[]) {
+  const before = codes;
   codes = next;
   emit();
-  await invoke("set_relays", { codes: next.map((c) => c.code) });
+  try {
+    await invoke("set_relays", { codes: next.map((c) => c.code) });
+  } catch (e) {
+    // Not stored: the list must not show what the next start won't have.
+    if (codes === next) {
+      codes = before;
+      emit();
+    }
+    throw e;
+  }
 }
 
 /** Add a pasted code at the end of the list. `false` when it doesn't parse,
@@ -60,11 +70,36 @@ export async function addRelay(raw: string): Promise<boolean> {
   return true;
 }
 
-export async function removeRelay(peer: string): Promise<void> {
+/** A relay that was taken out, with all it takes to put it back as it was. */
+export interface RemovedRelay {
+  code: RelayCode;
+  /** Its place in the list. */
+  at: number;
+  about?: RelayAbout;
+}
+
+/** Take a relay out of the list. Its code is nowhere else, so what comes back
+ *  is for `restoreRelay`; null when it wasn't there. Whether sessions are listed
+ *  on it is remembered by relay (lib/relayLists.ts) and needs no restoring. */
+export async function removeRelay(peer: string): Promise<RemovedRelay | null> {
+  const at = codes.findIndex((c) => c.peer === peer);
+  if (at < 0) return null;
+  const code = codes[at];
   await store(codes.filter((c) => c.peer !== peer));
-  const cached = readCache();
-  delete cached[peer];
-  writeCache(cached);
+  const { [peer]: about, ...rest } = readCache();
+  writeCache(rest);
+  return { code, at, about };
+}
+
+/** Put a removed relay back where it was. `false` when the list has filled up
+ *  meanwhile. */
+export async function restoreRelay({ code, at, about }: RemovedRelay): Promise<boolean> {
+  if (codes.some((c) => c.peer === code.peer)) return true;
+  if (codes.length >= MAX_RELAYS) return false;
+  // First, so the list comes back under the name it had.
+  if (about) writeCache({ ...readCache(), [code.peer]: about });
+  await store([...codes.slice(0, at), code, ...codes.slice(at)]);
+  return true;
 }
 
 // What a relay last said, kept across restarts: a notice about downtime is most

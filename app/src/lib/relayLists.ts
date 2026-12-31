@@ -10,7 +10,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { t } from "@/lib/i18n";
 import { relayHost, type RelayCode } from "@/lib/relay";
 import { relayAbout } from "@/lib/relays";
-import type { RelayList, RelayListEntry, SessionAd } from "@/lib/types";
+import type { RelayInfo, RelayList, RelayListEntry, RelayTest, SessionAd } from "@/lib/types";
 
 /** The extension drops a lease it hasn't heard about for a minute. */
 const LEASE_RENEW_MS = 20_000;
@@ -91,6 +91,27 @@ export function relayKeepsList(peer: string, list: RelayList | undefined): boole
  *  as if the list were hers. */
 export function relayName(r: RelayCode): string {
   return relayAbout(undefined, r.peer)?.name || r.label || relayHost(r);
+}
+
+/** Why hosting or joining through a relay doesn't work right now, as the outcome
+ *  of a test names it; "" when it does as far as anyone knows. The last test
+ *  counts first, then the hosting run, its session list and its details. */
+export function relayTrouble(
+  peer: string,
+  relay: RelayInfo | null | undefined,
+  test: RelayTest | undefined,
+): string {
+  if (test && test.outcome !== "testing") return test.outcome === "ok" ? "" : test.outcome;
+  const status = relay?.status.find((s) => s.peer === peer);
+  const list = relay?.lists[peer];
+  const refused = [status, list].find((s) => s?.state === "refused");
+  if (refused) return refused.reason || "refused";
+  const reason = relay?.info[peer]?.reason;
+  if (reason) return reason;
+  // A connection that was only just lost is usually back at once, so a hosting
+  // run counts as cut off when a new attempt has failed as well.
+  if (status?.state === "retrying" && ["unreachable", "timeout"].includes(status.reason)) return status.reason;
+  return list?.state === "down" ? "unreachable" : "";
 }
 
 /** One row of a relay's section. */

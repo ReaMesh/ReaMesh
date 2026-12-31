@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { t } from "@/lib/i18n";
+import { installError } from "@/lib/install";
 import { MAX_RELAYS, parseRelayCode, relayHost } from "@/lib/relay";
 import { clearRelayLink, useRelayLink } from "@/lib/relayLink";
 import { addRelay, useRelays } from "@/lib/relays";
@@ -72,7 +73,7 @@ export function RelayLinkDialog({ hosting }: { hosting: boolean }) {
           <Button variant="secondary" onClick={clearRelayLink}>
             {t("cancel")}
           </Button>
-          <Button data-default onClick={() => add().catch((e) => toast.error(String(e)))}>
+          <Button data-default onClick={() => add().catch((e) => toast.error(installError(e)))}>
             {t("relayAddShort")}
           </Button>
         </DialogFooter>

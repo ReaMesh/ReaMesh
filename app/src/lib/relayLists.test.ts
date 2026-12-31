@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { hostListNote, hostVisibleText, mergeTicket, relaySections, viaNames } from "./relayLists";
+import { hostListNote, hostVisibleText, mergeTicket, relaySections, relayTrouble, viaNames } from "./relayLists";
 import type { RelayCode } from "./relay";
-import type { RelayList, RelayListEntry, SessionAd } from "./types";
+import type { RelayInfo, RelayList, RelayListEntry, RelayStatus, RelayTest, SessionAd } from "./types";
 import { setLangPref } from "./i18n";
 
 const relay = (peer: string, label: string): RelayCode => ({
@@ -187,5 +187,43 @@ describe("the host card's line", () => {
     expect(hostListNote([band], ["band"], true)).toBe(
       "Die Session bleibt aus den Listen. Einladen geht weiter per Code.",
     );
+  });
+});
+
+describe("relayTrouble", () => {
+  const frame = (over: Partial<RelayInfo> = {}): RelayInfo => ({ status: [], test: null, info: {}, lists: {}, ...over });
+  const status = (state: RelayStatus["state"], reason = ""): RelayInfo =>
+    frame({ status: [{ peer: "band", state, reason } as RelayStatus] });
+  const test = (outcome: string): RelayTest => ({ id: "1", peer: "band", outcome });
+
+  it("says nothing without a reason to", () => {
+    expect(relayTrouble("band", null, undefined)).toBe("");
+    expect(relayTrouble("band", frame({ lists: { band: list() } }), undefined)).toBe("");
+    expect(relayTrouble("band", status("reserved"), undefined)).toBe("");
+    expect(relayTrouble("band", frame({ lists: { studio: list({ state: "down" }) } }), undefined)).toBe("");
+  });
+
+  it("notices a relay that is out of reach", () => {
+    expect(relayTrouble("band", frame({ lists: { band: list({ state: "down" }) } }), undefined)).toBe("unreachable");
+    expect(relayTrouble("band", status("retrying", "timeout"), undefined)).toBe("timeout");
+  });
+
+  it("waits out a connection that was only just lost", () => {
+    expect(relayTrouble("band", status("retrying", "lost"), undefined)).toBe("");
+    expect(relayTrouble("band", frame({ lists: { band: list({ state: "connecting" }) } }), undefined)).toBe("");
+  });
+
+  it("passes on why a relay refuses", () => {
+    expect(relayTrouble("band", status("refused", "expired"), undefined)).toBe("expired");
+    expect(relayTrouble("band", frame({ lists: { band: list({ state: "refused" }) } }), undefined)).toBe("refused");
+    expect(relayTrouble("band", frame({ info: { band: { reason: "banned" } } }), undefined)).toBe("banned");
+  });
+
+  it("believes the last test first, once it is through", () => {
+    const down = frame({ lists: { band: list({ state: "down" }) } });
+    expect(relayTrouble("band", down, test("testing"))).toBe("unreachable");
+    expect(relayTrouble("band", down, test("ok"))).toBe("");
+    expect(relayTrouble("band", frame(), test("full"))).toBe("full");
+    expect(relayTrouble("band", frame(), test("unreachable"))).toBe("unreachable");
   });
 });

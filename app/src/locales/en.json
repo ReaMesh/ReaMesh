@@ -525,6 +525,8 @@
   "relayKeyExpired": "Relay access has expired",
   "relayPaused": "Relay is pausing, reconnects by itself",
   "relayOutdated": "Relay is outdated. Its operator can update it.",
+  "relayOutdatedShort": "Relay {version} is outdated.",
+  "relayOutdatedVersion": "Relay {version} is outdated. Its operator can update it.",
   "relayVersion": "Relay {version}",
   "relayVersionOlder": "Relay {version}, update available",
   "relayBudgetUsedUp": "Its monthly budget is used up: only direct connections until {date}.",

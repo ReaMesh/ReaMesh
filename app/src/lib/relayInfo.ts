@@ -104,7 +104,19 @@ export interface RelayNote {
 export function relayNotes(a: RelayAbout | undefined, now = nowSecs(), lang: string = resolveLang()): RelayNote[] {
   if (!a) return [];
   const notes: RelayNote[] = [];
-  if (a.outdated) notes.push({ key: "relayOutdated", warn: true });
+  if (a.outdated) {
+    // Whom to ask stands next to it when the relay names someone. One too old
+    // to name its version says nothing at all.
+    notes.push(
+      a.version
+        ? {
+            key: a.contact ? "relayOutdatedShort" : "relayOutdatedVersion",
+            params: { version: a.version },
+            warn: true,
+          }
+        : { key: "relayOutdated", warn: true },
+    );
+  }
   const resets = a.budget_resets ? shortDate(a.budget_resets, lang) : "";
   if (a.budget_exhausted) {
     notes.push({ key: "relayBudgetUsedUp", params: { date: resets }, warn: true });
@@ -126,9 +138,10 @@ export function relayNotes(a: RelayAbout | undefined, now = nowSecs(), lang: str
 }
 
 /** "Relay 1.2.0, update available" when it is older than this app. Calm: a
- *  relay catches up by itself, and an older one keeps working. */
+ *  relay catches up by itself, and an older one keeps working. For one that
+ *  doesn't, `relayNotes` names the version. */
 export function relayVersionLine(a: RelayAbout | undefined, appVersion: string): string {
-  if (!a?.version) return "";
+  if (!a?.version || a.outdated) return "";
   const older = !!appVersion && compareVersions(a.version, appVersion) < 0;
   return t(older ? "relayVersionOlder" : "relayVersion", { version: a.version });
 }
