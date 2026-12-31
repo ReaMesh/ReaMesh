@@ -22,6 +22,16 @@ export function formatPercent(share: number, lang = resolveLang()): string {
   return whole.toLocaleString(lang, { style: "percent" });
 }
 
+/** The time left as it is said: seconds up to 90, minutes up to 90, then hours to
+ *  the half. Null while there is nothing to go by. */
+export function timeLeft(bytes: number, rate: number): { unit: "s" | "min" | "h"; n: number } | null {
+  if (rate <= 0 || bytes <= 0) return null;
+  const s = bytes / rate;
+  if (s < 90) return { unit: "s", n: Math.max(1, Math.round(s)) };
+  if (s < 90 * 60) return { unit: "min", n: Math.round(s / 60) };
+  return { unit: "h", n: Math.round(s / 1800) / 2 };
+}
+
 /** A path with the user's home folder as "~" (macOS and Linux). */
 export function tildePath(path: string): string {
   return path.replace(/^\/(?:Users(?!\/Shared\/)|home)\/[^/]+(?=\/)/, "~");

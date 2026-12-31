@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Crown } from "lucide-react";
+import { toast } from "sonner";
 import {
   AnimatePresence,
   animate,
@@ -27,10 +28,11 @@ import { SlowHostLine } from "@/components/LinkNotice";
 import { HostFace, PeerAvatar } from "@/components/PeerAvatar";
 import { SwapText } from "@/components/Swap";
 import { Hint } from "@/components/Hint";
+import { callForUser } from "@/lib/attention";
 import { send, useActiveInstance } from "@/lib/connection";
 import { useAnswerKeys } from "@/lib/answerKeys";
 import { FG_COLOR } from "@/lib/colors";
-import { formatBytes, formatPercent, useTransfer } from "@/lib/format";
+import { formatBytes, formatPercent, timeLeft, useTransfer } from "@/lib/format";
 import { resolveLang, t } from "@/lib/i18n";
 import { dropAsk, type JoinAsk } from "@/lib/joinAsk";
 import { displayName, type ExtState, type Peer } from "@/lib/types";
@@ -249,10 +251,11 @@ function Faces({ shown, rest }: { shown: Peer[]; rest: number }) {
 
 /** Format the estimated time remaining for the status line. */
 function eta(remaining: number, rate: number): string | null {
-  if (rate <= 0 || remaining <= 0) return null;
-  const s = remaining / rate;
-  if (s < 90) return t("etaAboutSeconds", { s: Math.max(1, Math.round(s)) });
-  return t("etaAboutMinutes", { m: Math.round(s / 60) });
+  const left = timeLeft(remaining, rate);
+  if (!left) return null;
+  if (left.unit === "s") return t("etaAboutSeconds", { s: left.n });
+  if (left.unit === "min") return t("etaAboutMinutes", { m: left.n });
+  return t("etaAboutHours", { h: left.n.toLocaleString(resolveLang()) });
 }
 
 /** How the question turns into the download: the spring the Lobby's cards fold on. */
@@ -310,7 +313,7 @@ function Turn({
 }
 
 /** REAPER was told to join but hasn't begun. When it refuses, or doesn't react, this
- *  screen has nothing to show: the Lobby is where the reason is read. */
+ *  screen has nothing to show: the way on is in the Lobby. */
 const JOIN_TIMEOUT_MS = 10_000;
 
 function useRefusedJoin(sent: boolean, error: ExtState["error"]) {
@@ -318,13 +321,20 @@ function useRefusedJoin(sent: boolean, error: ExtState["error"]) {
   const before = useRef(key);
   useEffect(() => {
     if (!sent) before.current = key;
-    else if (key && key !== before.current) dropAsk();
+    else if (key && key !== before.current) {
+      dropAsk();
+      callForUser();
+    }
   }, [sent, key]);
   // A dialog open in REAPER keeps the join waiting, and the app says so.
   const busy = !!useActiveInstance()?.busy;
   useEffect(() => {
     if (!sent || busy) return;
-    const id = setTimeout(dropAsk, JOIN_TIMEOUT_MS);
+    const id = setTimeout(() => {
+      dropAsk();
+      toast.error(t("joinNoAnswer"));
+      callForUser();
+    }, JOIN_TIMEOUT_MS);
     return () => clearTimeout(id);
   }, [sent, busy]);
 }
@@ -335,6 +345,9 @@ const LINE_SWAP = {
   exit: { opacity: 0, filter: "blur(2px)" },
   transition: { duration: 0.2, ease: EASE_OUT },
 } as const;
+
+/** Off, but it keeps the focus it may have. */
+const QUIET = "aria-disabled:pointer-events-none aria-disabled:opacity-50";
 
 // App holds `done` briefly after the project opens so the completion animation
 // can finish before the session screen appears.
@@ -354,25 +367,38 @@ export function Downloading({
   const { asking } = q;
   const begun = state.mode !== "browsing" && state.mode !== "idle";
   useRefusedJoin(ask?.stage === "sent", state.error);
-  // Cancel takes the place of Join: the second click of a double-click isn't for it.
-  const joinedAt = useRef(0);
-  const join = () => {
-    joinedAt.current = Date.now();
-    q.join();
-  };
-  const cancel = () => {
-    if (Date.now() - joinedAt.current < 500) return;
-    if (!asking) send({ cmd: "leave" }, port ?? undefined);
-    dropAsk();
-  };
-  useAnswerKeys(asking, join, dropAsk);
-  // The screen itself has the focus, not a button that then looks picked.
+  const phase = done ? 3 : phaseIndex(state);
+  // REAPER can't be stopped while it opens the project.
+  const tooLate = phase >= 2;
+  const [cancelling, setCancelling] = useState(false);
+  useEffect(() => {
+    if (!begun) setCancelling(false);
+  }, [begun]);
+  // The screen itself has the focus, not a button that then looks picked. After the
+  // answer too: what was pressed for it is gone then.
   const page = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (asking) page.current?.focus({ preventScroll: true });
   }, [asking]);
+  // Cancel takes the place of Join: the second click of a double-click isn't for it.
+  const joinedAt = useRef(0);
+  const join = () => {
+    if (!q.ready) return;
+    joinedAt.current = Date.now();
+    page.current?.focus({ preventScroll: true });
+    q.join();
+  };
+  const back = () => dropAsk();
+  const cancel = () => {
+    if (tooLate || cancelling || Date.now() - joinedAt.current < 500) return;
+    if (!asking) send({ cmd: "leave" }, port ?? undefined);
+    // Once REAPER is at it, this screen stays until it has stopped.
+    if (state.mode === "downloading") setCancelling(true);
+    else back();
+  };
+  // Who is host is in doubt: Return alone doesn't join.
+  useAnswerKeys(asking, q.contested ? undefined : join, back);
 
-  const phase = done ? 3 : phaseIndex(state);
   const lang = resolveLang();
   const progress = begun ? state.progress || 0 : 0;
   const doneBytes = state.done_bytes || 0;
@@ -381,6 +407,8 @@ export function Downloading({
   const remainingTime = stalled ? null : eta(total - doneBytes, rate);
   const whole = progress >= 1;
   const stuck = phase === 1 && stalled && !whole;
+  // Everything is here, and compared with what the host announced.
+  const checking = phase === 1 && whole && !state.verify;
 
   // A big project opens before all of its media is here: then the picture keeps
   // showing how much is.
@@ -406,7 +434,7 @@ export function Downloading({
 
   // One number next to the narration: how much of it is here.
   const detail =
-    phase === 1 && total > 0
+    phase === 1 && total > 0 && !checking
       ? t("bytesOf", { done: formatBytes(doneBytes, lang), total: formatBytes(total, lang) })
       : "";
 
@@ -418,10 +446,14 @@ export function Downloading({
         : phase === 1
           ? stuck
             ? t("downloadStalled")
-            : remainingTime || (state.verify ? "" : t("downloadingProject"))
+            : checking
+              ? t("checkingFiles")
+              : remainingTime || (state.verify ? "" : t("downloadingProject"))
           : t("connectingToHost");
+  // Read out when it changes: a step, not how long it still takes.
+  const step = phase === 1 && !stuck && remainingTime ? t("downloadingProject") : line;
   // Only animate when the status type changes. ETA updates stay in place.
-  const lineKey = phase === 1 ? (remainingTime ? "eta" : "dl") : String(phase);
+  const lineKey = phase === 1 ? (checking ? "check" : remainingTime ? "eta" : "dl") : String(phase);
 
   const name = ask?.name || state.session || t("sessionFallback");
   const status = (
@@ -462,7 +494,7 @@ export function Downloading({
       </AnimatePresence>
       {/* The host answers pings from the manifest on, so a slow VPN hop shows
           here before the first minute of "why is this taking so long". */}
-      {phase === 1 && <SlowHostLine peers={state.peers} />}
+      {phase === 1 && !stuck && <SlowHostLine peers={state.peers} />}
     </div>
   );
 
@@ -472,6 +504,7 @@ export function Downloading({
       tabIndex={-1}
       role="group"
       aria-labelledby="join-title"
+      aria-describedby={asking ? "join-about" : undefined}
       className="flex min-h-0 flex-1 flex-col overflow-y-auto text-center outline-none"
     >
       {/* Takes what the text leaves, up to the height of the project drawn in it. */}
@@ -482,7 +515,7 @@ export function Downloading({
         aria-valuemax={100}
         aria-valuenow={phase === 1 ? Math.round(progress * 100) : undefined}
         aria-hidden={asking || undefined}
-        className={cn("flex max-h-[110vw] flex-1 flex-col", asking ? "min-h-[96px]" : "min-h-[132px]")}
+        className={cn("flex max-h-[110vw] flex-1 flex-col", asking ? "min-h-11" : "min-h-[132px]")}
       >
         <ArrivingProject
           phase={picture}
@@ -546,13 +579,13 @@ export function Downloading({
         </Hint>
         {/* Read out from here, without the bytes that change all the time. */}
         <p className="sr-only" role="status" aria-live="polite">
-          {!asking && line}
+          {!asking && step}
         </p>
         {phase === 1 && file && <p className="sr-only">{file}</p>}
       </div>
 
       <Turn id={asking ? "question" : "status"} scroll>
-        {asking ? <QuestionBody q={q} /> : status}
+        {asking ? <QuestionBody q={q} aboutId="join-about" /> : status}
       </Turn>
 
       <Turn id={asking ? "choices" : "faces"} className="mt-auto">
@@ -572,25 +605,37 @@ export function Downloading({
       <BottomBar className={cn("gap-0", !asking && "pt-4", state.verify && "invisible")}>
         <Button
           variant="secondary"
-          className="flex-1"
+          className={cn("flex-1", QUIET)}
           onClick={cancel}
-          // Allow cancellation during stalls. Disable it only while REAPER is
-          // actively opening the project.
-          disabled={!stalled && phase >= 2}
+          aria-disabled={tooLate || cancelling || undefined}
         >
-          {t("cancel")}
+          <SwapText value={cancelling ? "cancelling" : "cancel"}>{t(cancelling ? "cancelling" : "cancel")}</SwapText>
         </Button>
         <AnimatePresence initial={false}>
           {asking && (
             <motion.div
               key="join"
-              className="ml-2 flex min-w-0 overflow-clip"
+              // It clips, with room for the focus ring around the button.
+              className="-my-1 flex min-w-0 overflow-clip py-1"
               // A button never gets narrower than its padding, so this starts there too.
-              style={{ flexBasis: 32, flexGrow: 1 }}
-              exit={{ flexBasis: 0, flexGrow: 0, marginLeft: 0, opacity: 0 }}
+              style={{ flexBasis: 40, flexGrow: 1, paddingLeft: 4, paddingRight: 4, marginLeft: 4, marginRight: -4 }}
+              exit={{
+                flexBasis: 0,
+                flexGrow: 0,
+                paddingLeft: 0,
+                paddingRight: 0,
+                marginLeft: 0,
+                marginRight: 0,
+                opacity: 0,
+              }}
               transition={FOLD}
             >
-              <Button className="flex-1" disabled={!q.ready} onClick={join}>
+              <Button
+                variant={q.contested ? "secondary" : "default"}
+                className="flex-1"
+                disabled={!q.ready}
+                onClick={join}
+              >
                 <SwapText value={q.nofx ? "view" : "join"}>{t(q.nofx ? "joinViewOnly" : "joinAnyway")}</SwapText>
               </Button>
             </motion.div>

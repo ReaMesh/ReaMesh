@@ -1,6 +1,16 @@
-import { describe, expect, it } from "vitest";
-import { buildInstalledIndex, formatMismatch, parseFxName, pluginStatus } from "./plugins";
+import { invoke } from "@tauri-apps/api/core";
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildInstalledIndex,
+  formatMismatch,
+  getInstalledPlugins,
+  parseFxName,
+  pluginStatus,
+  readInstalledPlugins,
+} from "./plugins";
 import { pluginSite } from "./pluginSites";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 describe("parseFxName", () => {
   it("splits format, name and vendor", () => {
@@ -83,6 +93,21 @@ describe("pluginStatus", () => {
   it("never claims 'missing' when the scan yielded nothing", () => {
     expect(pluginStatus("VST3: Serum (Xfer Records)", null)).toBe("unknown");
     expect(pluginStatus("VST3: Serum (Xfer Records)", buildInstalledIndex([]))).toBe("unknown");
+  });
+});
+
+describe("readInstalledPlugins", () => {
+  it("notices what was installed since, and keeps what it knew when it can't read", async () => {
+    const serum = "VST3: Serum (Xfer Records)";
+    vi.mocked(invoke).mockResolvedValueOnce(["VST3: Pro-C 2 (FabFilter)"]);
+    await readInstalledPlugins();
+    expect(pluginStatus(serum, getInstalledPlugins())).toBe("missing");
+    vi.mocked(invoke).mockResolvedValueOnce(["VST3: Pro-C 2 (FabFilter)", serum]);
+    await readInstalledPlugins();
+    expect(pluginStatus(serum, getInstalledPlugins())).toBe("have");
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("gone"));
+    await readInstalledPlugins();
+    expect(pluginStatus(serum, getInstalledPlugins())).toBe("have");
   });
 });
 

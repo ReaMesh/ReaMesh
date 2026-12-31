@@ -4,7 +4,7 @@
 // unsupported or unavailable checks as unknown, since they cannot establish
 // that a plugin is missing.
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface FxRef {
@@ -128,40 +128,35 @@ export function formatMismatch(
   return { need: formatLabel(fxFormat(p.fmt)), have: have.map(formatLabel).join(", ") };
 }
 
-// Module-level cache: the installed set changes only when plugins are
-// (un)installed, which involves restarting REAPER anyway: once per app run
-// is plenty. `undefined` = not fetched yet, `null` = fetch failed (no backend
-// or unreadable caches) → everything renders as "unknown".
-let cachedIndex: InstalledIndex | null | undefined;
-let inflight: Promise<void> | null = null;
+// What this machine has, as last read. Null until then, and when it can't be read
+// (no backend): everything renders as "unknown".
+let index: InstalledIndex | null = null;
+let reading: Promise<void> | null = null;
+const listeners = new Set<() => void>();
 
-export function fetchInstalledIndex(): Promise<InstalledIndex | null> {
-  if (cachedIndex !== undefined) return Promise.resolve(cachedIndex);
-  inflight ??= invoke<string[]>("installed_plugins")
+/** Reads REAPER's plugin caches. What was known before stands meanwhile, and stays
+ *  when that fails. */
+export function readInstalledPlugins(): Promise<void> {
+  reading ??= invoke<string[]>("installed_plugins")
     .then((list) => {
-      cachedIndex = buildInstalledIndex(Array.isArray(list) ? list : []);
+      index = buildInstalledIndex(Array.isArray(list) ? list : []);
+      listeners.forEach((l) => l());
     })
-    .catch(() => {
-      cachedIndex = null;
-    })
+    .catch(() => {})
     .finally(() => {
-      inflight = null;
+      reading = null;
     });
-  return inflight.then(() => cachedIndex ?? null);
+  return reading;
 }
 
-/** The installed-plugin index, fetched once per run. Null until known (and
- *  forever when there is no backend): callers treat null as "can't tell". */
+export const getInstalledPlugins = () => index;
+
+/** The plugins of this machine, read again whenever something new needs them: one
+ *  may have been installed since. */
 export function useInstalledPlugins(): InstalledIndex | null {
-  const [idx, setIdx] = useState<InstalledIndex | null>(cachedIndex ?? null);
-  useEffect(() => {
-    let alive = true;
-    fetchInstalledIndex().then((v) => {
-      if (alive) setIdx(v);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return idx;
+  useEffect(() => void readInstalledPlugins(), []);
+  return useSyncExternalStore((l) => {
+    listeners.add(l);
+    return () => listeners.delete(l);
+  }, getInstalledPlugins);
 }

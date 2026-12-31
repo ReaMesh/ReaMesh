@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { inkFor, isLight } from "./colors";
-import { formatBytes, formatPercent, reaperVersionKey, splitPath, tildePath } from "./format";
+import { formatBytes, formatPercent, reaperVersionKey, splitPath, tildePath, timeLeft } from "./format";
 import { installError, tooOldReaper, type ReaperStatus } from "./install";
 import { familiarFirst, hostSeenCount, recordHostJoin } from "./knownHosts";
 import { localizeLogEntry } from "./log";
@@ -104,6 +104,21 @@ describe("formatPercent", () => {
     expect(formatPercent(1, "en")).toBe("100%");
     expect(formatPercent(0.29, "en")).toBe("29%");
     expect(formatPercent(1.2, "en")).toBe("100%");
+  });
+});
+
+describe("timeLeft", () => {
+  it("says it in a unit that fits", () => {
+    expect(timeLeft(10, 100)).toEqual({ unit: "s", n: 1 });
+    expect(timeLeft(8900, 100)).toEqual({ unit: "s", n: 89 });
+    expect(timeLeft(9000, 100)).toEqual({ unit: "min", n: 2 });
+    expect(timeLeft(89 * 60, 1)).toEqual({ unit: "min", n: 89 });
+    expect(timeLeft(90 * 60, 1)).toEqual({ unit: "h", n: 1.5 });
+    expect(timeLeft(664 * 60, 1)).toEqual({ unit: "h", n: 11 });
+  });
+  it("says nothing without a rate or a rest", () => {
+    expect(timeLeft(100, 0)).toBeNull();
+    expect(timeLeft(0, 100)).toBeNull();
   });
 });
 

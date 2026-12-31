@@ -6,7 +6,7 @@
 // every join, it stops being read.
 
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
@@ -16,11 +16,18 @@ import { Hint } from "@/components/Hint";
 import { send, useActiveInstance } from "@/lib/connection";
 import { findLink, joinInto, linkLabel, linkStateOf, type LinkedCopy, type LinkState } from "@/lib/copyLink";
 import { formatBytes, reaperVersionKey } from "@/lib/format";
-import { joinSent, type JoinAsk } from "@/lib/joinAsk";
+import { joinSent, missingRoom, otherName, type JoinAsk } from "@/lib/joinAsk";
 import { noticeApplies, noticeLine } from "@/lib/relayInfo";
 import { t } from "@/lib/i18n";
 import { hostSeenCount, recordHostJoin } from "@/lib/knownHosts";
-import { formatMismatch, parseFxName, pluginStatus, useInstalledPlugins, type PluginStatus } from "@/lib/plugins";
+import {
+  formatMismatch,
+  parseFxName,
+  pluginStatus,
+  readInstalledPlugins,
+  useInstalledPlugins,
+  type PluginStatus,
+} from "@/lib/plugins";
 import { pluginSite } from "@/lib/pluginSites";
 import { refreshLinkedCopies } from "@/lib/savedCopies";
 import type { ExtState, SessionPreview } from "@/lib/types";
@@ -42,7 +49,9 @@ export function PluginRow({ raw }: { raw: string }) {
   return (
     <Hint label={raw} slow>
       <div className="flex min-h-6 items-center gap-2.5 px-1 py-[3px] text-[12px]">
-        <span className="min-w-0 flex-1 truncate">{p.name || raw}</span>
+        <span className="min-w-0 flex-1 truncate transition-colors duration-300 group-data-[off]:text-muted-foreground">
+          {p.name || raw}
+        </span>
         {p.vendor && (
           <span className="max-w-[120px] shrink-0 truncate text-muted-foreground">{p.vendor}</span>
         )}
@@ -58,10 +67,13 @@ const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
 function MissingRow({ raw, tracks, other }: { raw: string; tracks?: number; other: string | null }) {
   const p = parseFxName(raw);
   const site = pluginSite(p);
+  const where = site.host || t("pluginSearch");
   return (
     <div className="flex min-h-6 items-center gap-2 px-1 py-[3px] text-[12px]">
       <Hint label={raw} slow>
-        <span className="min-w-0 truncate">{p.name || raw}</span>
+        <span className="min-w-0 truncate transition-colors duration-300 group-data-[off]:text-muted-foreground">
+          {p.name || raw}
+        </span>
       </Hint>
       {tracks !== undefined && (
         <span className="shrink-0 text-muted-foreground">{t("pluginTracks", { count: tracks })}</span>
@@ -73,13 +85,15 @@ function MissingRow({ raw, tracks, other }: { raw: string; tracks?: number; othe
         <Hint label={site.url} slow>
           <button
             type="button"
+            aria-label={`${where}: ${p.name || raw}`}
             onClick={() => openUrl(site.url).catch(() => {})}
             className={cn(
-              "inline-flex max-w-[190px] shrink-0 items-center gap-1.5 rounded text-found underline-offset-[3px] transition-colors duration-300 hover:underline group-data-[off]:text-muted-foreground",
+              // As high as its row.
+              "-my-[3px] inline-flex h-6 max-w-[190px] shrink-0 items-center gap-1.5 rounded text-found underline-offset-[3px] transition-colors duration-300 hover:underline group-data-[off]:text-muted-foreground",
               focusRing,
             )}
           >
-            <span className="truncate">{site.host || t("pluginSearch")}</span>
+            <span className="truncate">{where}</span>
             <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
           </button>
         </Hint>
@@ -132,6 +146,12 @@ function FoldedPlugins({ label, plugins }: { label: string; plugins: string[] })
  *  none of them, so the list steps back and nothing in it is a warning. */
 function PluginList({ plugins, tracks, nofx }: { plugins: string[]; tracks?: number[]; nofx: boolean }) {
   const installed = useInstalledPlugins();
+  // Back from installing one of them.
+  useEffect(() => {
+    const read = () => void readInstalledPlugins();
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
+  }, []);
   const { missing, rest, known } = useMemo(() => {
     const counted = Array.isArray(tracks) && tracks.length === plugins.length;
     const rows = plugins.map((raw, i) => {
@@ -155,7 +175,7 @@ function PluginList({ plugins, tracks, nofx }: { plugins: string[]; tracks?: num
   return (
     <div
       data-off={nofx || undefined}
-      className="group shrink-0 rounded-xl bg-card p-2 transition-opacity duration-300 data-[off]:opacity-40"
+      className="group shrink-0 rounded-xl bg-card p-2"
     >
       {missing.length > 0 && (
         <>
@@ -177,10 +197,10 @@ function PluginList({ plugins, tracks, nofx }: { plugins: string[]; tracks?: num
         <FoldedPlugins
           label={
             !known
-              ? t("pluginsUnknown", { total: rest.length })
+              ? t("pluginsUnknown", { count: rest.length })
               : missing.length > 0
                 ? t("pluginsInstalled", { count: rest.length })
-                : t("pluginsAllInstalled", { total: rest.length })
+                : t("pluginsAllInstalled", { count: rest.length })
           }
           plugins={rest}
         />
@@ -221,12 +241,14 @@ const LINK_STATE_TEXT = { same: "linkUpToDate", update: "linkWillUpdate", confli
  *  is pressed. */
 export function useJoinQuestion(ask: JoinAsk | null, state: ExtState) {
   const asking = ask?.stage === "asking";
-  const [nofx, setNofx] = useState(false);
+  const [picked, setNofx] = useState<boolean | null>(null);
   // A temporary copy until asked otherwise, every time.
   const [overwrite, setOverwrite] = useState(false);
   // The session may still say more about itself while the question stands.
   const live = ask && state.sessions.find((s) => s.session_id === ask.session && s.owner === ask.hostId);
   const contested = !!live?.contested;
+  // Two devices claim it, and one of them may only pretend: no plugins unless picked.
+  const nofx = picked ?? contested;
   const probe = ask && state.probe?.session_id === ask.session ? state.probe.preview : null;
   const preview = probe ?? ask?.preview;
   const found = useCopyLink(asking, ask?.hostId, preview);
@@ -237,6 +259,18 @@ export function useJoinQuestion(ask: JoinAsk | null, state: ExtState) {
   // asked of a temporary copy; a linked folder is left to the download itself.
   const noRoom = !into.dest && preview?.enough === false;
   const ready = asking && !noRoom && found !== undefined;
+
+  // Back from making room.
+  const check = useRef(() => {});
+  check.current = () => {
+    if (ask) send({ cmd: "check", ...ask.target, passphrase: ask.pass }, ask.port ?? undefined);
+  };
+  useEffect(() => {
+    if (!asking || !noRoom) return;
+    const again = () => check.current();
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [asking, noRoom]);
 
   const join = () => {
     if (!ask || !ready) return;
@@ -279,14 +313,16 @@ type Question = ReturnType<typeof useJoinQuestion>;
  *  you know them, and how big it is. In the cards only what applies: how it comes
  *  here, room that is missing, a copy that is already here, a REAPER version that
  *  doesn't match, and the plugins. */
-export function QuestionBody({ q }: { q: Question }) {
+export function QuestionBody({ q, aboutId }: { q: Question; aboutId: string }) {
   const { host, seen, via, preview, found, nofx, bytes } = q;
   const localReaper = useActiveInstance()?.state?.reaper;
   // A host on another REAPER version: state chunks are REAPER's own format, so
   // a newer host's project may not load faithfully here (and the other way
   // round for edits). Silent when either side doesn't report a version.
   const hostReaper = preview?.meta?.reaper;
-  const mismatch = !!hostReaper && !!localReaper && hostReaper !== localReaper;
+  const mismatch =
+    !!hostReaper && !!localReaper && reaperVersionKey(hostReaper) !== reaperVersionKey(localReaper);
+  const hostNewer = mismatch && reaperVersionKey(hostReaper) > reaperVersionKey(localReaper);
   // The relay carries the download for now: it costs that relay's traffic, and
   // may be slower.
   const relayed = preview?.link === "relay" && (preview.needed ?? bytes) > 0;
@@ -300,21 +336,28 @@ export function QuestionBody({ q }: { q: Question }) {
   // Next to what it is measured against, once there is something to measure.
   const sizeBelow = bytes > 0 && (q.noRoom || relayed);
   const copy = !nofx && found;
+  const known = otherName(via?.keyLabel, host?.name ?? "");
   const facts = !!via || sizeBelow || !!copy || mismatch || notices.length > 0;
 
   return (
     <>
-      <p className="flex justify-center gap-3 pt-1 text-[13px] leading-5 text-muted-foreground tabular-nums">
-        {host?.name && <span className="truncate text-foreground/75">{host.name}</span>}
-        <span className={cn("shrink-0", seen === 0 && "text-amber-500")}>
-          {seen > 0 ? t("hostSeenTimes", { count: seen }) : t("hostSeenNever")}
-        </span>
-        {bytes > 0 && !sizeBelow && <span className="shrink-0">{formatBytes(bytes)}</span>}
-      </p>
-      {q.contested && <p className="text-[13px] leading-5 text-amber-500">{t("sessionContested")}</p>}
-      {seen === 0 && (
-        <p className="text-[13px] leading-5 text-muted-foreground">{t(nofx ? "trustBodyNoFx" : "trustBody")}</p>
-      )}
+      <div id={aboutId}>
+        <p className="flex justify-center gap-3 pt-1 text-[13px] leading-5 text-muted-foreground tabular-nums">
+          {host?.name && (
+            <Hint label={host.name} overflowOnly>
+              <span className="truncate text-foreground/75">{host.name}</span>
+            </Hint>
+          )}
+          <span className={cn("shrink-0", seen === 0 && "text-amber-500")}>
+            {seen > 0 ? t("hostSeenTimes", { count: seen }) : t("hostSeenNever")}
+          </span>
+          {bytes > 0 && !sizeBelow && <span className="shrink-0">{formatBytes(bytes)}</span>}
+        </p>
+        {q.contested && <p className="text-[13px] leading-5 text-amber-500">{t("sessionContested")}</p>}
+        {seen === 0 && (
+          <p className="text-[13px] leading-5 text-muted-foreground">{t(nofx ? "trustBodyNoFx" : "trustBody")}</p>
+        )}
+      </div>
 
       <div className="flex flex-col gap-2 pt-4 text-left">
         {facts && (
@@ -322,11 +365,15 @@ export function QuestionBody({ q }: { q: Question }) {
             {via && (
               <DialogFact label={t("trustViaLabel")}>
                 <span className="flex min-w-0 flex-col items-end">
-                  <span className="max-w-full truncate">{via.names}</span>
-                  {via.keyLabel && (
-                    <span className="max-w-full truncate font-normal text-muted-foreground">
-                      {t("trustViaKey", { key: via.keyLabel })}
-                    </span>
+                  <Hint label={via.names} overflowOnly>
+                    <span className="max-w-full truncate">{via.names}</span>
+                  </Hint>
+                  {known && (
+                    <Hint label={known} overflowOnly>
+                      <span className="max-w-full truncate font-normal text-muted-foreground">
+                        {t("trustViaKey", { key: known })}
+                      </span>
+                    </Hint>
                   )}
                 </span>
               </DialogFact>
@@ -344,7 +391,9 @@ export function QuestionBody({ q }: { q: Question }) {
             {q.noRoom && (
               <DialogFact label={t("hostFreeLabel")}>
                 <span className="tabular-nums">{formatBytes(preview?.free ?? 0)}</span>
-                <span className="font-normal text-red-400">{t("hostFreeShort")}</span>
+                <span className="font-normal text-red-400">
+                  {t("hostFreeShort", { size: formatBytes(missingRoom({ needed: preview?.needed ?? bytes, free: preview?.free })) })}
+                </span>
               </DialogFact>
             )}
             {copy && (
@@ -365,15 +414,13 @@ export function QuestionBody({ q }: { q: Question }) {
             {mismatch && (
               <DialogFact label="REAPER">
                 <Hint
-                  label={t(
-                    reaperVersionKey(hostReaper) > reaperVersionKey(localReaper)
-                      ? "reaperMismatchHostNewer"
-                      : "reaperMismatchHostOlder",
-                    { host: hostReaper, local: localReaper },
-                  )}
+                  label={t(hostNewer ? "reaperMismatchHostNewer" : "reaperMismatchHostOlder", {
+                    host: hostReaper,
+                    local: localReaper,
+                  })}
                 >
                   <span className="tabular-nums text-amber-500">
-                    {t("reaperYou", { host: hostReaper, local: localReaper })}
+                    {t(hostNewer ? "reaperHostNewer" : "reaperHostOlder", { host: hostReaper })}
                   </span>
                 </Hint>
               </DialogFact>
@@ -422,7 +469,10 @@ export function QuestionChoices({ q }: { q: Question }) {
                 layoutId="link-mode-pill"
                 value={q.overwrite}
                 onChange={q.setOverwrite}
-                options={[{ label: t("linkTemporary") }, { label: t("linkOverwrite"), title: t("linkOverwriteHint") }]}
+                options={[
+                  { label: t("linkTemporary"), title: t("linkTemporaryHint") },
+                  { label: t("linkOverwrite"), title: t("linkOverwriteHint") },
+                ]}
               />
             </div>
           </motion.div>

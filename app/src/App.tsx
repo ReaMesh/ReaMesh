@@ -541,10 +541,10 @@ export default function App() {
       const link = urls.find(isInviteLink);
       if (!link) return;
       offerInvite(link);
-      // A question that is still open was about another invite.
-      dropAsk();
       setNews(false);
       const m = modeRef.current;
+      // A question that is still open was about another invite.
+      if (m !== "downloading") dropAsk(false);
       if (m === "hosting" || m === "client" || m === "downloading") toast(t("inviteWaitsInLobby"));
       else closeTalk();
     };

@@ -53,9 +53,10 @@ export function joinSent() {
   if (ask) set({ ...ask, stage: "sent" });
 }
 
-/** Back to the Lobby, which finds what was typed there as it was. */
-export function dropAsk() {
-  if (ask?.stage === "asking") left = { ask, at: Date.now() };
+/** Back to the Lobby, which finds what was typed there as it was, unless something
+ *  else is on its way there. */
+export function dropAsk(keep = true) {
+  if (ask) left = keep ? { ask, at: Date.now() } : null;
   set(null);
 }
 
@@ -70,15 +71,36 @@ export function askAfter(now: JoinAsk | null, mode: Mode | "gone"): JoinAsk | nu
 }
 
 export function followAsk(mode: Mode | "gone") {
-  set(askAfter(ask, mode));
+  const next = askAfter(ask, mode);
+  // The join failed or was cancelled: that leads back to the Lobby as well.
+  if (!next && (mode === "idle" || mode === "browsing")) dropAsk();
+  else set(next);
 }
 
 /** The screens take a moment to change. Later the Lobby starts fresh. */
 const BACK_MS = 1500;
+/** After a join REAPER looks for the sessions anew, so their cards come later. */
+const FOUND_AGAIN_MS = 20_000;
 
 /** The question that was just left, for the Lobby to pick up where it was. */
 export function justLeft(): JoinAsk | null {
-  return left && Date.now() - left.at < BACK_MS ? left.ask : null;
+  if (!left) return null;
+  const waits = left.ask.stage === "under way" && left.ask.code === undefined;
+  return Date.now() - left.at < (waits ? FOUND_AGAIN_MS : BACK_MS) ? left.ask : null;
+}
+
+/** The free space a download leaves on the disk (`DISK_RESERVE` in the core). */
+const RESERVE = 256 * 1024 * 1024;
+
+/** How much room is missing for the project, in whole megabytes. */
+export function missingRoom({ needed = 0, free = 0 }: Pick<SessionPreview, "needed" | "free">): number {
+  return Math.max(1, Math.ceil((needed + RESERVE - free) / 1e6)) * 1e6;
+}
+
+/** What a relay calls the host, when that isn't the name the host goes by. */
+export function otherName(keyLabel: string | undefined, hostName: string): string {
+  const label = keyLabel?.trim() ?? "";
+  return label.toLowerCase() === hostName.trim().toLowerCase() ? "" : label;
 }
 
 export function useJoinAsk(): JoinAsk | null {
