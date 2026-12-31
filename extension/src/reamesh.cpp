@@ -586,7 +586,8 @@ static json g_hostWarning;
 static long g_hostAborted = 0;
 // Post-download plugin verification ({extras:[...],listed} or null): the
 // received .rpp loads plugins the host's manifest meta didn't list. The open
-// is held until the app confirms (open_confirm) or the user leaves.
+// is held until the app confirms (open_confirm), has it opened without plugins
+// (open_no_fx, only while `nofx` says so) or the user leaves.
 static json g_pendingVerify;
 static std::string g_pendingOpenPath;  // project path held back for that answer
 // Follow mode: peer id whose transport/view this REAPER mirrors ("" = none).
@@ -8617,6 +8618,13 @@ static void ctlDispatch(const json& cmd) {
     // to continue: open the held-back download now.
     if (!g_pendingOpenPath.empty() && g_mode == Mode::Downloading)
       finishDownload(g_pendingOpenPath);
+  } else if (c == "open_no_fx") {
+    // Or to see it without them, like a join without effects. That is a view-only
+    // copy, which stays out of the user's own folders.
+    if (!g_pendingOpenPath.empty() && g_mode == Mode::Downloading && g_joinDest.empty()) {
+      g_noFx = true;
+      finishDownload(g_pendingOpenPath);
+    }
   } else if (c == "open_project") {
     openProjectCopy(jsonStr(cmd, "path"));
   } else if (c == "retry_media") {
@@ -9309,6 +9317,7 @@ static void pollDownload() {
       if (!verify.is_null()) {
         g_pendingOpenPath = path;
         g_pendingVerify = std::move(verify);
+        g_pendingVerify["nofx"] = g_joinDest.empty();
         logEvent("verify_hold", {{"count", g_pendingVerify["extras"].size()}},
                  "the downloaded project uses plugins missing from the host's list. Waiting for you");
         return;

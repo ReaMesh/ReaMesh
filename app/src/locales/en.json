@@ -74,6 +74,7 @@
   "verifyTitleUnreadable": "The project couldn’t be checked",
   "verifyBodyUnreadable": "ReaMesh couldn’t read the downloaded project, so it can’t say which plugins it loads.",
   "verifyContinue": "Open anyway",
+  "verifyNoFx": "Open without plugins",
   "nofxSub": "Without plugins (view only)",
   "loadPlugins": "Load plugins",
   "loadPluginsTitle": "Load the plugins?",

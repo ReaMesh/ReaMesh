@@ -207,8 +207,8 @@ export interface ExtState {
   /** Post-download verification: the received project loads plugins the host
    *  didn't list (`listed` false = the host reported no list at all), or it
    *  couldn't be read to check (`unreadable`). The open is held until
-   *  `open_confirm` or `leave`. */
-  verify?: { extras: string[]; listed: boolean; unreadable?: boolean } | null;
+   *  `open_confirm`, `leave` or, where `nofx` offers it, `open_no_fx`. */
+  verify?: { extras: string[]; listed: boolean; unreadable?: boolean; nofx?: boolean } | null;
   /** This client joined without effects (view-only, every FX chain stripped). */
   nofx?: boolean;
   /** Progressive join: the project is open but still being received (media

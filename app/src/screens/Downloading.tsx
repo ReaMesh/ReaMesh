@@ -668,16 +668,26 @@ export function Downloading({
               ))}
             </PluginBox>
           )}
-          <DialogFooter>
+          <DialogFooter className="flex-wrap">
+            {state.verify?.nofx && (
+              <Hint label={t("joinNoFxHint")}>
+                <Button
+                  data-default
+                  className="basis-full!"
+                  onClick={() => send({ cmd: "open_no_fx" }, port ?? undefined)}
+                >
+                  {t("verifyNoFx")}
+                </Button>
+              </Hint>
+            )}
             <Button
               variant="secondary"
+              data-default={!state.verify?.nofx || undefined}
               onClick={() => send({ cmd: "leave" }, port ?? undefined)}
             >
               {t("cancel")}
             </Button>
-            <Button
-              onClick={() => send({ cmd: "open_confirm" }, port ?? undefined)}
-            >
+            <Button variant="secondary" onClick={() => send({ cmd: "open_confirm" }, port ?? undefined)}>
               {t("verifyContinue")}
             </Button>
           </DialogFooter>
