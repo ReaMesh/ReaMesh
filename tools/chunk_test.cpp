@@ -2875,6 +2875,186 @@ int main() {
     fk::open.clear();
   }
 
+  // A gesture under way while somebody else's edit arrives: what the user has changed
+  // and the edit didn't stays unsent, and everything else is the new baseline.
+  {
+    // Every field of a changeset can be taken over by its name.
+    TrackState full;
+    full.index = 3, full.name = "Bass", full.vol = 0.5, full.pan = -1, full.fxen = !full.fxen;
+    full.width = 0.25, full.panmode = 5, full.dualpanl = 0.1, full.dualpanr = 0.2, full.panlaw = 0.7;
+    full.panlawflags = 3, full.phase = !full.phase, full.solodefeat = !full.solodefeat, full.nchan = 8;
+    full.color = 77, full.folderdepth = 1, full.mainsend = !full.mainsend, full.mainsendoffs = 2;
+    full.mainsendnch = 4, full.timebase = 1, full.playoffs = 0.3, full.playoffsflag = 1;
+    full.freemode = 2, full.numlanes = 3, full.lanesettings = 9, full.lanenames = "a\tb";
+    full.laneplays = "101", full.fxchain = "<FXCHAIN\n>\n", full.recfx = "<FXCHAIN_REC\n>\n";
+    full.env = "<VOLENV2\n>\n", full.recv = "AUXRECV x\n", full.group = "GROUP_FLAGS 1\n";
+    full.lock = "LOCK 1\n";
+    const json all = trackToJson(full), none = trackToJson(TrackState{});
+    TrackState copy;
+    for (const auto& [field, value] : all.items()) {
+      if (field == "present") continue;
+      assert(none[field] != value);
+      takeField(copy, full, field);
+      assert(trackToJson(copy)[field] == value);
+    }
+    assert(trackToJson(copy) == all);
+    ProjectState pf{"t", "m", "n", "ti", "a", "g", "1 0"}, pc;
+    const json project = projectToJson(pf);
+    for (const auto& [field, value] : project.items()) takeField(pc, pf, field);
+    assert(projectToJson(pc) == project);
+
+    const auto track = [](int index, double vol, double pan) {
+      TrackState t;
+      t.index = index, t.vol = vol, t.pan = pan;
+      return t;
+    };
+    const auto item = [](const char* tr, int pos) {
+      return ItemState{tr, "<ITEM\nPOSITION " + std::to_string(pos) + "\n>\n"};
+    };
+    Snapshot old;
+    old.tracks = {{"A", track(0, 1, 0)}, {"B", track(1, 1, 0)}};
+    old.items = {{"i1", item("A", 1)}, {"i2", item("A", 2)}, {"i3", item("B", 3)}};
+    // As `mine` is in REAPER right before the write, and `now` right after it.
+    const auto unsentIn = [&](const Snapshot& mine) {
+      const std::string cs = diffSnapshots(old, mine);
+      return cs.empty() ? json::object() : json::parse(cs);
+    };
+    const auto left = [](const Snapshot& base, const Snapshot& now) {
+      const std::string cs = diffSnapshots(base, now);
+      return cs.empty() ? json::object() : json::parse(cs);
+    };
+
+    // Another item was edited, and a tempo change moved a third one along.
+    Snapshot mine = old, base;
+    mine.items["i1"] = item("A", 10);
+    Snapshot now = mine;
+    now.items["i2"] = item("A", 20), now.items["i3"] = item("B", 4);
+    base = now;
+    base.itemPrints["i1"] = {};
+    Written w;
+    noteWritten(json{{"items", {{"i2", {{"chunk", "x"}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert(base.items["i1"] == old.items["i1"] && !base.itemPrints.count("i1"));
+    assert(base.items["i2"] == now.items["i2"] && base.items["i3"] == now.items["i3"]);
+    assert((w.unsent == std::unordered_set<std::string>{"i1"}));
+    json go = left(base, now);  // what goes out once the button is up
+    assert(go.size() == 1 && go["items"].size() == 1 && go["items"].contains("i1"));
+
+    // The same item: theirs is the baseline, and nothing is left to send.
+    now = mine, now.items["i1"] = item("A", 5);
+    base = now;
+    w = Written{};
+    noteWritten(json{{"items", {{"i1", {{"chunk", "x"}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert(left(base, now).empty() && w.unsent.empty());
+    // They only moved it to another track, or edited it where it was: the drag isn't
+    // part of what they left either way.
+    now = mine, now.items["i1"].track = "B";
+    base = now;
+    w = Written{};
+    noteWritten(json{{"items", {{"i1", {{"track", "B"}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert(base.items["i1"] == item("B", 1));
+    mine = old, mine.items["i1"].track = "B";
+    now = mine, now.items["i1"] = item("B", 5);
+    base = now;
+    w = Written{};
+    noteWritten(json{{"items", {{"i1", {{"chunk", "x"}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert(base.items["i1"] == item("A", 5));
+    mine = old, mine.items["i1"] = item("A", 10);
+    // It still waits for its media: what is in the project isn't theirs yet.
+    g_deferredItems.push_back({});
+    g_deferredItems.back().guid = "i1";
+    base = mine;
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert(base.items["i1"] == old.items["i1"]);
+    g_deferredItems.clear();
+
+    // The same track, another field; a new track above it only gives it a new number.
+    mine = old, mine.tracks["B"].vol = 0.5;
+    now = mine, now.tracks["B"].pan = -1;
+    now.tracks["N"] = track(0, 1, 0), now.tracks["A"].index = 1, now.tracks["B"].index = 2;
+    base = now;
+    w = Written{};
+    noteWritten(json{{"tracks", {{"B", {{"pan", -1.0}}}, {"N", {{"present", true}, {"index", 0}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    go = left(base, now);
+    assert((go == json{{"tracks", {{"B", {{"vol", 0.5}}}}}}));
+    // The same field.
+    now = mine, now.tracks["B"].vol = 0.25;
+    base = now;
+    w = Written{};
+    noteWritten(json{{"tracks", {{"B", {{"vol", 0.25}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert(left(base, now).empty());
+
+    // New and deleted ones of the user's.
+    mine = old, mine.items["new"] = item("B", 9), mine.items.erase("i2");
+    now = mine, now.items["i3"] = item("B", 30);
+    base = now;
+    w = Written{};
+    noteWritten(json{{"items", {{"i3", {{"chunk", "x"}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    go = left(base, now);
+    assert(go["items"].size() == 2 && go["items"]["new"]["present"] == true);
+    assert(go["items"]["i2"]["present"] == false);
+    // Theirs is gone: an item that was only being dragged stays gone with its track.
+    mine = old, mine.items["i3"] = item("B", 8);
+    now = mine, now.items.erase("i3"), now.tracks.erase("B");
+    base = now;
+    w = Written{};
+    noteWritten(json{{"tracks", {{"B", {{"present", false}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert(left(base, now).empty());
+
+    // The project's fields one by one.
+    mine = old, mine.project.markers = "mine", mine.project.tempo = "mine";
+    now = mine, now.project.tempo = "theirs";
+    base = now;
+    w = Written{};
+    noteWritten(json{{"project", {{"project", {{"tempo", "theirs"}}}}}}, w);
+    keepUnsent(old, unsentIn(mine), w, base);
+    assert((left(base, now) == json{{"project", {{"project", {{"markers", "mine"}}}}}}));
+
+    // Only painted: the drag stays unsent, the paint doesn't go out with it.
+    const std::string plain = "<ITEM\nPOSITION 1\nLOCK 0\nSEL 0\n<SOURCE WAVE\nCOLOR 5 B\n>\n>\n";
+    const std::string grey = "<ITEM\nPOSITION 7\nLOCK 0\nCOLOR 99 B\n<SOURCE WAVE\nCOLOR 5 B\n>\n>\n";
+    assert(withItemColorOf(plain, grey) ==
+           "<ITEM\nPOSITION 1\nLOCK 0\nCOLOR 99 B\nSEL 0\n<SOURCE WAVE\nCOLOR 5 B\n>\n>\n");
+    assert(withItemColorOf(withItemColorOf(plain, grey), plain) == plain);
+    assert(withItemColorOf(plain, plain) == plain && withItemColorOf(grey, grey) == grey);
+    assert(withItemColorOf("<ITEM\n>\n", grey) == "<ITEM\nCOLOR 99 B\n>\n");
+
+    // The order of the tracks is theirs only when they reordered some.
+    g_gestureTicks = kGestureTail;
+    const auto contestedBy = [&](const json& changeset, const Snapshot& after, const Snapshot& before) {
+      g_contested.clear();
+      g_snapshot = after;
+      Written written;
+      noteWritten(changeset, written);
+      noteContested(old, unsentIn(before), written);
+      std::map<std::string, bool> out;
+      for (const auto& [key, c] : g_contested) out[key] = c.undone;
+      return out;
+    };
+    using Keys = std::map<std::string, bool>;
+    now = old, now.tracks["N"] = track(0, 1, 0), now.tracks["A"].index = 1, now.tracks["B"].index = 2;
+    assert((contestedBy(json{{"tracks", {{"N", {{"present", true}, {"index", 0}}}, {"A", {{"index", 1}}}, {"B", {{"index", 2}}}}}},
+                        now, old) == Keys{{"tracks/N", false}}));
+    now = old, now.tracks["A"].index = 1, now.tracks["B"].index = 0;
+    assert(contestedBy(json{{"tracks", {{"A", {{"index", 1}}}, {"B", {{"index", 0}}}}}}, now, old).count("order/"));
+    // Whether it took something of the user's with it.
+    mine = old, mine.items["i1"] = item("A", 10);
+    now = old, now.items["i1"] = item("A", 5);
+    assert((contestedBy(json{{"items", {{"i1", {{"chunk", "x"}}}}}}, now, mine) == Keys{{"items/i1", true}}));
+    assert((contestedBy(json{{"items", {{"i1", {{"chunk", "x"}}}}}}, now, old) == Keys{{"items/i1", false}}));
+    // Without a gesture nobody is in anybody's way.
+    g_gestureTicks = 0;
+    assert(contestedBy(json{{"items", {{"i1", {{"chunk", "x"}}}}}}, now, mine).empty());
+    g_snapshot = Snapshot{};
+  }
+
   printf("chunk_test: all assertions passed\n");
   return 0;
 }

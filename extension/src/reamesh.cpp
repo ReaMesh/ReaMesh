@@ -2214,6 +2214,49 @@ static bool itemChunkHasColor(const std::string& chunk) {
   return false;
 }
 
+// `chunk` with the item colour `like` has, or with none: both are chunks of the
+// same item, and everything else about it stays as it is in `chunk`.
+static std::string withItemColorOf(const std::string& chunk, const std::string& like) {
+  // The top-level lines, up to the first nested block: the colour is among them.
+  const auto head = [](const std::string& text) {
+    std::vector<std::string_view> lines;
+    for (size_t pos = 0; pos < text.size();) {
+      size_t eol = text.find('\n', pos);
+      if (eol == std::string::npos) eol = text.size();
+      const std::string_view line(text.data() + pos, eol - pos);
+      if (const std::string_view t = ltrim(line);
+          !lines.empty() && !t.empty() && (t.front() == '<' || t.front() == '>'))
+        break;
+      lines.push_back(line);
+      pos = eol + 1;
+    }
+    return lines;
+  };
+  const auto isColor = [](std::string_view line) { return ltrim(line).rfind("COLOR ", 0) == 0; };
+  const auto word = [](std::string_view line) {
+    const std::string_view t = ltrim(line);
+    return t.substr(0, t.find(' '));
+  };
+  const std::vector<std::string_view> mine = head(chunk), theirs = head(like);
+  const auto color = std::find_if(theirs.begin(), theirs.end(), isColor);
+  // Where REAPER writes it: after the same line as in `like`.
+  const std::string_view after =
+      color == theirs.end() || color == theirs.begin() ? std::string_view() : word(*(color - 1));
+  std::string out;
+  size_t used = 0;
+  bool put = color == theirs.end();
+  for (size_t i = 0; i < mine.size(); ++i) {
+    used += mine[i].size() + 1;
+    if (!isColor(mine[i])) out.append(mine[i]).push_back('\n');
+    if (!put && (word(mine[i]) == after || i + 1 == mine.size())) {
+      out.append(*color).push_back('\n');
+      put = true;
+    }
+  }
+  if (used < chunk.size()) out.append(chunk, used, std::string::npos);
+  return out;
+}
+
 static bool chunkHasEmptySource(const std::string& chunk) {
   size_t pos = 0;
   while (pos < chunk.size()) {
@@ -3487,6 +3530,12 @@ struct Written {
   std::unordered_set<std::string> tracks;       // any field written
   std::unordered_set<std::string> chunkTracks;  // the track chunk rewritten (its items too)
   std::unordered_set<std::string> items;
+  // What came from somebody else: "tracks/<guid>", "items/<guid>" or
+  // "project/project" -> the fields.
+  std::map<std::string, std::set<std::string>> fields;
+  bool tint = false;  // nothing but the colour of `items`, on this screen only
+  // Items with a change of the user's own that is still to be sent (keepUnsent).
+  std::unordered_set<std::string> unsent;
 };
 
 // Besides a changed pointer, print, owning track or track index, what makes
@@ -3613,6 +3662,65 @@ static json trackToJson(const TrackState& ts) {
               {"recv", ts.recv},
               {"group", ts.group},
               {"lock", ts.lock}};
+}
+
+// Take over one field, by its name in a changeset.
+static void takeField(TrackState& to, const TrackState& from, std::string_view field) {
+  const auto take = [&](std::string_view name, auto TrackState::*member) {
+    if (field == name) to.*member = from.*member;
+  };
+  take("index", &TrackState::index);
+  take("name", &TrackState::name);
+  take("vol", &TrackState::vol);
+  take("pan", &TrackState::pan);
+  take("fxen", &TrackState::fxen);
+  take("width", &TrackState::width);
+  take("panmode", &TrackState::panmode);
+  take("dualpanl", &TrackState::dualpanl);
+  take("dualpanr", &TrackState::dualpanr);
+  take("panlaw", &TrackState::panlaw);
+  take("panlawflags", &TrackState::panlawflags);
+  take("phase", &TrackState::phase);
+  take("solodefeat", &TrackState::solodefeat);
+  take("nchan", &TrackState::nchan);
+  take("color", &TrackState::color);
+  take("folderdepth", &TrackState::folderdepth);
+  take("mainsend", &TrackState::mainsend);
+  take("mainsendoffs", &TrackState::mainsendoffs);
+  take("mainsendnch", &TrackState::mainsendnch);
+  take("timebase", &TrackState::timebase);
+  take("playoffs", &TrackState::playoffs);
+  take("playoffsflag", &TrackState::playoffsflag);
+  take("freemode", &TrackState::freemode);
+  take("numlanes", &TrackState::numlanes);
+  take("lanesettings", &TrackState::lanesettings);
+  take("lanenames", &TrackState::lanenames);
+  take("laneplays", &TrackState::laneplays);
+  take("fxchain", &TrackState::fxchain);
+  take("recfx", &TrackState::recfx);
+  take("env", &TrackState::env);
+  take("recv", &TrackState::recv);
+  take("group", &TrackState::group);
+  take("lock", &TrackState::lock);
+}
+
+static void takeField(ProjectState& to, const ProjectState& from, std::string_view field) {
+  const auto take = [&](std::string_view name, auto ProjectState::*member) {
+    if (field == name) to.*member = from.*member;
+  };
+  take("tempo", &ProjectState::tempo);
+  take("markers", &ProjectState::markers);
+  take("notes", &ProjectState::notes);
+  take("title", &ProjectState::title);
+  take("author", &ProjectState::author);
+  take("groupnames", &ProjectState::groupnames);
+  take("timebase", &ProjectState::timebase);
+}
+
+static json projectToJson(const ProjectState& p) {
+  return json{{"tempo", p.tempo},   {"markers", p.markers},       {"notes", p.notes},
+              {"title", p.title},   {"author", p.author},         {"groupnames", p.groupnames},
+              {"timebase", p.timebase}};
 }
 
 // Minimal changeset: full field set for new entities, changed fields only for
@@ -4191,7 +4299,9 @@ static void revertLockedItemEdits(Snapshot& snap);
 static void pinLivePreviews(Snapshot& snap);
 static void liveArrived(const std::string& trackGuid, const json& fields);
 static std::set<std::string> lockedItemsByOthers();
+static void restoreItem(const std::string& guid, const ItemState& base);
 // Defined below, after applyChangeset.
+static void revertContested(Snapshot& snap);
 static void revertWhileLoading(const json& changeset, const Snapshot& base);
 static void writeBack(const json& changeset);
 // Notes that are on an item stay with it through an edit (note_data.h).
@@ -4216,6 +4326,20 @@ struct RemoteEdit {
 };
 // "tracks/<guid>", "items/<guid>" or "project/project" -> field -> its last remote write.
 static std::map<std::string, std::map<std::string, RemoteEdit>> g_remoteEdits;
+
+// What others changed while the user was in the middle of a drag, a fader move or
+// the like (see "a gesture and other people's edits"). Keyed like g_remoteEdits,
+// plus "order/" for the order of the tracks.
+struct Contested {
+  std::set<std::string> fields;
+  std::string by;       // who, as far as known
+  int asks = 30;        // how often to look for that name again
+  bool undone = false;  // the user's own change to it is gone
+  bool told = false;
+};
+static std::map<std::string, Contested> g_contested;
+static long g_contestedReverts = 0;  // how often the user was told
+
 static bool g_undoPressed = false;  // Undo or Redo ran since the last capture
 static bool g_captureAll = false;   // the next capture reads everything
 
@@ -4231,10 +4355,7 @@ static json snapshotEntity(const std::string& section, const std::string& id) {
                ? json{{"present", false}}
                : json{{"present", true}, {"track", i->second.track}, {"chunk", i->second.chunk}};
   }
-  const ProjectState& p = g_snapshot.project;
-  return json{{"tempo", p.tempo},   {"markers", p.markers},       {"notes", p.notes},
-              {"title", p.title},   {"author", p.author},         {"groupnames", p.groupnames},
-              {"timebase", p.timebase}};
+  return projectToJson(g_snapshot.project);
 }
 
 static json snapshotOf(const Written& w) {
@@ -4525,6 +4646,10 @@ static void verifyIncrementalCapture(const Snapshot& snap, const CaptureCounts& 
   fprintf(stderr, "[reamesh] capture verify: %d reused object(s) stale%s\n", n, missed.c_str());
 }
 
+static bool contested(const char* section, const std::string& id) {
+  return !g_contested.empty() && g_contested.count(std::string(section) + "/" + id) > 0;
+}
+
 // A sweep step (see captureLocalChanges): the change counter has not moved
 // since the last capture, so all that is owed is the re-read of one bucket.
 // A whole incremental snapshot would cost more in per-object bookkeeping than
@@ -4546,7 +4671,7 @@ static std::optional<std::string> captureSweepStep(unsigned bucket, CaptureCount
   for (int i = 0; i < n; ++i) {
     MediaTrack* tr = GetTrack(nullptr, i);
     const std::string guid = trackGuid(tr);
-    if (sweepBucketOf(guid) == bucket) {
+    if (sweepBucketOf(guid) == bucket && !contested("tracks", guid)) {
       auto b = g_snapshot.tracks.find(guid);
       if (b != g_snapshot.tracks.end() && b->second.index == i) {
         TrackState ts = trackScalars(tr, i);
@@ -4562,7 +4687,12 @@ static std::optional<std::string> captureSweepStep(unsigned bucket, CaptureCount
       const std::string ig = itemGuidCached(item);
       const bool pinned = lockPinned.count(ig) > 0;
       if (!pinned && (sweepBucketOf(ig) != bucket || g_placeholders.count(ig))) continue;
-      if (!g_snapshot.items.count(ig)) continue;  // not baselined: not a sweep's business
+      const auto base = g_snapshot.items.find(ig);
+      if (base == g_snapshot.items.end()) continue;  // not baselined: not a sweep's business
+      if (contested("items", ig)) {  // the end of the gesture settles these
+        if (pinned) fresh.items[ig] = base->second;  // it is there, not deleted
+        continue;
+      }
       fresh.items[ig] = readItem(item, guid, mediaDirs);
       fresh.itemPrints[ig] = {item, itemPrint(item, unusedHint)};
       ++counts.read;
@@ -4768,11 +4898,13 @@ static void captureLocalChanges(bool force) {
         snap.items.erase(it);
     }
 
+    pinLivePreviews(snap);
+    // Then what others changed while the user was still dragging: theirs stays.
+    revertContested(snap);
     // Items locked by another peer are read-only locally. Restore their synced
     // state without proposing the edit. Keeping the authoritative baseline
     // also prevents the local lock tint from entering the diff.
     revertLockedItemEdits(snap);
-    pinLivePreviews(snap);
     pinPlaceholderItems(snap);
     // Whatever was just pinned to (or reverted to) the baseline no longer
     // matches the print taken from REAPER: drop those prints, so the next
@@ -4781,6 +4913,11 @@ static void captureLocalChanges(bool force) {
     for (const std::string& guid : g_placeholders) snap.itemPrints.erase(guid);
     for (const auto& [guid, tint] : g_itemTints) snap.itemPrints.erase(guid);
     for (const std::string& guid : lockedItemsByOthers()) snap.itemPrints.erase(guid);
+    for (const auto& [key, c] : g_contested) {
+      const std::string id = key.substr(key.find('/') + 1);
+      snap.itemPrints.erase(id);
+      snap.trackPrints.erase(id);
+    }
 
     // Reused items are copies of g_snapshot's own entries; the pinning above
     // only ever sets an item back to its g_snapshot entry, so they still are.
@@ -5219,7 +5356,7 @@ static void applyItem(const std::string& guid, const json& fields, bool freshMed
 // kept per applyChangeset and loaded lazily: a bootstrap apply touches
 // hundreds of entities but almost never needs a holder name for any of them.
 struct LockHolders {
-  json locks;
+  std::unordered_map<std::string, std::string> holders;  // "section/id" -> peer id
   json peers;
   bool loaded = false;
 
@@ -5227,14 +5364,15 @@ struct LockHolders {
     if (!g_handle) return "";
     if (!loaded) {
       loaded = true;
-      locks = handleJson(reamesh_locked_entities, json::array());
+      const json locks = handleJson(reamesh_locked_entities, json::array());
+      if (locks.is_array())
+        for (const auto& e : locks)
+          if (e.is_object())
+            holders.emplace(jsonStr(e, "section") + "/" + jsonStr(e, "id"), jsonStr(e, "holder"));
       peers = handleJson(reamesh_peers, json::array());
     }
-    if (!locks.is_array()) return "";
-    for (const auto& e : locks)
-      if (e.is_object() && jsonStr(e, "section") == section && jsonStr(e, "id") == id)
-        return peerNameById(peers, jsonStr(e, "holder"));
-    return "";
+    const auto holder = holders.find(std::string(section) + "/" + id);
+    return holder == holders.end() ? "" : peerNameById(peers, holder->second);
   }
 };
 
@@ -5656,11 +5794,14 @@ static void applyChangeset(const json& changeset) {
 
       if (mergeIntoParkedItem(guid, fields)) continue;
       const bool moveOnly = !fields.contains("chunk") && jsonBool(fields, "present", true);
-      // An item that leaves a track deleted above went down with it, and a move
-      // travels without the chunk: bring it back from the last synced state.
-      if (moveOnly && !findItemByGuid(guid))
-        if (auto base = g_snapshot.items.find(guid); base != g_snapshot.items.end())
-          fields["chunk"] = base->second.chunk;
+      // An item that leaves a track deleted above went down with it (or the user is
+      // about to delete it), and an edit names only what it changed: bring it back
+      // from the last synced state.
+      if (jsonBool(fields, "present", true) && !findItemByGuid(guid))
+        if (auto base = g_snapshot.items.find(guid); base != g_snapshot.items.end()) {
+          if (moveOnly) fields["chunk"] = base->second.chunk;
+          if (!fields.contains("track")) fields["track"] = base->second.track;
+        }
       std::vector<std::string> missing = missingMediaIn(fields);
       // One already in the project without these very files (collectReadyItems gave
       // up on them) takes its next versions at once.
@@ -5752,6 +5893,7 @@ static void noteWritten(const json& changeset, Written& w) {
       w.tracks.insert(it.key());
       const json& f = it.value();
       if (!f.is_object()) continue;
+      for (const auto& [field, value] : f.items()) w.fields["tracks/" + it.key()].insert(field);
       for (const char* k : {"present", "fxchain", "recfx", "env", "group", "lock", "recv"})
         if (f.contains(k)) {
           w.chunkTracks.insert(it.key());
@@ -5759,7 +5901,365 @@ static void noteWritten(const json& changeset, Written& w) {
         }
     }
   if (auto i = changeset.find("items"); i != changeset.end() && i->is_object())
-    for (auto it = i->begin(); it != i->end(); ++it) w.items.insert(it.key());
+    for (auto it = i->begin(); it != i->end(); ++it) {
+      w.items.insert(it.key());
+      if (!it.value().is_object()) continue;
+      for (const auto& [field, value] : it.value().items()) w.fields["items/" + it.key()].insert(field);
+    }
+  if (auto p = changeset.find("project"); p != changeset.end() && p->is_object())
+    if (auto f = p->find("project"); f != p->end() && f->is_object())
+      for (const auto& [field, value] : f->items()) w.fields["project/project"].insert(field);
+}
+
+// ---------- a gesture and other people's edits ----------
+//
+// While the mouse button is down REAPER already has in the project what a drag, a
+// fader or a knob changes, but it counts it as an edit only once the button is let
+// go, so no capture has seen it yet. A remote write that comes in between must
+// neither swallow it nor be overwritten by it:
+//  - what the user changed and the write did not keeps its old baseline entry
+//    (keepUnsent), so there still is a difference to send when the button goes up;
+//  - what the write did change belongs to whoever wrote it, however long the gesture
+//    goes on. If it is different once the button is up, it is put back and nothing is
+//    sent (revertContested). Until then the editing lock would have lapsed.
+
+// How many ticks a gesture goes on after the button went up: a script that works
+// with the mouse finishes its edit a moment later.
+static constexpr int kGestureTail = 15;
+static int g_gestureTicks = 0;  // > 0: in a gesture
+
+// Whether the item's new version still waits for its media (applyChangeset parked it).
+static bool waitsForMedia(const std::string& guid) {
+  return std::any_of(g_deferredItems.begin(), g_deferredItems.end(),
+                     [&](const DeferredItem& d) { return d.guid == guid && !d.applied; });
+}
+
+// What the user has changed in the gesture under way and not sent, as a changeset.
+// Asked right before a remote write: afterwards it couldn't be told apart from what
+// the write brought along.
+static json unsentEdits() {
+  json none = json::object();
+  if (g_gestureTicks == 0 || g_noFx || g_snapshot.tracks.empty()) return none;
+  if (g_mode != Mode::Hosting && !(g_mode == Mode::ClientActive && g_bootstrapSynced)) return none;
+  Snapshot now;
+  CaptureCounts counts;
+  const bool selective = !g_snapshot.trackPrints.empty() && projectWantsPrints();
+  if (selective) {
+    std::unordered_set<const void*> hints;
+    collectEditHints(hints);
+    ReuseRules rules;
+    rules.hints = &hints;
+    rules.printHints = true;
+    now = snapshotProjectReusing(g_snapshot, rules, counts);
+  } else {
+    now = snapshotProject(/*withPrints=*/false);
+  }
+  pinLivePreviews(now);
+  pinPlaceholderItems(now);
+  const std::string cs =
+      diffSnapshots(g_snapshot, now, selective ? &counts.reusedItems : nullptr);
+  json out = cs.empty() ? none : json::parse(cs, nullptr, false);
+  return out.is_object() ? out : none;
+}
+
+// `now` was read after a remote write (`w`), `old` is the baseline from before it:
+// give whatever the user changed (`unsent`) and the write didn't its old entry back.
+static void keepUnsent(const Snapshot& old, const json& unsent, Written& w, Snapshot& now) {
+  const auto written = [&](const std::string& key, const std::string& field) {
+    const auto f = w.fields.find(key);
+    return f != w.fields.end() && f->second.count(field) > 0;
+  };
+  // A track that came, went or moved gives the others new numbers.
+  bool renumbered = false;
+  for (const auto& [key, fields] : w.fields)
+    if (key.rfind("tracks/", 0) == 0 && (fields.count("present") || fields.count("index")))
+      renumbered = true;
+  if (const auto tracks = unsent.find("tracks"); tracks != unsent.end())
+    for (const auto& [guid, fields] : tracks->items()) {
+      const std::string key = "tracks/" + guid;
+      const auto o = old.tracks.find(guid);
+      const auto n = now.tracks.find(guid);
+      if (o == old.tracks.end()) {  // a new one of the user's
+        if (written(key, "present")) continue;
+        now.tracks.erase(guid);
+      } else if (!jsonBool(fields, "present", true)) {  // deleted
+        if (n == now.tracks.end() && !written(key, "present")) now.tracks[guid] = o->second;
+      } else if (n != now.tracks.end()) {
+        for (const auto& [field, value] : fields.items())
+          if (!written(key, field) && !(renumbered && field == "index"))
+            takeField(n->second, o->second, field);
+      }
+      now.trackPrints.erase(guid);
+    }
+  if (const auto items = unsent.find("items"); items != unsent.end())
+    for (const auto& [guid, fields] : items->items()) {
+      const std::string key = "items/" + guid;
+      const bool put = w.items.count(guid) && !w.tint && !waitsForMedia(guid);
+      // Its position and its track are two things: somebody may have changed the one
+      // while the user drags the other.
+      if (put && (written(key, "chunk") == written(key, "track") || written(key, "present"))) continue;
+      const auto o = old.items.find(guid);
+      const auto n = now.items.find(guid);
+      if (o == old.items.end()) {
+        now.items.erase(guid);
+      } else if (n == now.items.end()) {
+        // Deleted by the user; anything else went down with its track.
+        if (jsonBool(fields, "present", true)) continue;
+        now.items[guid] = o->second;
+      } else {
+        ItemState kept = o->second;
+        if (w.tint && w.items.count(guid)) kept.chunk = withItemColorOf(kept.chunk, n->second.chunk);
+        if (put && written(key, "chunk")) kept.chunk = n->second.chunk;
+        if (put && written(key, "track")) kept.track = n->second.track;
+        n->second = std::move(kept);
+      }
+      now.itemPrints.erase(guid);
+      if (!put) w.unsent.insert(guid);
+    }
+  if (const auto project = unsent.find("project"); project != unsent.end())
+    if (const auto p = project->find("project"); p != project->end())
+      for (const auto& [field, value] : p->items())
+        if (!written("project/project", field)) takeField(now.project, old.project, field);
+}
+
+// The tracks both snapshots have, in the order they are in in `s`.
+static std::vector<std::string> sharedOrder(const Snapshot& s, const Snapshot& other) {
+  std::vector<std::pair<int, std::string>> order;
+  for (const auto& [guid, ts] : s.tracks)
+    if (other.tracks.count(guid)) order.emplace_back(ts.index, guid);
+  std::sort(order.begin(), order.end());
+  std::vector<std::string> out;
+  for (auto& [index, guid] : order) out.push_back(std::move(guid));
+  return out;
+}
+
+// A plugin's state can read back differently each time (a meter keeps its display in
+// it), which is no change of anybody's.
+static bool samePlugins(const std::string& a, const std::string& b) {
+  return stripFxBlocks(a, /*takeFxOnly=*/true) == stripFxBlocks(b, /*takeFxOnly=*/true);
+}
+
+// Whether `fields` of an object are in the baseline as they were in `old`.
+static bool writeChangedNothing(const Snapshot& old, const std::string& section, const std::string& id,
+                                const std::set<std::string>& fields) {
+  json was, is;
+  if (section == "items") {
+    const auto o = old.items.find(id);
+    const auto n = g_snapshot.items.find(id);
+    if (o == old.items.end() || n == g_snapshot.items.end()) return false;
+    return o->second == n->second && !waitsForMedia(id);
+  }
+  if (section == "tracks") {
+    const auto o = old.tracks.find(id);
+    const auto n = g_snapshot.tracks.find(id);
+    if (o == old.tracks.end() || n == g_snapshot.tracks.end()) return false;
+    was = trackToJson(o->second);
+    is = trackToJson(n->second);
+  } else {
+    was = projectToJson(old.project);
+    is = projectToJson(g_snapshot.project);
+  }
+  return std::all_of(fields.begin(), fields.end(), [&](const std::string& field) {
+    return field == "index" || field == "present" || was.value(field, json()) == is.value(field, json());
+  });
+}
+
+// Remember what a remote write changed in the middle of the user's gesture. `old` is
+// the baseline from before it.
+static void noteContested(const Snapshot& old, const json& unsent, const Written& w) {
+  if (g_gestureTicks == 0 || g_noFx || w.tint) return;
+  LockHolders holders;
+  const auto note = [&](const std::string& key, const char* section, const std::string& id) -> Contested& {
+    Contested& c = g_contested[key];
+    if (const std::string by = holders.name(section, id); !by.empty()) c.by = by;
+    return c;
+  };
+  for (const auto& [key, fields] : w.fields) {
+    // The number of a track alone says nothing, see below.
+    if (fields.size() == fields.count("index")) continue;
+    const std::string section = key.substr(0, key.find('/')), id = key.substr(section.size() + 1);
+    json mine = json::object();
+    if (const auto s = unsent.find(section); s != unsent.end()) mine = s->value(id, mine);
+    // The first state after a join names everything, changed or not.
+    if (mine.empty() && writeChangedNothing(old, section, id, fields)) continue;
+    Contested& c = note(key, section.c_str(), id);
+    if (section == "items") {  // goes back as a whole
+      const auto was = old.items.find(id);
+      if (!mine.empty() && (was == old.items.end() || !mine.contains("chunk") || mine.contains("track") ||
+                            !samePlugins(was->second.chunk, jsonStr(mine, "chunk"))))
+        c.undone = true;
+      continue;
+    }
+    for (const std::string& field : fields) {
+      if (field == "index") continue;
+      c.fields.insert(field);
+      if (mine.contains(field) && field != "fxchain" && field != "recfx") c.undone = true;
+    }
+  }
+  if (sharedOrder(old, g_snapshot) == sharedOrder(g_snapshot, old)) return;
+  for (const auto& [key, fields] : w.fields)
+    if (key.rfind("tracks/", 0) == 0 && fields.count("index"))
+      note("order/", "tracks", key.substr(7)).fields.insert("index");
+}
+
+// Tell the user, once a gesture, whose change stayed instead of theirs.
+static void tellContested(const std::string& key, Contested& c) {
+  if (std::exchange(c.told, true)) return;
+  ++g_contestedReverts;
+  std::string track;
+  if (key.rfind("tracks/", 0) == 0) track = trackNameByGuid(key.substr(7));
+  json params = json::object();
+  if (!track.empty()) params["track"] = track;
+  if (!c.by.empty()) params["by"] = c.by;
+  activityEvent("edit_locked", params,
+                c.by.empty() ? "your edit" + (track.empty() ? "" : " to " + track) + " snapped back"
+                             : c.by + " is editing " + (track.empty() ? "this" : track));
+}
+
+// Put what others changed during the gesture back to how they left it, where `snap`
+// (just read) says it is different now, and correct `snap` accordingly.
+static void revertContested(Snapshot& snap) {
+  if (g_contested.empty()) return;
+  const bool settled = GetProjectStateChangeCount(nullptr) == g_lastChangeCount;
+  json back = json::object();
+  std::vector<std::string> items;
+  std::optional<ItemRun> reading(std::in_place);
+  for (auto& [key, c] : g_contested) {
+    const size_t slash = key.find('/');
+    const std::string section = key.substr(0, slash), id = key.substr(slash + 1);
+    bool differs = false;
+    if (section == "items") {
+      const auto base = g_snapshot.items.find(id);
+      const auto cur = snap.items.find(id);
+      const bool gone = base == g_snapshot.items.end(), here = cur != snap.items.end();
+      if (gone ? !here : here && cur->second == base->second) continue;
+      if (!gone && here && cur->second.track == base->second.track &&
+          samePlugins(cur->second.chunk, base->second.chunk)) {
+        MediaItem* it = findItemByGuid(id);
+        if (it && readItem(it, cur->second.track, mediaPathDirs()) != cur->second) {
+          cur->second = base->second;
+          continue;
+        }
+      }
+      if (gone)
+        snap.items.erase(cur);
+      else
+        snap.items[id] = base->second;
+      items.push_back(id);
+      differs = true;
+    } else if (section == "tracks") {
+      const auto base = g_snapshot.tracks.find(id);
+      const auto cur = snap.tracks.find(id);
+      if (cur == snap.tracks.end()) continue;  // deleting it is another matter
+      if (base == g_snapshot.tracks.end()) {
+        if (!c.fields.count("present")) continue;
+        back["tracks"][id] = json{{"present", false}};
+        snap.tracks.erase(cur);
+        differs = true;
+      } else {
+        const json want = trackToJson(base->second), have = trackToJson(cur->second);
+        TrackState again;
+        for (const std::string& field : c.fields) {
+          if (!want.contains(field) || want[field] == have[field]) continue;
+          takeField(cur->second, base->second, field);
+          if (field == "fxchain" || field == "recfx") {
+            if (MediaTrack* tr = findTrackByGuid(id)) readTrackChunkFields(tr, again);
+            if (trackToJson(again)[field] != have[field]) continue;
+          }
+          back["tracks"][id][field] = want[field];
+          differs = true;
+        }
+      }
+    } else if (section == "order") {
+      if (sharedOrder(snap, g_snapshot) == sharedOrder(g_snapshot, snap)) continue;
+      for (const auto& [guid, base] : g_snapshot.tracks)
+        if (auto cur = snap.tracks.find(guid); cur != snap.tracks.end()) {
+          back["tracks"][guid]["index"] = base.index;
+          cur->second.index = base.index;
+        }
+      differs = true;
+    } else {
+      const json want = projectToJson(g_snapshot.project), have = projectToJson(snap.project);
+      for (const std::string& field : c.fields) {
+        if (!want.contains(field) || want[field] == have[field]) continue;
+        takeField(snap.project, g_snapshot.project, field);
+        back["project"]["project"][field] = want[field];
+        differs = true;
+      }
+    }
+    if (differs) tellContested(key, c);
+  }
+  reading.reset();
+  if (back.empty() && items.empty()) return;
+  if (!back.empty()) writeBack(back);
+  g_applyingRemote = true;
+  {
+    const ItemRun run;
+    for (const std::string& guid : items) {
+      if (const auto base = g_snapshot.items.find(guid); base != g_snapshot.items.end())
+        restoreItem(guid, base->second);
+      else
+        applyItem(guid, json{{"present", false}});
+    }
+  }
+  UpdateArrange();
+  g_applyingRemote = false;
+  if (settled) g_lastChangeCount = GetProjectStateChangeCount(nullptr);
+}
+
+// The gesture is over. Whatever it left of others' changes has been captured and put
+// right, unless REAPER counted no edit (a drag broken off with Esc puts its items
+// back to where they were when it began).
+static void endGesture() {
+  if (g_contested.empty()) return;
+  Snapshot now;
+  const std::vector<std::string>& mediaDirs = mediaPathDirs();
+  const bool order = g_contested.count("order/") > 0;
+  for (int i = 0, n = CountTracks(nullptr); i < n; ++i) {
+    MediaTrack* tr = GetTrack(nullptr, i);
+    const std::string guid = trackGuid(tr);
+    const bool wanted = contested("tracks", guid);
+    if (!wanted && !order) continue;
+    TrackState ts = trackScalars(tr, i);
+    if (wanted) readTrackChunkFields(tr, ts);
+    now.tracks[guid] = std::move(ts);
+  }
+  {
+    const ItemRun run;
+    for (const auto& [key, c] : g_contested)
+      if (key.rfind("items/", 0) == 0)
+        if (MediaItem* it = findItemByGuid(key.substr(6)))
+          now.items[key.substr(6)] = readItem(it, trackGuid(GetMediaItem_Track(it)), mediaDirs);
+  }
+  if (g_contested.count("project/project")) captureProjectFields(now.project);
+  pinLivePreviews(now);
+  revertContested(now);
+  for (auto& [key, c] : g_contested)
+    if (c.undone) tellContested(key, c);
+  g_contested.clear();
+}
+
+// Every tick, before the capture.
+static void gestureTick() {
+  static bool wasHeld = false;
+  const bool held = cursor_overlay::mouseHeld();
+  if (held && !std::exchange(wasHeld, held)) {
+    flushLocalEdits();  // the end of the last one
+    endGesture();
+  }
+  wasHeld = held;
+  // The lock table can arrive after the edit it belongs to.
+  LockHolders holders;
+  for (auto& [key, c] : g_contested)
+    if (c.by.empty() && c.asks > 0 && --c.asks % 5 == 0) {
+      const size_t slash = key.find('/');
+      c.by = holders.name(key.substr(0, slash).c_str(), key.substr(slash + 1));
+    }
+  if (held)
+    g_gestureTicks = kGestureTail;
+  else if (g_gestureTicks > 0 && GetProjectStateChangeCount(nullptr) == g_lastChangeCount &&
+           --g_gestureTicks == 0)
+    endGesture();
 }
 
 // Re-baseline after a remote write (under g_applyingRemote), so the write is
@@ -5768,21 +6268,26 @@ static void noteWritten(const json& changeset, Written& w) {
 // re-read; every other object keeps its baseline entry. A full re-read would
 // also fold in a local edit the last incremental capture has not seen yet
 // (one only the bucket sweep would catch), and that edit would then never go
-// out. Null `written` (or no prints to trust) reads everything.
-static void rebaseline(const Written* written) {
-  const bool selective = written && !g_snapshot.tracks.empty() &&
+// out. Without prints to trust it reads everything. `unsent` (see unsentEdits) is
+// from right before the write, and stays unsent. Returns the baseline from before.
+static Snapshot rebaseline(Written& written, const json& unsent) {
+  const bool selective = !g_snapshot.tracks.empty() &&
                          !g_snapshot.trackPrints.empty() &&
                          (g_mode != Mode::ClientActive || g_bootstrapSynced) &&
                          projectWantsPrints();
+  Snapshot now;
   if (selective) {
     ReuseRules rules;
-    rules.written = written;
+    rules.written = &written;
     CaptureCounts counts;
-    g_snapshot = snapshotProjectReusing(g_snapshot, rules, counts);
+    now = snapshotProjectReusing(g_snapshot, rules, counts);
   } else {
-    g_snapshot = snapshotProject();
+    now = snapshotProject();
   }
+  keepUnsent(g_snapshot, unsent, written, now);
+  std::swap(g_snapshot, now);
   g_lastChangeCount = GetProjectStateChangeCount(nullptr);
+  return now;
 }
 
 // REAPER doesn't count what the API writes as a change, so it would close the
@@ -5793,11 +6298,12 @@ static void markUnsaved() {
 }
 
 // What every remote write ends with (still under g_applyingRemote).
-static void absorbRemoteWrite(const Written& written) {
+static void absorbRemoteWrite(Written& written, const json& unsent) {
   markUnsaved();
   const json before = snapshotOf(written);  // the baseline is still the old one
-  rebaseline(&written);
+  const Snapshot old = rebaseline(written, unsent);
   noteRemoteEdits(before, written);
+  noteContested(old, unsent, written);
   absorbTies(written);
 }
 
@@ -5810,6 +6316,7 @@ static void applyRemoteChanges() {
   json changesets = json::parse(payload, nullptr, /*allow_exceptions=*/false);
   if (!changesets.is_array() || changesets.empty()) return;
   flushLocalEdits();
+  const json unsent = unsentEdits();
 
   // Echo suppression: the setters below bump GetProjectStateChangeCount; with
   // the flag set and the re-baseline at the end, the capture loop never sees
@@ -5827,8 +6334,9 @@ static void applyRemoteChanges() {
     // drops that changeset, never unwinds through REAPER's timer.
     try {
       dropUnsafeMediaPaths(cs);
-      noteWritten(cs, written);
-      applyChangeset(sanitizeIncoming(cs, g_noFx, rep));
+      const json clean = sanitizeIncoming(cs, g_noFx, rep);
+      noteWritten(clean, written);
+      applyChangeset(clean);
     } catch (const std::exception& e) {
       logEvent("bad_changeset", {{"error", e.what()}},
                std::string("dropped a malformed incoming edit: ") + e.what());
@@ -5848,7 +6356,7 @@ static void applyRemoteChanges() {
   TrackList_AdjustWindows(false);
   UpdateArrange();
 
-  absorbRemoteWrite(written);
+  absorbRemoteWrite(written, unsent);
   // The owner's authoritative state has landed and is now our baseline; a
   // client may start proposing its own edits from here (see captureLocalChanges).
   if (g_mode == Mode::ClientActive) g_bootstrapSynced = true;
@@ -6008,6 +6516,7 @@ static void processDeferredItems() {
   std::vector<DeferredItem> ready = collectReadyItems();
   if (ready.empty()) return;
   flushLocalEdits();
+  const json unsent = unsentEdits();
   // One already in the project only loads its media: everything else about it may
   // have changed since it was parked.
   std::erase_if(ready, [](DeferredItem& d) {
@@ -6027,8 +6536,12 @@ static void processDeferredItems() {
   thawUI();
   UpdateArrange();
   Written written;
-  for (const DeferredItem& d : ready) written.items.insert(d.guid);
-  absorbRemoteWrite(written);
+  for (const DeferredItem& d : ready) {
+    written.items.insert(d.guid);
+    if (!d.applied)
+      for (const auto& [field, value] : d.fields.items()) written.fields["items/" + d.guid].insert(field);
+  }
+  absorbRemoteWrite(written, unsent);
   g_applyingRemote = false;
   // The media behind these items was just fetched, so it has no local peaks
   // yet: applyItem queued them for processPeakJobs, which builds the peaks and
@@ -6056,6 +6569,7 @@ static void processDeferredRecv() {
   // only ever show up through a remote apply, never between two timer ticks.
   if (now - g_lastRecvRetry < std::chrono::seconds(1)) return;
   flushLocalEdits();
+  const json unsent = unsentEdits();
   g_lastRecvRetry = now;
   bool changed = false;
   Written written;
@@ -6064,6 +6578,7 @@ static void processDeferredRecv() {
   for (auto it = g_deferredRecv.begin(); it != g_deferredRecv.end();) {
     written.tracks.insert(it->first);
     written.chunkTracks.insert(it->first);
+    written.fields["tracks/" + it->first].insert("recv");
     const bool complete = applyRecvField(it->first, it->second.wire, &changed);
     if (complete || now - it->second.since > std::chrono::seconds(90))
       it = g_deferredRecv.erase(it);
@@ -6076,7 +6591,7 @@ static void processDeferredRecv() {
   if (changed) {
     TrackList_AdjustWindows(false);
     UpdateArrange();
-    absorbRemoteWrite(written);
+    absorbRemoteWrite(written, unsent);
   }
   g_applyingRemote = false;
 }
@@ -6224,8 +6739,10 @@ static void restoreAllItemTints() {
   if (g_itemTints.empty()) return;
   const bool inSession = g_mode == Mode::Hosting || g_mode == Mode::ClientActive;
   if (inSession) flushLocalEdits();
+  const json unsent = inSession ? unsentEdits() : json::object();
   g_applyingRemote = true;
   Written written;
+  written.tint = true;
   const ItemRun run;
   for (const auto& [guid, rec] : g_itemTints) {
     written.items.insert(guid);
@@ -6234,7 +6751,7 @@ static void restoreAllItemTints() {
   }
   g_itemTints.clear();
   UpdateArrange();
-  if (inSession) rebaseline(&written);
+  if (inSession) rebaseline(written, unsent);
   g_applyingRemote = false;
 }
 
@@ -6348,7 +6865,16 @@ static void reconcileItemTints() {
   Written written;
 
   flushLocalEdits();
+  // Only when something is going to be painted: this runs every tick.
+  const bool pending =
+      std::any_of(desired.begin(), desired.end(),
+                  [](const std::string& guid) { return !g_itemTints.count(guid); }) ||
+      std::any_of(g_itemTints.begin(), g_itemTints.end(), [&](const auto& t) {
+        return !desired.count(t.first) || (!t.second.expired && now - t.second.since > TINT_MAX_AGE);
+      });
+  const json unsent = pending ? unsentEdits() : json::object();
   g_applyingRemote = true;
+  written.tint = true;
   const ItemRun run;
   // Tint items newly locked by a peer (or freshly un-tinted by a remote apply,
   // which dropped their record so we re-stash the current real color), and
@@ -6394,9 +6920,28 @@ static void reconcileItemTints() {
     UpdateArrange();
     // Re-baseline so the color writes are folded into the baseline and the next
     // capture diffs to nothing for these items. Mirrors applyRemoteChanges.
-    rebaseline(&written);
+    rebaseline(written, unsent);
   }
   g_applyingRemote = false;
+}
+
+// Put an item back to its synced state. It goes on its synced track first
+// (setObjectStateChunk rebuilds the item but never moves it across tracks), then gets
+// its chunk. An existing item does NOT go through applyItem, so its tint record (the
+// real colour) survives.
+static void restoreItem(const std::string& guid, const ItemState& base) {
+  if (MediaItem* it = findItemByGuid(guid)) {
+    if (MediaTrack* dst = findTrackByGuid(base.track))
+      if (GetMediaItem_Track(it) != dst) MoveMediaItemToTrack(it, dst);
+    if (MediaItem* it2 = findItemByGuid(guid)) writeItemChunk(it2, guid, base.chunk);
+    return;
+  }
+  // Deleted here: re-create it. applyItem drops the tint record, so restore it
+  // afterward (same real colour): the re-created item already carries the tint colour
+  // from the baseline chunk, so reconcileItemTints then leaves it tinted.
+  const int real = g_itemTints.count(guid) ? g_itemTints[guid].real : -1;
+  applyItem(guid, json{{"present", true}, {"track", base.track}, {"chunk", base.chunk}});
+  if (real != -1 && g_tintEnabled) g_itemTints[guid] = {real, std::chrono::steady_clock::now(), false};
 }
 
 // Keep locked and tinted items out of the capture diff.
@@ -6435,26 +6980,7 @@ static void revertLockedItemEdits(Snapshot& snap) {
     // merely-tinted (e.g. just-released) item is only pinned out of the diff so
     // its grey colour can't leak: the user's edit is theirs to keep.
     if (locked.count(guid)) {
-      if (MediaItem* it = findItemByGuid(guid)) {
-        // Put it back on its synced track first (setObjectStateChunk rebuilds the
-        // item but never moves it across tracks), then restore the chunk. This
-        // does NOT go through applyItem, so the tint record (real colour) survives.
-        if (moved)
-          if (MediaTrack* dst = findTrackByGuid(base->second.track))
-            if (GetMediaItem_Track(it) != dst) MoveMediaItemToTrack(it, dst);
-        if (MediaItem* it2 = findItemByGuid(guid)) writeItemChunk(it2, guid, base->second.chunk);
-      } else {
-        // The user deleted a locked item: re-create it from the synced state.
-        // applyItem drops the tint record, so restore it afterward (same real
-        // colour): the re-created item already carries the tint colour from the
-        // baseline chunk, so reconcileItemTints then leaves it tinted.
-        const int real = g_itemTints.count(guid) ? g_itemTints[guid].real : -1;
-        applyItem(guid, json{{"present", true},
-                             {"track", base->second.track},
-                             {"chunk", base->second.chunk}});
-        if (real != -1 && g_tintEnabled)
-          g_itemTints[guid] = {real, std::chrono::steady_clock::now(), false};
-      }
+      restoreItem(guid, base->second);
       reverted = true;
     }
     snap.items[guid] = base->second;  // pin: the capture diff proposes nothing for it
@@ -7248,6 +7774,7 @@ static void leaveSession(const char* code, json params, const std::string& text)
   g_placeholders.clear();
   g_caseAlias.clear();
   g_remoteEdits.clear();
+  g_contested.clear();
   g_foreignSources.clear();
   g_peakJobs.clear();  // REAPER builds whatever is left on demand
   g_mediaLoading = false;
@@ -7259,6 +7786,7 @@ static void leaveSession(const char* code, json params, const std::string& text)
   g_groupNamesAt = -1;  // a new project invalidates the cached group names
   g_lastPeerCount = 0;
   g_lastReverts = 0;
+  g_contestedReverts = 0;
   g_bootstrapSynced = false;
   stopFollowing();
   g_pendingVerify = json();
@@ -8268,6 +8796,7 @@ static void ctlPublishState() {
       }
       g_lastReverts = reverts;
     }
+    reverts += g_contestedReverts;  // and those told by tellContested
   } else {
     reverts = 0;
   }
@@ -10011,6 +10540,8 @@ static void liveApply() {
   const std::string payload = raw ? raw : "[]";
   reamesh_free_string(raw);
   const auto now = std::chrono::steady_clock::now();
+  // Whether the counter already stands for an edit of the user's own.
+  const bool settled = GetProjectStateChangeCount(nullptr) == g_lastChangeCount;
   bool touched = false;
   g_applyingRemote = true;
   if (payload != "[]") {
@@ -10090,7 +10621,7 @@ static void liveApply() {
     it = g_livePins.erase(it);
   }
   g_applyingRemote = false;
-  if (touched) g_lastChangeCount = GetProjectStateChangeCount(nullptr);
+  if (touched && settled) g_lastChangeCount = GetProjectStateChangeCount(nullptr);
 }
 
 // The real edit arrived for a previewed track: it replaces the preview.
@@ -10182,6 +10713,7 @@ static void timerTickBody() {
       liveTick();
       liveApply();
       if (g_mode == Mode::Hosting) refreshSessionMeta(false);
+      gestureTick();
       // Capture before apply, so an edit made by the user in this tick
       // interval is diffed against the old baseline before remote
       // application re-baselines. A no-FX client NEVER captures: it is

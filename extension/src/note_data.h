@@ -1120,6 +1120,7 @@ static void absorbTies(const Written& written) {
   readTies(
       tempo,
       [&](const std::string& guid, const std::string& track) {
+        if (written.unsent.count(guid)) return false;  // stepTies, when the user lets go
         return all || written.items.count(guid) || written.chunkTracks.count(track) || g_ties.lost.count(guid);
       },
       &before, &after);
