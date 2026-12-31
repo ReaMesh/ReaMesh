@@ -3,6 +3,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import { focusedBefore } from "@/lib/focus"
 import { t } from "@/lib/i18n"
 import { Button } from "@/components/ui/button"
 
@@ -51,10 +52,12 @@ function DialogContent({
   children,
   showCloseButton = true,
   onOpenAutoFocus,
+  onCloseAutoFocus,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
+  const opener = React.useRef<HTMLElement | null>(null)
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
@@ -72,10 +75,21 @@ function DialogContent({
         // ring around "Cancel" the moment a dialog appears reads as a choice
         // already made. Tab still walks the controls from the top.
         onOpenAutoFocus={(e) => {
+          opener.current = focusedBefore()
           onOpenAutoFocus?.(e)
           if (e.defaultPrevented) return
           e.preventDefault()
           ;(e.currentTarget as HTMLElement | null)?.focus()
+        }}
+        // Most dialogs here are opened by state, without a Radix trigger to go
+        // back to. If what opened it is gone, the screen takes the focus.
+        onCloseAutoFocus={(e) => {
+          onCloseAutoFocus?.(e)
+          if (e.defaultPrevented) return
+          e.preventDefault()
+          const el = opener.current
+          if (el?.isConnected && !el.matches(":disabled")) el.focus()
+          else document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true })
         }}
         {...props}
         // Enter while nothing inside has focus presses the dialog's default

@@ -1,22 +1,25 @@
 import type { ReactNode } from "react";
 import { ChevronRight, MessageCircle, StickyNote } from "lucide-react";
 import { lastLine, shownUnsent, unreadMessages, type ChatFrame } from "@/lib/chat";
+import { opens, type SubScreen } from "@/lib/focus";
 import { t } from "@/lib/i18n";
 import { useHiddenNotes } from "@/lib/noteDeletes";
 import { splitNotes, type NotesFrame } from "@/lib/notes";
 import { useProfile } from "@/lib/profile";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, focusRingInset } from "@/lib/utils";
 
 // The ways into the Chat and the Notes screen: rows of the Session screen, and in
 // the Lobby a row of the last session's card and a button on the project's.
 
 function TalkRow({
+  screen,
   icon,
   title,
   sub,
   value,
   onOpen,
 }: {
+  screen: SubScreen;
   /** In a list of its own, lined up with the people above it. */
   icon?: ReactNode;
   title: string;
@@ -28,11 +31,11 @@ function TalkRow({
     <button
       type="button"
       onClick={onOpen}
+      {...opens(screen)}
       className={cn(
         "flex items-center gap-2.5 pr-3 text-left transition-colors hover:bg-white/[0.03]",
         icon ? "h-14 pl-2.5" : "min-h-[52px] py-2 pl-3",
-        focusRing,
-        "focus-visible:ring-inset focus-visible:ring-offset-0",
+        focusRingInset,
       )}
     >
       {icon && (
@@ -68,6 +71,7 @@ export function ChatRow({
   const unread = unreadMessages(chat).length;
   return (
     <TalkRow
+      screen="chat"
       icon={!between && <MessageCircle aria-hidden="true" />}
       title={t("chat")}
       sub={last ? `${last.name || t("guest")}: ${last.text}` : undefined}
@@ -95,6 +99,7 @@ function useNotesValue(notes: NotesFrame, between: boolean): ReactNode {
 export function NotesRow({ notes, onOpen }: { notes: NotesFrame; onOpen: () => void }) {
   return (
     <TalkRow
+      screen="notes"
       icon={<StickyNote aria-hidden="true" />}
       title={t("notes")}
       value={useNotesValue(notes, false)}
@@ -110,6 +115,7 @@ export function NotesButton({ notes, onOpen }: { notes: NotesFrame; onOpen: () =
     <button
       type="button"
       onClick={onOpen}
+      {...opens("notes")}
       className={cn(
         "-my-0.5 -mr-1.5 flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12px] text-foreground/65 tabular-nums transition-colors hover:bg-white/[0.07] hover:text-foreground",
         focusRing,

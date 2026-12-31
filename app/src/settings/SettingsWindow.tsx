@@ -7,6 +7,7 @@ import { Settings } from "@/screens/Settings";
 import { Credits } from "@/screens/Credits";
 import { JoinedProjects } from "@/screens/JoinedProjects";
 import { startScanning } from "@/lib/connection";
+import { enterScreen } from "@/lib/focus";
 import { t, useLang } from "@/lib/i18n";
 import { loadReaperPath, refreshStatus } from "@/lib/install";
 
@@ -63,18 +64,22 @@ export function SettingsWindow() {
     };
   }
 
+  const Title = sub ? "div" : "h1";
   return (
     <div className="relative flex h-full flex-col">
       {/* The traffic lights sit over the left end (titleBarStyle Overlay). */}
       <header data-tauri-drag-region className="relative flex h-11 shrink-0 items-center bg-background/80">
-        <h1 className="pointer-events-none absolute inset-0 grid place-items-center text-[13px] font-semibold text-foreground/80 select-none">
+        {/* A screen opened from here brings its own heading. */}
+        <Title className="pointer-events-none absolute inset-0 grid place-items-center text-[13px] font-semibold text-foreground/80 select-none">
           {t("settings")}
-        </h1>
+        </Title>
       </header>
       <AnimatePresence mode="wait">
         <motion.main
           key={screen.key}
-          className="flex min-h-0 flex-1 flex-col"
+          ref={enterScreen}
+          tabIndex={-1}
+          className="flex min-h-0 flex-1 flex-col outline-none"
           initial={{ opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}

@@ -149,7 +149,7 @@ export function ReaperHead({
               exit={{ opacity: 0, filter: "blur(4px)", transition: { duration: 0.12 } }}
               transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
             >
-              <ScreenTitle className="text-balance">{reaperTitle(now)}</ScreenTitle>
+              <ScreenTitle as="h2" className="text-balance">{reaperTitle(now)}</ScreenTitle>
               {line && <p className="mt-1 text-[13px] leading-5 text-balance text-muted-foreground">{line}</p>}
               {action && <div className="pt-3">{action}</div>}
             </motion.div>

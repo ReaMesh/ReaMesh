@@ -543,6 +543,8 @@
   "hostVisibleMany": "Sichtbar in deinem Netzwerk und über {count} Relays",
   "hostVisibleNone": "Nur in deinem Netzwerk sichtbar",
   "hostViaMany": "{list} und {last}",
+  "listedOn": "Gelistet auf",
+  "listedOnRelay": "Gelistet auf {relay}",
   "hostListOpen": "Wer dort einen Code hat, sieht die Session und kann beitreten.",
   "hostListProtected": "Wer dort einen Code hat, sieht die Session. Zum Beitreten braucht es das Passwort.",
   "hostListOff": "Die Session bleibt aus den Listen. Einladen geht weiter per Code.",

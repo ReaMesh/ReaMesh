@@ -48,6 +48,7 @@ export function SettingsTabs({
   return (
     <div
       ref={bar}
+      data-toasts-below
       role="tablist"
       aria-label={t("settings")}
       onKeyDown={onKeyDown}

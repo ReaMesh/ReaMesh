@@ -6,9 +6,11 @@ import { Lockup, RMark } from "@/components/RMark";
 import { UpdateIndicator } from "@/components/UpdateIndicator";
 import { Hint } from "@/components/Hint";
 import { useConnections, setActivePort } from "@/lib/connection";
+import { opens } from "@/lib/focus";
 import { t } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
-import { cn, focusRing } from "@/lib/utils";
+import { radioKeys, radioTab } from "@/lib/radioKeys";
+import { cn, focusRing, focusRingInset } from "@/lib/utils";
 
 // Title bar: a 44px draggable strip at the top of the window on every
 // platform.
@@ -30,7 +32,12 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
   const tabs = instances.length > 1 && (
     // Use a radio group so assistive technology can identify the active REAPER.
     // Include the port to distinguish instances with the same project name.
-    <nav role="radiogroup" aria-label={t("reaperInstances")} className="flex min-w-0 items-center gap-1">
+    <nav
+      role="radiogroup"
+      aria-label={t("reaperInstances")}
+      onKeyDown={radioKeys}
+      className="flex min-w-0 items-center gap-1"
+    >
       {instances.map((inst) => {
         const label = inst.state?.project || `REAPER :${inst.port}`;
         const active = inst.port === activePort;
@@ -40,6 +47,7 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
               type="button"
               role="radio"
               aria-checked={active}
+              tabIndex={radioTab(active)}
               onClick={() => setActivePort(inst.port)}
               className={cn(
                 "max-w-28 truncate rounded-md px-2 py-1 text-[11px] transition-colors",
@@ -84,6 +92,7 @@ export function TitleBar({ onOpenSettings }: { onOpenSettings: () => void }) {
             <button
               type="button"
               onClick={onOpenSettings}
+              {...opens("settings")}
               aria-label={t("settings")}
               className={cn(
                 "mr-1 shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
@@ -168,7 +177,7 @@ function WindowControls() {
 
   const base = cn(
     "flex h-full w-[46px] items-center justify-center text-foreground/80 transition-colors",
-    focusRing,
+    focusRingInset,
   );
   return (
     <div className="flex h-full shrink-0 items-stretch">

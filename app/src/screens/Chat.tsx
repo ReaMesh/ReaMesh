@@ -213,7 +213,7 @@ export function Chat({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 px-4 pt-1 pb-1">
-        <BackHeader title={t("chat")} onBack={onBack}>
+        <BackHeader screen="chat" title={t("chat")} onBack={onBack}>
           {canClear && (
             <Menu>
               <MenuTrigger asChild>

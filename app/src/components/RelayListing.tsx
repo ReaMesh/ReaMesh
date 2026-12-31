@@ -1,16 +1,17 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
 import { Popover } from "radix-ui";
 import { Hint } from "@/components/Hint";
 import { PopSurface, popPanel } from "@/components/ui/pop";
 import { Switch } from "@/components/ui/switch";
+import { usingKeys } from "@/lib/focus";
+import { t } from "@/lib/i18n";
 import type { RelayCode } from "@/lib/relay";
 import { relayName, setRelayListed, useHiddenRelays } from "@/lib/relayLists";
 import { cn, focusRing } from "@/lib/utils";
 
-// Where a session is visible: one switch per relay that keeps a list, and
-// nothing else. It opens from a quiet line with a chevron, the same one on the
+// Where a session is visible: one switch per relay that keeps a list. It opens from a quiet line with a chevron, the same one on the
 // host card and in a running session, and looks like the app's other small
 // menus (components/ui/menu.tsx): same surface, row height and gliding highlight.
 // What the choice means is the line's tooltip, and was said once when the relay
@@ -42,7 +43,7 @@ function ListingRow({ relay, hidden }: { relay: RelayCode; hidden: string[] }) {
         />
       )}
       <span className="min-w-0 flex-1 truncate">{name}</span>
-      <Switch label={name} checked={listed} onChange={(on) => setRelayListed(relay.peer, on)} />
+      <Switch label={t("listedOnRelay", { relay: name })} checked={listed} onChange={(on) => setRelayListed(relay.peer, on)} />
     </div>
   );
 }
@@ -68,6 +69,8 @@ export function RelayListingLine({
   const hidden = useHiddenRelays();
   const [open, setOpen] = useState(false);
   const group = useId();
+  const heading = useId();
+  const panel = useRef<HTMLDivElement>(null);
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Hint label={open ? undefined : note}>
@@ -91,12 +94,20 @@ export function RelayListingLine({
           align="start"
           sideOffset={offset}
           collisionPadding={10}
-          // Focus stays on the line: the switches are a Tab away, and a mouse
-          // click shouldn't light one up.
-          onOpenAutoFocus={(e) => e.preventDefault()}
+          ref={panel}
+          aria-labelledby={heading}
+          // From the keyboard straight to the first switch. A mouse click
+          // shouldn't light one up.
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            if (usingKeys()) panel.current?.querySelector<HTMLElement>("[role=switch]")?.focus();
+          }}
           className={cn(popPanel, "min-w-44 max-w-64 p-1")}
         >
           <PopSurface className="origin-(--radix-popover-content-transform-origin)" />
+          <p id={heading} className="px-2 pt-1 pb-0.5 text-[11.5px] text-muted-foreground">
+            {t("listedOn")}
+          </p>
           <LayoutGroup id={group}>
             {relays.map((r) => (
               <ListingRow key={r.peer} relay={r} hidden={hidden} />

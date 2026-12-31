@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, hitArea } from "@/lib/utils";
 
 // A heavy, well-damped thumb: it travels with some weight but never wobbles.
 const THUMB = { type: "spring", stiffness: 800, damping: 80, mass: 4 } as const;
@@ -32,7 +32,8 @@ export function Switch({
       onPointerUp={() => setPressed(false)}
       onPointerLeave={() => setPressed(false)}
       className={cn(
-        "relative h-[22px] w-[38px] shrink-0 rounded-full transition-colors disabled:pointer-events-none",
+        hitArea,
+        "h-[22px] w-[38px] shrink-0 rounded-full transition-colors disabled:pointer-events-none",
         checked ? "bg-found" : "bg-white/15",
         focusRing,
       )}

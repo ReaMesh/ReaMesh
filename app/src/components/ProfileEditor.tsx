@@ -12,6 +12,7 @@ import {
   useProfile,
   type Profile,
 } from "@/lib/profile";
+import { radioKeys, radioTab } from "@/lib/radioKeys";
 import { cn, focusRing } from "@/lib/utils";
 
 /** Persist an edit and push it to every connected REAPER and the other
@@ -43,24 +44,8 @@ export function ProfileFields({
   // A name still being composed (Japanese, Chinese) is cut once it is done.
   const rename = (name: string, composing: boolean) =>
     updateProfile({ ...profile, name: composing ? name : clipName(name) });
-  // One stop for Tab; the arrow keys go through the colors and pick as they go.
+  // Where Tab stops among the colors.
   const picked = Math.max(0, PALETTE.indexOf(profile.color));
-  const onColorKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const last = PALETTE.length - 1;
-    const to = {
-      ArrowRight: picked === last ? 0 : picked + 1,
-      ArrowDown: picked === last ? 0 : picked + 1,
-      ArrowLeft: picked === 0 ? last : picked - 1,
-      ArrowUp: picked === 0 ? last : picked - 1,
-      Home: 0,
-      End: last,
-    }[e.key];
-    if (to === undefined) return;
-    e.preventDefault();
-    updateProfile({ ...profile, color: PALETTE[to] });
-    (e.currentTarget.children[to] as HTMLElement).focus();
-  };
   return (
     <div className={cn("min-w-0 flex-1", large ? "space-y-4" : "space-y-2.5")}>
       <Input
@@ -78,7 +63,7 @@ export function ProfileFields({
       <div
         role="radiogroup"
         aria-label={t("identityColor")}
-        onKeyDown={onColorKey}
+        onKeyDown={radioKeys}
         className={cn("flex", large ? "justify-center gap-3.5" : "gap-[9px] px-0.5")}
       >
         {PALETTE.map((c, i) => (
@@ -88,7 +73,7 @@ export function ProfileFields({
             role="radio"
             aria-checked={profile.color === c}
             aria-label={t(PALETTE_NAMES[i])}
-            tabIndex={i === picked ? 0 : -1}
+            tabIndex={radioTab(i === picked)}
             onClick={() => updateProfile({ ...profile, color: c })}
             className={cn(
               "grid shrink-0 place-items-center rounded-full ring-2 ring-transparent ring-offset-2 transition-shadow duration-200",

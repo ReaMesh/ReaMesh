@@ -4,10 +4,10 @@ import { cn } from "@/lib/utils";
 // a card that holds rows, the hairline between rows (inset past the faces, so
 // they line up in one column), and the bar at the bottom.
 
-/** The one heading of a screen. */
-export function ScreenTitle({ className, ...props }: React.ComponentProps<"h1">) {
+/** The one heading of a screen; `as="h2"` where the window has its name above it. */
+export function ScreenTitle({ as: Tag = "h1", className, ...props }: React.ComponentProps<"h1"> & { as?: "h1" | "h2" }) {
   return (
-    <h1 className={cn("text-[22px] leading-7 font-semibold tracking-[-0.015em]", className)} {...props} />
+    <Tag className={cn("text-[22px] leading-7 font-semibold tracking-[-0.015em]", className)} {...props} />
   );
 }
 
@@ -22,7 +22,7 @@ export function SectionLabel({
 }) {
   return (
     <div className={cn("flex shrink-0 items-baseline justify-between gap-2 px-1", className)}>
-      <h3 className="text-[12px] font-semibold text-foreground/65">{children}</h3>
+      <h2 className="text-[12px] font-semibold text-foreground/65">{children}</h2>
       {aside != null && (
         <span className="text-[12px] tabular-nums text-muted-foreground">{aside}</span>
       )}
@@ -30,6 +30,7 @@ export function SectionLabel({
   );
 }
 
+/** A card. It clips its rows, so a row that is a button wears `focusRingInset`. */
 export function Group({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div

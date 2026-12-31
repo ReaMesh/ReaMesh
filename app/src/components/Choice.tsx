@@ -1,5 +1,6 @@
 import { motion } from "motion/react";
 import { Hint } from "@/components/Hint";
+import { radioKeys, radioTab } from "@/lib/radioKeys";
 import { cn, focusRing } from "@/lib/utils";
 
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
@@ -21,13 +22,14 @@ export function Choice({
   options: [{ label: string; title?: string }, { label: string; title?: string }];
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex gap-1 rounded-[10px] bg-card p-1">
+    <div role="radiogroup" aria-label={label} onKeyDown={radioKeys} className="flex gap-1 rounded-[10px] bg-card p-1">
       {[false, true].map((v) => (
         <Hint key={String(v)} label={options[v ? 1 : 0].title}>
           <button
             type="button"
             role="radio"
             aria-checked={value === v}
+            tabIndex={radioTab(value === v)}
             onClick={() => onChange(v)}
             className={cn(
               "relative h-7 flex-1 rounded-md text-[12px] font-medium transition-colors duration-200",

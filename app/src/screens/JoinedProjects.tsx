@@ -248,7 +248,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
   return (
     <div className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
       <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
-        <BackHeader title={t("joinedProjects")} onBack={onBack} />
+        <BackHeader screen="joined" title={t("joinedProjects")} onBack={onBack} />
 
         {saved.length > 0 && (
           <section className="space-y-2">

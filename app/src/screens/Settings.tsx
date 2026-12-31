@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { opens, type SubScreen } from "@/lib/focus";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -66,7 +67,8 @@ import { useProfile } from "@/lib/profile";
 import { opensReaper, setOpensReaper, showReaper, useReaper } from "@/lib/reaper";
 import { SETTINGS_TABS, useSettingsTab, type SettingsTab } from "@/lib/settingsTab";
 import { setStepsOpen, useStepsOpen, useTailscale } from "@/lib/tailscale";
-import { cn, focusRing } from "@/lib/utils";
+import { radioKeys, radioTab } from "@/lib/radioKeys";
+import { cn, focusRing, focusRingInset } from "@/lib/utils";
 import { REPO_URL, finishStarAsk } from "@/lib/starAsk";
 import {
   DEFAULT_CUSTOM_FOLDER,
@@ -150,12 +152,15 @@ function Row({
 
 /** A row that is one button: it opens something. */
 function ActionRow({
+  screen,
   onClick,
   ...row
 }: {
   label: string;
   sub?: string;
   large?: boolean;
+  /** The screen it leads to, when it is one of the app's own. */
+  screen?: SubScreen;
   onClick: () => void;
   children?: React.ReactNode;
 }) {
@@ -163,7 +168,8 @@ function ActionRow({
     <button
       type="button"
       onClick={onClick}
-      className={cn("text-left transition-colors hover:bg-white/[0.03]", focusRing)}
+      {...(screen && opens(screen))}
+      className={cn("text-left transition-colors hover:bg-white/[0.03]", focusRingInset)}
     >
       <Row {...row} />
     </button>
@@ -293,13 +299,19 @@ function MediaFolderSection() {
     <section className="flex flex-col">
       <SectionLabel>{t("mediaFolderTitle")}</SectionLabel>
       <Intro>{t("mediaFolderIntro")}</Intro>
-      <div role="radiogroup" aria-label={t("mediaFolderTitle")} className="mt-2 flex gap-1 rounded-xl bg-card p-1">
+      <div
+        role="radiogroup"
+        aria-label={t("mediaFolderTitle")}
+        onKeyDown={radioKeys}
+        className="mt-2 flex gap-1 rounded-xl bg-card p-1"
+      >
         {modes.map((o) => (
           <button
             key={o.value}
             type="button"
             role="radio"
             aria-checked={media.mode === o.value}
+            tabIndex={radioTab(media.mode === o.value)}
             onClick={() => setMediaFolder({ mode: o.value })}
             className={cn(
               "relative h-7 min-w-0 flex-1 rounded-lg px-1.5 text-[12px] font-medium transition-colors",
@@ -476,7 +488,7 @@ function TailscaleRow() {
         type="button"
         aria-expanded={open}
         onClick={() => setStepsOpen(!open)}
-        className={cn("group text-left transition-colors", !open && "hover:bg-white/[0.03]", focusRing)}
+        className={cn("group text-left transition-colors", !open && "hover:bg-white/[0.03]", focusRingInset)}
       >
         <Row label={t("withTailscale")} sub={t("withTailscaleSub")}>
           <ChevronRight
@@ -679,7 +691,11 @@ function InternetSection({
                           setDraft(e.target.value);
                           setError("");
                         }}
-                        onKeyDown={(e) => e.key === "Escape" && cancel()}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Escape") return;
+                          e.preventDefault();
+                          cancel();
+                        }}
                         className="h-8 border-0 bg-muted text-[13px]"
                       />
                       <Button
@@ -852,6 +868,7 @@ function UpdatesSection() {
           <div
             role="radiogroup"
             aria-label={t("updateChannel")}
+            onKeyDown={radioKeys}
             className="flex shrink-0 gap-1 rounded-lg bg-muted p-0.5"
           >
             {(["beta", "stable"] as const).map((c) => {
@@ -862,6 +879,7 @@ function UpdatesSection() {
                   type="button"
                   role="radio"
                   aria-checked={channel.channel === c}
+                  tabIndex={radioTab(channel.channel === c)}
                   disabled={off}
                   onClick={() => setUpdateChannel(c)}
                   className={cn(
@@ -1076,7 +1094,7 @@ function ReaperTopic({
         </Row>
         {/* The project copies joins left on this disk: REAPER opens them. */}
         <Divider inset={false} />
-        <ActionRow label={t("joinedProjects")} onClick={onOpenJoined}>
+        <ActionRow label={t("joinedProjects")} screen="joined" onClick={onOpenJoined}>
           {!!joinedBytes && (
             <span className="shrink-0 text-[12px] text-muted-foreground tabular-nums">
               {formatBytes(joinedBytes)}
@@ -1268,7 +1286,7 @@ function HelpTopic({ onOpenCredits }: { onOpenCredits: () => void }) {
           <Star className="size-4 text-muted-foreground" aria-hidden="true" />
         </ActionRow>
         <Divider inset={false} />
-        <ActionRow large label={t("credits")} onClick={onOpenCredits}>
+        <ActionRow large label={t("credits")} screen="credits" onClick={onOpenCredits}>
           <ChevronRight className="size-4 text-muted-foreground" aria-hidden="true" />
         </ActionRow>
       </Group>
@@ -1454,7 +1472,7 @@ export function Settings({
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {onBack && (
         <div className="shrink-0 px-4 pt-1 pb-1">
-          <BackHeader title={t("settings")} onBack={onBack} />
+          <BackHeader screen="settings" title={t("settings")} onBack={onBack} />
         </div>
       )}
       <SettingsTabs tab={tab} attention={attention} panelId={PANEL} />

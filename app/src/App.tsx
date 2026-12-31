@@ -37,6 +37,7 @@ import { dropAsk, followAsk, useJoinAsk } from "@/lib/joinAsk";
 import { askHudMessage, openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
 import { getOverlaySettings, setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
 import { loadReaperPath, refreshStatus, useExtensionStale, useReaperStatus } from "@/lib/install";
+import { enterScreen } from "@/lib/focus";
 import { t, useLang } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
 import { localizeLogEntry } from "@/lib/log";
@@ -972,7 +973,9 @@ export default function App() {
           // of the screen remounting and fading a new one in. A setup opens as
           // a new screen and shares its key with the waiting after it.
           key={screen.key + (screen.key === "disconnected" ? setups : (port ?? ""))}
-          className="flex min-h-0 flex-1 flex-col"
+          ref={enterScreen}
+          tabIndex={-1}
+          className="flex min-h-0 flex-1 flex-col outline-none"
           // The old screen goes out of focus quickly and the new one comes
           // into focus on the swap spring, so the window is barely empty in
           // between. `filter: none` afterwards: a lingering filter would make

@@ -5,7 +5,7 @@ import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
 import { t } from "@/lib/i18n";
 import { isMac } from "@/lib/platform";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRingInset } from "@/lib/utils";
 import credits from "@/assets/credits.json";
 
 // Acknowledgements: the projects ReaMesh is built on. A short list of the
@@ -62,7 +62,7 @@ function CreditRow({ label, c }: { label: string; c?: Credit }) {
     <button
       type="button"
       onClick={() => openUrl(url).catch(() => {})}
-      className={cn("text-left transition-colors hover:bg-white/[0.03]", focusRing)}
+      className={cn("text-left transition-colors hover:bg-white/[0.03]", focusRingInset)}
     >
       {body}
     </button>
@@ -99,7 +99,7 @@ export function Credits({ onBack }: { onBack: () => void }) {
   return (
     <div className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
       <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
-        <BackHeader title={t("credits")} onBack={onBack} />
+        <BackHeader screen="credits" title={t("credits")} onBack={onBack} />
 
         <section className="space-y-2">
           <SectionLabel>{t("builtWith")}</SectionLabel>

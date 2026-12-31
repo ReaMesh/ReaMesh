@@ -217,7 +217,7 @@ export function Notes({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="shrink-0 px-4 pt-1 pb-1">
-        <BackHeader title={t("notes")} onBack={onBack}>
+        <BackHeader screen="notes" title={t("notes")} onBack={onBack}>
           {notes.host && writable && all > 0 && (
             <Menu>
               <MenuTrigger asChild>
