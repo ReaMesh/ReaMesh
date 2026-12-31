@@ -673,15 +673,23 @@ export default function App() {
     return () => clearTimeout(id);
   }, [doneBeat, instance?.port, state?.mode]);
 
+  /** Also from the screens Settings leads to, which would cover it. */
+  const showSettings = () => {
+    // Open first, refresh after: the screen must appear even if the status
+    // probe throws (no backend in the plain-browser dev harness).
+    setCreditsOpen(false);
+    setJoinedOpen(false);
+    setNewsOpen(false);
+    setSettingsOpen(true);
+    refreshStatus();
+  };
+
   // `menu:settings` switches this window to Settings where Settings is a
   // screen of it (not macOS: Cmd+, opens the Settings window there). The macOS
   // About window's Acknowledgements button lands on `menu:credits`.
   useEffect(() => {
     const subs = [
-      listen("menu:settings", () => {
-        refreshStatus();
-        setSettingsOpen(true);
-      }),
+      listen("menu:settings", () => showSettings()),
       listen("menu:credits", () => setCreditsOpen(true)),
       // The HUD's "Save as…" after a session ended: the folder dialog and the
       // copy's progress belong to this window, so it comes to the front.
@@ -705,8 +713,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key === ",") {
         e.preventDefault();
-        setSettingsOpen(true);
-        refreshStatus();
+        showSettings();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -930,14 +937,7 @@ export default function App() {
 
   return (
     <div ref={frame} className="relative flex h-full flex-col">
-      <TitleBar
-        onOpenSettings={() => {
-          // Open first, refresh after: the screen must appear even if the
-          // status probe throws (no backend in the plain-browser dev harness).
-          setSettingsOpen(true);
-          refreshStatus();
-        }}
-      />
+      <TitleBar onOpenSettings={showSettings} />
       {/* REAPER may be waiting on a modal dialog. */}
       <AnimatePresence>
         {needsRestart && (

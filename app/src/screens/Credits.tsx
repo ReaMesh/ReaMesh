@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { BackHeader } from "@/components/BackHeader";
+import { FadeScroll } from "@/components/FadeScroll";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
 import { t } from "@/lib/i18n";
-import { isMac } from "@/lib/platform";
 import { cn, focusRingInset } from "@/lib/utils";
 import credits from "@/assets/credits.json";
 
@@ -62,7 +62,11 @@ function CreditRow({ label, c }: { label: string; c?: Credit }) {
     <button
       type="button"
       onClick={() => openUrl(url).catch(() => {})}
-      className={cn("text-left transition-colors hover:bg-white/[0.03]", focusRingInset)}
+      // The card clips its corners, so the ring at its edge has to follow them.
+      className={cn(
+        "text-left transition-colors hover:bg-white/[0.03] [div:first-child>&]:rounded-t-xl [div:last-child>&]:rounded-b-xl",
+        focusRingInset,
+      )}
     >
       {body}
     </button>
@@ -97,10 +101,11 @@ function useGrowing(total: number): number {
 export function Credits({ onBack }: { onBack: () => void }) {
   const shown = useGrowing(ALL.length);
   return (
-    <div className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
-      <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="shrink-0 px-4 pt-1 pb-1">
         <BackHeader screen="credits" title={t("credits")} onBack={onBack} />
-
+      </div>
+      <FadeScroll className="gap-[18px] pt-3 pb-5">
         <section className="space-y-2">
           <SectionLabel>{t("builtWith")}</SectionLabel>
           <Group>
@@ -124,7 +129,7 @@ export function Credits({ onBack }: { onBack: () => void }) {
             ))}
           </Group>
         </section>
-      </div>
+      </FadeScroll>
     </div>
   );
 }
