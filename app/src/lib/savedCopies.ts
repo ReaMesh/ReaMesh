@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { sendAll, waitForInstances } from "./connection";
 import type { LinkedCopy } from "./copyLink";
 import { t } from "./i18n";
+import { osReason } from "./osReason";
 import { isWindows, revealLabel } from "./platform";
 
 export interface RunningCopy {
@@ -84,7 +85,7 @@ function report(end: CopyFinished) {
       ? t("copyNoSpace")
       : end.error === "inside_staging"
         ? t("copyInsideStaging")
-        : t("copyFailed", { reason: end.error ?? "" });
+        : t("copyFailed", { reason: osReason(end.error ?? "") });
   // A failed copy is never left looking finished: say where its remains went.
   // The OS's own words may come without a full stop.
   const then = `${why.replace(/\.?$/, ".")} `;
@@ -163,7 +164,7 @@ export async function saveCopyAs(dir: string) {
   } catch (e) {
     asked = false;
     setRunning(null);
-    toast.error(t("copyFailed", { reason: String(e) }));
+    toast.error(t("copyFailed", { reason: osReason(e) }));
   }
 }
 

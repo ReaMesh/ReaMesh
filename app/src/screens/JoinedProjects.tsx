@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { FolderDown, FolderOpen, LoaderCircle, Pin, PinOff, Trash2, Unlink } from "lucide-react";
+import { FolderDown, FolderOpen, Pin, PinOff, Trash2, Unlink } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { toast } from "sonner";
@@ -13,13 +13,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Menu, MenuButton, MenuContent, MenuItem, MenuSeparator } from "@/components/ui/menu";
+import { ArcRing } from "@/components/ArcRing";
 import { BackHeader } from "@/components/BackHeader";
 import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
 import { send, useActiveInstance, useConnections } from "@/lib/connection";
 import { copyDaysLeft } from "@/lib/copyLink";
+import { focusStays } from "@/lib/focusNext";
 import { formatBytes } from "@/lib/format";
 import { resolveLang, t, useLang } from "@/lib/i18n";
+import { osReason } from "@/lib/osReason";
 import { isMac, isWindows, revealLabel } from "@/lib/platform";
 import {
   copyPercent,
@@ -55,14 +58,20 @@ export interface JoinedProject {
   file?: string | null;
 }
 
+/** Why no copy can be opened right now, null when one can. Not during a session, where
+ *  another open project would become the shared one. */
+function useOpenBlocked(): string | null {
+  const mode = useActiveInstance()?.state?.mode;
+  if (!mode) return t("openInReaperNoReaper");
+  const busy = mode === "hosting" || mode === "client" || mode === "downloading";
+  return busy ? t("openInReaperInSession") : null;
+}
+
 /** Opens a copy's project in a tab of the REAPER this window talks to and brings
- *  REAPER to the front. Not during a session, where another open project would
- *  become the shared one. */
+ *  REAPER to the front. */
 function OpenInReaper({ file, name }: { file: string; name: string }) {
   const instance = useActiveInstance();
-  const mode = instance?.state?.mode;
-  const busy = mode === "hosting" || mode === "client" || mode === "downloading";
-  const reason = !instance?.state ? t("openInReaperNoReaper") : busy ? t("openInReaperInSession") : null;
+  const reason = useOpenBlocked();
   return (
     <Hint label={reason ?? t("openInReaper")}>
       {/* A span keeps the hint working on a disabled button. */}
@@ -81,6 +90,25 @@ function OpenInReaper({ file, name }: { file: string; name: string }) {
         </Button>
       </span>
     </Hint>
+  );
+}
+
+/** How long a window that just opened looks for REAPER before it says there is none. */
+const LOOK_MS = 1500;
+
+/** The same reason, said once above the lists instead of on every grey button. */
+function OpenBlockedLine() {
+  const reason = useOpenBlocked();
+  const running = !!useActiveInstance()?.state;
+  const [looked, setLooked] = useState(() => performance.now() > LOOK_MS);
+  useEffect(() => {
+    const id = setTimeout(() => setLooked(true), LOOK_MS - performance.now());
+    return () => clearTimeout(id);
+  }, []);
+  return (
+    <div role="status" className="empty:hidden">
+      {reason && (running || looked) && <p className="px-1 text-[12px] text-pretty text-muted-foreground">{reason}</p>}
+    </div>
   );
 }
 
@@ -106,7 +134,9 @@ function CopyRow({
   return (
     <div className="flex min-h-14 items-center gap-1.5 py-2 pr-1.5 pl-3">
       <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] leading-5 font-medium">{name}</p>
+        <Hint label={name} overflowOnly>
+          <p className="truncate text-[13px] leading-5 font-medium">{name}</p>
+        </Hint>
         {/* Side by side, each its own fact. */}
         <p className="flex gap-3 text-[12px] leading-4 whitespace-nowrap text-muted-foreground tabular-nums">
           {facts}
@@ -144,6 +174,7 @@ function normPath(p: string): string {
 export function JoinedProjects({ onBack }: { onBack: () => void }) {
   useLang();
   const [list, setList] = useState<JoinedProject[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [target, setTarget] = useState<JoinedProject | null>(null);
   const [busy, setBusy] = useState(false);
   const { instances } = useConnections();
@@ -154,12 +185,15 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
   }, []);
 
   const load = useCallback(() => {
-    listJoinedProjects().then(setList, (e) => {
-      setList([]);
-      toast.error(String(e));
-    });
+    return listJoinedProjects().then(
+      (all) => {
+        setList(all);
+        setFailed(false);
+      },
+      () => setFailed(true),
+    );
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => void load(), [load]);
 
   // A copy one of the running REAPERs has open (or is downloading into)
   // stays: any path it reports that lies inside the copy's folder.
@@ -203,6 +237,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
     );
   };
 
+  const wentWrong = (e: unknown) => toast.error(t("installFailed", { reason: osReason(e) }));
   const trash = async () => {
     if (!target) return;
     setBusy(true);
@@ -211,11 +246,11 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
       toast.success(t(isWindows ? "trashedToastWin" : "trashedToast"));
       setList((l) => l?.filter((p) => p.dir !== target.dir) ?? l);
     } catch (e) {
-      toast.error(String(e));
+      wentWrong(e);
     } finally {
       setBusy(false);
       setTarget(null);
-      load();
+      void load();
     }
   };
 
@@ -223,7 +258,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
     const keep = !p.kept;
     setCopyKept(p.dir, keep).then(
       () => setList((l) => l?.map((x) => (x.dir === p.dir ? { ...x, kept: keep } : x)) ?? l),
-      (e) => toast.error(String(e)),
+      wentWrong,
     );
   };
 
@@ -249,6 +284,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
     <div className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
       <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
         <BackHeader screen="joined" title={t("joinedProjects")} onBack={onBack} />
+        {(saved.length > 0 || !!list?.length) && <OpenBlockedLine />}
 
         {saved.length > 0 && (
           <section className="space-y-2">
@@ -270,7 +306,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
                       </>
                     }
                   >
-                    <MenuItem onSelect={() => void unlinkCopy(copy.path).catch((e) => toast.error(String(e)))}>
+                    <MenuItem onSelect={() => void unlinkCopy(copy.path).then(focusStays, wentWrong)}>
                       <Unlink />
                       {t("unlink")}
                     </MenuItem>
@@ -286,7 +322,14 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
             {t("storage")}
           </SectionLabel>
           <Group>
-            {list === null ? (
+            {failed && list === null ? (
+              <div role="status" className="flex min-h-[52px] items-center gap-3 py-2 pr-2.5 pl-3">
+                <p className="min-w-0 flex-1 text-[13px] text-amber-500">{t("joinedUnread")}</p>
+                <Button variant="secondary" size="sm" onClick={() => void load().then(focusStays)}>
+                  {t("tryAgain")}
+                </Button>
+              </div>
+            ) : list === null ? (
               <p className="px-3 py-3 text-[13px] text-muted-foreground">{t("joinedLoading")}</p>
             ) : list.length === 0 ? (
               <p className="px-3 py-3 text-[13px] text-muted-foreground">{t("joinedEmpty")}</p>
@@ -325,7 +368,9 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
                             role="status"
                             className="flex shrink-0 items-center gap-1.5 px-1.5 text-[12px] text-muted-foreground tabular-nums"
                           >
-                            <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+                            <span aria-hidden="true" className="relative block size-3.5 shrink-0">
+                              <ArcRing size={14} radius={5.5} strokeWidth={1.6} spinning color="currentColor" track={false} />
+                            </span>
                             {copyPercent(copying)}%
                           </span>
                         ) : used ? (
@@ -358,9 +403,11 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
               })
             )}
           </Group>
-          <p className="px-1 text-[11px] leading-snug text-muted-foreground">
-            {t("joinedAutoClean")}
-          </p>
+          {!(failed && list === null) && (
+            <p className="px-1 text-[11px] leading-snug text-muted-foreground">
+              {t("joinedAutoClean")}
+            </p>
+          )}
         </section>
       </div>
 

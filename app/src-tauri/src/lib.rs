@@ -2049,7 +2049,12 @@ fn scan_joined(path: &Path, dir: String) -> JoinedProject {
 async fn joined_projects(app: AppHandle) -> Result<Vec<JoinedProject>, String> {
     let root = staging_root(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let Ok(rd) = fs::read_dir(&root) else { return Vec::new() };
+        let rd = match fs::read_dir(&root) {
+            Ok(rd) => rd,
+            // Nothing was ever joined.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e.to_string()),
+        };
         let mut list: Vec<JoinedProject> = rd
             .flatten()
             .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
@@ -2063,10 +2068,10 @@ async fn joined_projects(app: AppHandle) -> Result<Vec<JoinedProject>, String> {
             })
             .collect();
         list.sort_by(|a, b| b.modified.cmp(&a.modified));
-        list
+        Ok(list)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 /// A folder name from `joined_projects` as a path inside the staging root. A bare
