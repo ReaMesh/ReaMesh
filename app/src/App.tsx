@@ -33,6 +33,7 @@ import {
   useConnections,
 } from "@/lib/connection";
 import { offerInvite } from "@/lib/invite";
+import { callForUser, needsUser } from "@/lib/attention";
 import { dropAsk, followAsk, useJoinAsk } from "@/lib/joinAsk";
 import { askHudMessage, openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
 import { getOverlaySettings, setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
@@ -63,6 +64,10 @@ import { whatsNewDue, whatsNewSeen } from "@/lib/whatsNew";
 // How long a fresh launch waits for REAPER to answer before showing the
 // waiting screen (see `holdBlank`).
 const LAUNCH_GRACE_MS = 1200;
+
+/** How long REAPER may take to open a project before the app says that something
+ *  may be waiting there. */
+const OPENING_MS = 8000;
 
 // What REAPER's "Open the ReaMesh app" action opens when no app is connected.
 const isOpenLink = (url: string) => /^reamesh:\/\/open\/?$/i.test(url.trim());
@@ -252,6 +257,20 @@ function useLastSessionFeed(state: ExtState | undefined, port: number | undefine
     before.current = { port, state };
   }, [state, port]);
   return shown;
+}
+
+/** Calls the user back from REAPER when the way into a session waits for them. */
+function useCallBack(state: ExtState | undefined, port: number | undefined) {
+  const before = useRef<{ port: number; state: ExtState } | null>(null);
+  useEffect(() => {
+    if (port == null || !state) {
+      before.current = null;
+      return;
+    }
+    const prev = before.current?.port === port ? before.current.state : null;
+    if (needsUser(prev, state)) callForUser();
+    before.current = { port, state };
+  }, [state, port]);
 }
 
 type Talk = "chat" | "notes";
@@ -491,6 +510,7 @@ export default function App() {
   // Before the toasts: an error the block takes over gets none.
   const onLastSession = useLastSessionFeed(state, activePort);
   useErrorToasts(state, activePort, onLastSession);
+  useCallBack(state, activePort);
   useOverrideToasts(state, activePort);
   usePluginToasts(state, activePort);
   const { talk, openTalk, closeTalk } = useTalk(state, activePort);
@@ -767,7 +787,19 @@ export default function App() {
   useEffect(() => {
     if (instance?.busy) setBusySince(stateSeq);
   }, [instance?.busy]); // eslint-disable-line react-hooks/exhaustive-deps
-  const busy = !!instance?.busy && !state?.opening && stateSeq === busySince;
+  // Opening a project keeps REAPER busy anyway. When it takes long, a question may
+  // have come up there, about missing files for one.
+  const opening = !!state?.opening;
+  const [openingLong, setOpeningLong] = useState(false);
+  useEffect(() => {
+    if (!opening) return;
+    const id = setTimeout(() => setOpeningLong(true), OPENING_MS);
+    return () => {
+      clearTimeout(id);
+      setOpeningLong(false);
+    };
+  }, [opening, port]);
+  const busy = !!instance?.busy && stateSeq === busySince && (!opening || openingLong);
 
   // Every REAPER in a session, not only the one on screen: the quit handler
   // asks about them and leaves each. As text, so the effect runs on a change only.
@@ -899,8 +931,7 @@ export default function App() {
           refreshStatus();
         }}
       />
-      {/* REAPER may be waiting on a modal dialog. Hide this during the expected
-          pause while a completed download opens. */}
+      {/* REAPER may be waiting on a modal dialog. */}
       <AnimatePresence>
         {needsRestart && (
           <motion.div
@@ -948,11 +979,13 @@ export default function App() {
             >
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="text-[12.5px] font-medium leading-tight text-foreground">
-                  {t("reaperBusyTitle")}
+                  {t(opening ? "reaperBusyOpening" : "reaperBusyTitle")}
                 </span>
-                <span className="text-[11.5px] leading-snug text-muted-foreground">
-                  {t("reaperBusyHint")}
-                </span>
+                {!opening && (
+                  <span className="text-[11.5px] leading-snug text-muted-foreground">
+                    {t("reaperBusyHint")}
+                  </span>
+                )}
               </span>
               <Button
                 variant="secondary"

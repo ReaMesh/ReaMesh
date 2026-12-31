@@ -122,6 +122,7 @@
   "etaAboutMinutes": "About {m} min to go",
   "reaperBusyTitle": "REAPER isn't responding",
   "reaperBusyHint": "A dialog is probably open there.",
+  "reaperBusyOpening": "REAPER may be waiting for an answer",
   "reaperNoAnswer": "REAPER is running, but the extension isn't answering. A dialog may be open there.",
   "reaperBusyShow": "Show REAPER",
   "welcome": "Welcome to ReaMesh",

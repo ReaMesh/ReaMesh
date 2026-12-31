@@ -1,5 +1,5 @@
-// The Lobby's "last session" block: which session just ended, why, and where the
-// guest's copy of it is. A module store, since the Lobby remounts on every screen
+// The Lobby's "last session" block: which session just ended or never began, why,
+// and where the guest's copy of it is. A module store, since the Lobby remounts on every screen
 // change and the frame that says why is gone by the next one. One per REAPER
 // instance. Cleared by a new session or the block's X.
 
@@ -63,6 +63,11 @@ export function lastSessionAfter(
   // The retry gave up or was cancelled: same session, newer reason.
   if (block && now.error && RETRY_ENDINGS.has(now.error.code)) {
     return { ...block, reason: now.error };
+  }
+  // A join that failed on the way. The way back into the block's own session isn't
+  // one: that keeps the reason it ended for.
+  if (before?.mode === "downloading" && now.error && before.session && before.session !== block?.name) {
+    return { name: before.session, reason: now.error, dir: "", linked: false };
   }
   return block;
 }

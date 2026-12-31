@@ -102,6 +102,20 @@ describe("lastSessionAfter", () => {
     expect(lastSessionAfter(frame({ mode: "downloading" }), failed, block)).toBe(block);
   });
 
+  it("says why a join failed on the way, and offers no copy of it", () => {
+    const stalled = entry("download_stalled");
+    const joining = frame({ mode: "downloading", session: "Nightfall", session_dir: DIR });
+    const failed = { name: "Nightfall", reason: stalled, dir: "", linked: false };
+    expect(lastSessionAfter(joining, frame({ mode: "idle", error: stalled }), null)).toEqual(failed);
+    // Nor does an older session stand there instead.
+    const older = { ...block, name: "Other" };
+    expect(lastSessionAfter(joining, frame({ mode: "idle", error: stalled }), older)).toEqual(failed);
+    // Cancelled: nothing to say.
+    expect(lastSessionAfter(joining, frame({ mode: "idle" }), null)).toBeNull();
+    // The way back into the session that just ended.
+    expect(lastSessionAfter(joining, frame({ mode: "idle", error: stalled }), block)).toBe(block);
+  });
+
   it("goes when a new session starts", () => {
     expect(lastSessionAfter(frame({}), guest, block)).toBeNull();
     expect(lastSessionAfter(frame({}), host, block)).toBeNull();
