@@ -60,9 +60,11 @@ export function subscribeMediaFolder(cb: () => void): () => void {
   return subscribe(cb);
 }
 
-/** For sending: as stored, in case the other window changed it last. */
+/** For sending: as stored, in case the other window changed it last. A folder
+ *  that leaves the project isn't sent, which makes it the default one. */
 export function getMediaFolder(): MediaFolder {
-  return read();
+  const stored = read();
+  return leavesProject(stored.folder) ? { ...stored, folder: "" } : stored;
 }
 
 export function useMediaFolder(): MediaFolder {
@@ -95,11 +97,23 @@ export function cleanRelativeFolder(s: string): string {
   return parts.join("/");
 }
 
-/** The placeholders a custom folder may use, in the order the app offers them.
- *  Filled in by the extension when hosting starts (`expandFolderTemplate` in
- *  reamesh.cpp); the app only previews them. */
+/** Whether a folder as typed, its placeholders still in it, points out of the
+ *  project: a full path (`/x`, `\\server`, `~`, `C:`) or one with a `..` in it.
+ *  Asked before the placeholders are filled in, because filling them in tidies
+ *  a leading separator and a `..` away and would make folders inside the
+ *  project of them. */
+export function leavesProject(typed: string): boolean {
+  const s = typed.trim();
+  return /^([/\\~]|[a-z]:)/i.test(s) || s.split(/[/\\]/).some((part) => part.trim() === "..");
+}
+
+/** The placeholders a custom folder may use. Filled in by the extension when
+ *  hosting starts (`expandFolderTemplate` in reamesh.cpp); the app only previews
+ *  them. */
 export const FOLDER_VARS = ["project", "author", "date", "year", "month", "day", "time"] as const;
 export type FolderVar = (typeof FOLDER_VARS)[number];
+/** The ones worth a button. The parts of a date are for those who know them. */
+export const FOLDER_CHIPS = ["project", "author", "date", "time"] as const satisfies readonly FolderVar[];
 
 export interface FolderValues {
   project: string;
