@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useConnections } from "./connection";
+import type { MsgKey } from "./i18n";
 
 // The in-app updater, mirrored from the backend (src-tauri/src/updater.rs),
 // which owns it so every window (main, and Settings on macOS) shows the same state. A
@@ -12,6 +14,8 @@ export type UpdatePhase = "idle" | "checking" | "current" | "downloading" | "rea
 
 export interface UpdateState {
   phase: UpdatePhase;
+  /** What failed last; it counts while `phase` is "failed". */
+  failed?: "check" | "download" | "install" | null;
   /** The version on offer ("" until a check found one). */
   version: string;
   /** 0..1 while downloading (0 when the size is unknown). */
@@ -78,6 +82,23 @@ function subscribe(cb: () => void) {
   start();
   listeners.add(cb);
   return () => listeners.delete(cb);
+}
+
+/** An update was there and didn't make it onto this computer. A check that got
+ *  no answer is less: it says nothing about an update. */
+export function updateBroke(u: UpdateState): boolean {
+  return u.phase === "failed" && (u.failed === "download" || u.failed === "install");
+}
+
+/** The words for `phase` "failed". */
+export function updateFailedKey(u: UpdateState): MsgKey {
+  return updateBroke(u) ? "updateFailed" : "updateCheckFailed";
+}
+
+/** Whether a session runs in any REAPER. It stays up while the app restarts,
+ *  which looks like leaving, so a restart is offered with that said. */
+export function useInSession(): boolean {
+  return useConnections().instances.some((i) => i.state?.mode === "hosting" || i.state?.mode === "client");
 }
 
 export function getUpdate(): UpdateState {

@@ -172,10 +172,11 @@ if (import.meta.env.DEV && params.get("mock") === "tauri") {
         case "firewall_allowed":
           return params.get("fw") === "allowed"; // ?fw=allowed hides the firewall notice
         case "update_state": {
-          // ?update=downloading|ready|current previews the update indicator.
+          // ?update=downloading|ready|current|failed previews the update
+          // indicator (&failed=check|download|install says what failed).
           const phase = params.get("update");
           if (!phase) return undefined;
-          return { phase, version: "0.2.0", progress: 0.43, can_restart: true };
+          return { phase, failed: params.get("failed"), version: "0.2.0", progress: 0.43, can_restart: true };
         }
         case "get_update_auto":
           return true;

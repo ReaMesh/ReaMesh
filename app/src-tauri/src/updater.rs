@@ -49,13 +49,27 @@ pub enum Phase {
     Downloading,
     /// Downloaded and verified, waiting for the user's restart.
     Ready,
-    /// The last check or download failed; the next check starts over.
+    /// The last check, download or installation failed (`UpdateState::failed`
+    /// says which); the next check starts over.
     Failed,
+}
+
+/// Where an update got stuck. A check without an answer says nothing about an
+/// update; the other two mean there is one that isn't on this computer.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Check,
+    Download,
+    Install,
 }
 
 #[derive(Clone, Serialize, Default)]
 pub struct UpdateState {
     pub phase: Phase,
+    /// What failed last, for `phase` `Failed`. It outlasts the next check: one
+    /// without an answer doesn't mean the update made it after all.
+    pub failed: Option<Step>,
     /// The version on offer ("" until a check found one).
     pub version: String,
     /// Download progress 0..1 (0 when the size is unknown).
@@ -75,6 +89,7 @@ struct Inner {
 static INNER: Mutex<Inner> = Mutex::new(Inner {
     state: UpdateState {
         phase: Phase::Idle,
+        failed: None,
         version: String::new(),
         progress: 0.0,
         can_restart: false,
@@ -227,6 +242,7 @@ pub fn store_channel(app: &AppHandle, channel: Channel) {
             inner.pending = None;
             inner.proto = None;
             inner.state.phase = Phase::Idle;
+            inner.state.failed = None;
             inner.state.version.clear();
             inner.state.progress = 0.0;
         }
@@ -255,13 +271,24 @@ pub fn spawn_check(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = check_and_download(&app).await {
-            eprintln!("[reamesh] update check failed: {e}");
             set(&app, |i| {
+                let step = failed_step(&i.state);
+                eprintln!("[reamesh] update {step:?} failed: {e}");
                 i.state.phase = Phase::Failed;
+                i.state.failed = Some(step);
                 i.state.progress = 0.0;
             });
         }
     });
+}
+
+/// What an error of `check_and_download` stands for in this state.
+fn failed_step(state: &UpdateState) -> Step {
+    if state.phase == Phase::Downloading {
+        Step::Download
+    } else {
+        state.failed.unwrap_or(Step::Check)
+    }
 }
 
 async fn check_and_download(app: &AppHandle) -> Result<(), String> {
@@ -279,6 +306,7 @@ async fn check_and_download(app: &AppHandle) -> Result<(), String> {
     let Some(update) = update else {
         set(app, |i| {
             i.state.phase = Phase::Current;
+            i.state.failed = None;
             i.state.version.clear();
         });
         return Ok(());
@@ -320,6 +348,7 @@ async fn check_and_download(app: &AppHandle) -> Result<(), String> {
         // Switched channels while this downloaded: start over on the new one.
         set(app, |i| {
             i.state.phase = Phase::Idle;
+            i.state.failed = None;
             i.state.version.clear();
             i.state.progress = 0.0;
             i.proto = None;
@@ -331,6 +360,7 @@ async fn check_and_download(app: &AppHandle) -> Result<(), String> {
     let release = update.download_url.clone();
     set(app, |i| {
         i.state.phase = Phase::Ready;
+        i.state.failed = None;
         i.state.progress = 1.0;
         i.pending = Some((update, bytes));
     });
@@ -421,6 +451,7 @@ pub fn restart(app: &AppHandle) -> Result<(), String> {
         let _ = app.emit("update:restart-failed", e.to_string());
         set(app, |i| {
             i.state.phase = Phase::Failed;
+            i.state.failed = Some(Step::Install);
             i.pending = None;
         });
         return Err(e.to_string());
@@ -528,4 +559,24 @@ pub fn get_update_channel(app: AppHandle) -> ChannelInfo {
 #[tauri::command]
 pub fn set_update_channel(app: AppHandle, channel: Channel) {
     store_channel(&app, channel);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_without_an_answer_keeps_an_earlier_failure() {
+        let at = |phase, failed| UpdateState {
+            phase,
+            failed,
+            version: String::new(),
+            progress: 0.0,
+            can_restart: false,
+        };
+        assert!(failed_step(&at(Phase::Checking, None)) == Step::Check);
+        assert!(failed_step(&at(Phase::Downloading, None)) == Step::Download);
+        assert!(failed_step(&at(Phase::Downloading, Some(Step::Install))) == Step::Download);
+        assert!(failed_step(&at(Phase::Checking, Some(Step::Install))) == Step::Install);
+    }
 }

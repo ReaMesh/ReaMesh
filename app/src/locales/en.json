@@ -598,6 +598,7 @@
   "updateReady": "{version} is ready",
   "updateReadyAfterSession": "{version} is ready. You can restart after the session.",
   "updateCheckFailed": "Couldn't check for updates",
+  "updateFailed": "The update didn't work",
   "restartNow": "Restart",
   "later": "Later",
   "autoCheckUpdates": "Check for updates automatically",

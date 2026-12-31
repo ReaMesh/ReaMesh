@@ -598,6 +598,7 @@
   "updateReady": "{version} ist bereit",
   "updateReadyAfterSession": "{version} ist bereit. Neustart nach der Session möglich.",
   "updateCheckFailed": "Update-Suche fehlgeschlagen",
+  "updateFailed": "Das Update hat nicht geklappt",
   "restartNow": "Neu starten",
   "later": "Später",
   "autoCheckUpdates": "Automatisch nach Updates suchen",
