@@ -185,7 +185,7 @@ describe("the host card's line", () => {
       "Wer dort einen Code hat, sieht die Session. Zum Beitreten braucht es das Passwort.",
     );
     expect(hostListNote([band], ["band"], true)).toBe(
-      "Die Session bleibt aus den Listen. Einladen geht weiter per Code.",
+      "Die Session bleibt aus den Listen. Einladen geht weiter per Link.",
     );
   });
 });

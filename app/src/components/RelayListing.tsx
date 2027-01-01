@@ -9,7 +9,7 @@ import { usingKeys } from "@/lib/focus";
 import { t } from "@/lib/i18n";
 import type { RelayCode } from "@/lib/relay";
 import { relayName, setRelayListed, useHiddenRelays } from "@/lib/relayLists";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, hitArea } from "@/lib/utils";
 
 // Where a session is visible: one switch per relay that keeps a list. It opens from a quiet line with a chevron, the same one on the
 // host card and in a running session, and looks like the app's other small
@@ -81,6 +81,7 @@ export function RelayListingLine({
               "flex max-w-full items-center gap-[3px] rounded text-left text-[12px] transition-colors",
               warn ? "text-amber-500" : "text-muted-foreground hover:text-foreground",
               focusRing,
+              hitArea,
             )}
           >
             <span className="truncate">{children}</span>

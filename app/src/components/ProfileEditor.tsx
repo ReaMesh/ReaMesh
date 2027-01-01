@@ -33,13 +33,13 @@ export function ProfileFields({
 }: {
   large?: boolean;
   autoFocus?: boolean;
-  /** Enter in the name field; Escape too where that folds a card away. */
-  onDone?: () => void;
+  /** Enter in the name field (`entered`); Escape too where that folds a card away. */
+  onDone?: (entered: boolean) => void;
 }) {
   const profile = useProfile();
   const onKeyDown = (e: KeyboardEvent) => {
     // Enter also picks a suggestion while composing (Japanese, Chinese).
-    if (e.key === "Enter" ? !e.nativeEvent.isComposing : e.key === "Escape" && !large) onDone?.();
+    if (e.key === "Enter" ? !e.nativeEvent.isComposing : e.key === "Escape" && !large) onDone?.(e.key === "Enter");
   };
   // A name still being composed (Japanese, Chinese) is cut once it is done.
   const rename = (name: string, composing: boolean) =>

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion, useAnimate, useReducedMotion } from "motion/react";
 import { Bluetooth, Check, LockKeyhole, Megaphone, Star, Ticket, TriangleAlert, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
@@ -28,8 +28,11 @@ import { Hint } from "@/components/Hint";
 import { RelayListingLine } from "@/components/RelayListing";
 import { FOUND_COLOR, inkFor } from "@/lib/colors";
 import { send, useActiveInstance } from "@/lib/connection";
+import { usingKeys } from "@/lib/focus";
+import { focusPast } from "@/lib/focusNext";
 import { stageHostPass } from "@/lib/hostPass";
 import { offerInvite, takeInvite, useInviteSeq } from "@/lib/invite";
+import { readInvite } from "@/lib/inviteText";
 import { askToJoin, justLeft } from "@/lib/joinAsk";
 import {
   hostListNote,
@@ -45,11 +48,13 @@ import {
 import { familiarFirst } from "@/lib/knownHosts";
 import { formatBytes } from "@/lib/format";
 import { t } from "@/lib/i18n";
-import { relayHost } from "@/lib/relay";
+import { parseRelayCode, relayHost } from "@/lib/relay";
+import { offerRelayLink } from "@/lib/relayLink";
 import { noticeActive, noticeApplies, noticeWhen, type RelayAbout } from "@/lib/relayInfo";
 import { relayAbout, useRelays } from "@/lib/relays";
 import { localizeLogEntry, reconnectingText } from "@/lib/log";
 import { shownUnsent, type ChatFrame } from "@/lib/chat";
+import { keepLobbyTyped, lobbyTyped, type LobbyTyped } from "@/lib/lobbyTyped";
 import type { NotesFrame } from "@/lib/notes";
 import { isCopyRefusal, setLastSession, useLastSession, type LastSession } from "@/lib/lastSession";
 import { REPO_URL, finishStarAsk, starAskDue, useStarAsk } from "@/lib/starAsk";
@@ -67,12 +72,12 @@ import { getProfile, useProfile } from "@/lib/profile";
 import { nearbyBlocked, setNearby, useNearby } from "@/lib/nearby";
 import { openSettings } from "@/lib/settingsTab";
 import { showTailscaleSteps } from "@/lib/tailscale";
-import { decodeTicket, normalizeTicket, ticketAddrs, ticketReach } from "@/lib/ticket";
+import { decodeTicket, ticketAddrs, ticketReach } from "@/lib/ticket";
 import { initials, type ExtState, type LogEntry, type SessionAd } from "@/lib/types";
 import { checkForUpdate, restartToUpdate, useUpdate } from "@/lib/updater";
 import { protoSkew } from "@/lib/version";
 import { isWindows, revealLabel } from "@/lib/platform";
-import { cn, focusRing } from "@/lib/utils";
+import { cn, focusRing, focusRingInset, hitArea } from "@/lib/utils";
 
 /// Shortest passphrase accepted by the host form. This is only a minimum for
 /// avoiding misleadingly weak protected sessions, not a security guarantee.
@@ -86,6 +91,9 @@ const CHECK_TIMEOUT_MS = 12_000;
 /// Ticket checks legitimately take longer: the extension is dialing a host that
 /// may be across a VPN, and only fast-fails after its own connect timeout.
 const TICKET_CHECK_TIMEOUT_MS = 35_000;
+/// Until then the ring on the button says enough; after it the card says what it
+/// waits for, and lets go of it.
+const CHECK_SLOW_MS = 3_000;
 
 /** What a relay section's rows count as already there when the Lobby opens. */
 const RELAY_FIRST_ANSWER_MS = 6000;
@@ -102,8 +110,12 @@ const HERE = { height: "auto", marginTop: 0, opacity: 1, filter: "blur(0px)" };
 /** The small text buttons under the list. */
 const quietLink = cn(
   "inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-[12px] font-medium text-muted-foreground transition-colors hover:text-foreground",
-  focusRing,
+  hitArea,
+  focusRingInset,
 );
+
+/** Around a field whose content was refused, also while it has the focus. */
+const refused = "ring-1 ring-red-500/70 aria-invalid:ring-red-500/70 dark:aria-invalid:ring-red-500/70";
 
 type CheckOutcome = "ok" | "bad" | "banned" | "version" | "unverified" | "unknown";
 type CheckError = "" | Exclude<CheckOutcome, "ok">;
@@ -117,30 +129,48 @@ function checkErrorText(error: CheckError): string {
   return t("checkNoAnswer");
 }
 
-/** How far the code of a host that doesn't answer carries, when that may be why:
+/** How far the link of a host that doesn't answer carries, when that may be why:
  *  only through the host's network, or also over Tailscale. */
-function codeReach(code: string): "lan" | "tailscale" | null {
-  const ips = ticketAddrs(code)?.ips ?? [];
-  if (!ips.length || decodeTicket(code)?.relays) return null;
+function linkReach(link: string): "lan" | "tailscale" | null {
+  const ips = ticketAddrs(link)?.ips ?? [];
+  if (!ips.length || decodeTicket(link)?.relays) return null;
   const reach = ticketReach(ips);
   return reach === "public" ? null : reach === "lan" ? "lan" : "tailscale";
 }
 
-/** Run a passphrase pre-check until it answers, is replaced, or times out. */
+/** Ends the check that is running. The extension only does one at a time: the card that
+ *  asks next takes it over, and the one before is simply no longer waiting. */
+let endCheck: (() => void) | null = null;
+
+interface Check {
+  checking: boolean;
+  /** It takes longer than usual. */
+  slow: boolean;
+  begin: () => void;
+  cancel: () => void;
+}
+
+/** Run a passphrase pre-check until it answers, is replaced or cancelled, or times out. */
 function usePassphraseCheck(
   sid: string | undefined,
   probe: ExtState["probe"],
   timeoutMs: number,
   onResult: (outcome: CheckOutcome) => void,
-) {
+): Check {
   const [checking, setChecking] = useState(false);
+  const [slow, setSlow] = useState(false);
   // Ignore old results until this check reports that it is in flight.
   const sawPending = useRef(false);
   const cb = useRef(onResult);
   cb.current = onResult;
 
-  const finish = (outcome: CheckOutcome) => {
+  const end = useRef(() => {
     setChecking(false);
+    setSlow(false);
+    if (endCheck === end.current) endCheck = null;
+  });
+  const finish = (outcome: CheckOutcome) => {
+    end.current();
     cb.current(outcome);
   };
 
@@ -149,7 +179,7 @@ function usePassphraseCheck(
     if (!sid) return;
     if (probe?.session_id !== sid) {
       // Another check replaced this probe, so its answer will never arrive.
-      if (sawPending.current) finish("unknown");
+      if (sawPending.current) end.current();
       return;
     }
     if (probe.ok === null || probe.ok === undefined) {
@@ -177,18 +207,35 @@ function usePassphraseCheck(
 
   useEffect(() => {
     if (!checking) return;
-    const id = setTimeout(() => finish("unknown"), timeoutMs);
-    return () => clearTimeout(id);
+    const late = setTimeout(() => setSlow(true), CHECK_SLOW_MS);
+    const over = setTimeout(() => finish("unknown"), timeoutMs);
+    return () => {
+      clearTimeout(late);
+      clearTimeout(over);
+    };
   }, [checking, timeoutMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return {
     checking,
+    slow,
     begin: () => {
+      endCheck?.();
+      endCheck = end.current;
       sawPending.current = false;
       setChecking(true);
     },
-    reset: () => setChecking(false),
+    cancel: end.current,
   };
+}
+
+/** Something typed here that a trip to another screen doesn't lose. */
+function useTyped<K extends keyof LobbyTyped>(port: number | null, what: K) {
+  const [value, setValue] = useState(() => lobbyTyped(port)[what]);
+  const type = (next: LobbyTyped[K]) => {
+    keepLobbyTyped(port, { [what]: next });
+    setValue(next);
+  };
+  return [value, type] as const;
 }
 
 // Read the clipboard for the Paste button. Returns "" if the webview denies
@@ -217,12 +264,12 @@ function useShake() {
   return { scope, shake };
 }
 
-/** The small red "wrong password" line, coming into focus out of a slight blur. */
+/** The small red "wrong password" line, coming into focus out of a slight blur. It goes
+ *  into a `role="status"` that is there before it: only what appears in one is read out. */
 function ErrorLine({ children }: { children: React.ReactNode }) {
   const reduce = useReducedMotion();
   return (
     <motion.p
-      role="status"
       initial={reduce ? { opacity: 0 } : { opacity: 0, y: -4, filter: "blur(4px)" }}
       animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
       transition={{ duration: 0.2, ease: "easeOut", delay: reduce ? 0 : 0.06 }}
@@ -230,6 +277,16 @@ function ErrorLine({ children }: { children: React.ReactNode }) {
     >
       {children}
     </motion.p>
+  );
+}
+
+/** The same place while the host takes its time. */
+function Contacting() {
+  return (
+    <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+      <Waiting />
+      {t("contactingHost")}
+    </div>
   );
 }
 
@@ -263,7 +320,8 @@ function CloseButton({ className, ...props }: React.ComponentProps<"button">) {
       aria-label={t("close")}
       className={cn(
         "grid size-5 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground",
-        focusRing,
+        hitArea,
+        focusRingInset,
         className,
       )}
       {...props}
@@ -274,9 +332,15 @@ function CloseButton({ className, ...props }: React.ComponentProps<"button">) {
 }
 
 /** The same at the end of a section's label, lowered from the baseline of its
- *  text to the middle of it, and never making the line taller. */
-function SectionClose({ onClick }: { onClick: () => void }) {
-  return <CloseButton className="-mt-1.5 -mb-0.5 translate-y-[2.5px]" onClick={onClick} />;
+ *  text to the middle of it, and never making the line taller. `of` is that label. */
+function SectionClose({ of, onClick }: { of: string; onClick: React.MouseEventHandler<HTMLButtonElement> }) {
+  return (
+    <CloseButton
+      className="-mt-1.5 -mb-0.5 translate-y-[2.5px]"
+      aria-label={`${t("close")}: ${of}`}
+      onClick={onClick}
+    />
+  );
 }
 
 /** Add accessible text to the otherwise decorative lock icon. */
@@ -301,20 +365,61 @@ function Waiting() {
 }
 
 /** Keep the button's accessible name while its visible label becomes a spinner.
- *  The two trade places with the same blur crossfade as the copy buttons. */
+ *  The two trade places with the same blur crossfade as the copy buttons. Busy it takes
+ *  no clicks, but isn't disabled: that would take the keyboard's focus away. */
 function PendingButton({
   busy,
   label,
+  spoken = label,
   className,
+  onClick,
   ...rest
-}: React.ComponentProps<typeof Button> & { busy: boolean; label: string }) {
+}: React.ComponentProps<typeof Button> & {
+  busy: boolean;
+  label: string;
+  /** The label with what it is about, where several say the same. */
+  spoken?: string;
+}) {
   return (
-    <Button {...rest} aria-busy={busy || undefined} className={className}>
-      <SwapText value={busy ? "busy" : "idle"}>
-        {busy ? <Waiting /> : label}
-      </SwapText>
-      {busy && <span className="sr-only">{label}</span>}
+    <Button
+      {...rest}
+      aria-label={spoken}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
+      className={cn("aria-disabled:pointer-events-none aria-disabled:opacity-50", className)}
+      onClick={busy ? undefined : onClick}
+    >
+      <SwapText value={busy ? "busy" : label}>{busy ? <Waiting /> : label}</SwapText>
     </Button>
+  );
+}
+
+/** Join, then its ring, and after a while the way out of the waiting. */
+function JoinButton({
+  check,
+  name,
+  label = t("join"),
+  variant = "secondary",
+  disabled,
+  onClick,
+  ...rest
+}: Omit<React.ComponentProps<typeof PendingButton>, "busy" | "label" | "spoken"> & {
+  check: Check;
+  /** The session's. */
+  name: string;
+  label?: string;
+}) {
+  const { checking, slow, cancel } = check;
+  return (
+    <PendingButton
+      {...rest}
+      variant={slow ? "secondary" : variant}
+      disabled={disabled && !checking}
+      busy={checking && !slow}
+      label={slow ? t("cancel") : label}
+      spoken={`${slow ? t("cancel") : label}: ${name}`}
+      onClick={slow ? cancel : onClick}
+    />
   );
 }
 
@@ -373,11 +478,31 @@ function useReveal(on: boolean) {
 // Hosting or joining without a name would put a nameless face in everyone
 // else's roster. The Host / Join buttons ask the name card to open instead.
 const nameAsks = new Set<() => void>();
+/** What was pressed before there was a name: it goes on once there is one. */
+let afterName: (() => void) | null = null;
 /** True (and the name card asked to open) when there is no name yet. */
-function needName(): boolean {
+function needName(then: () => void): boolean {
+  afterName = null;
   if (getProfile().name.trim()) return false;
+  afterName = then;
   nameAsks.forEach((ask) => ask());
   return true;
+}
+
+/** `run` to call later: as it is by then, and not at all once its card is gone. */
+function useLater(run: () => void) {
+  const now = useRef(run);
+  now.current = run;
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true;
+    return () => {
+      here.current = false;
+    };
+  }, []);
+  return useRef(() => {
+    if (here.current) now.current();
+  }).current;
 }
 
 /** The screen's head: what this is, and your own face. The face opens your name
@@ -399,17 +524,32 @@ function NameCard() {
     nameAsks.add(ask);
     return () => {
       nameAsks.delete(ask);
+      afterName = null;
     };
   }, []);
+  const face = useRef<HTMLButtonElement>(null);
+  const shut = () => {
+    setOpen(false);
+    afterName = null;
+  };
+  /** From the keyboard: Enter also goes on with what the name was wanted for. */
+  const done = (entered: boolean) => {
+    if (!named) return;
+    const then = afterName;
+    face.current?.focus();
+    shut();
+    if (entered) then?.();
+  };
   return (
     <header className="shrink-0 px-4 pt-1.5">
       <div className="flex h-8 items-center justify-between gap-3 px-1">
         <ScreenTitle>{t("lobbyTitle")}</ScreenTitle>
         <Hint label={open || !named ? undefined : t("editProfile")}>
           <button
+            ref={face}
             type="button"
             aria-expanded={open}
-            onClick={() => setOpen((v) => !v)}
+            onClick={() => (open ? shut() : setOpen(true))}
             className={cn("group flex shrink-0 items-center gap-2 rounded-full", focusRing)}
           >
             <AnimatePresence initial={false}>
@@ -471,16 +611,12 @@ function NameCard() {
           >
             <div className="pt-3">
               <div className="rounded-xl bg-card p-3">
-                <ProfileFields
-                  key={asked}
-                  autoFocus
-                  onDone={() => named && setOpen(false)}
-                />
-                {asked > 0 && !named && (
-                  <p role="status" className="mt-2.5 px-0.5 text-[12px] text-amber-500">
-                    {t("nameFirst")}
-                  </p>
-                )}
+                <ProfileFields key={asked} autoFocus onDone={done} />
+                <div role="status">
+                  {asked > 0 && !named && (
+                    <p className="mt-2.5 px-0.5 text-[12px] text-amber-500">{t("nameFirst")}</p>
+                  )}
+                </div>
               </div>
             </div>
           </motion.div>
@@ -516,7 +652,7 @@ function SessionRow({
   face: React.ReactNode;
   name: string;
   locked: boolean;
-  /** Can't be joined from here: the name steps back with the face. */
+  /** Can't be joined from here: the name steps back a little, still easy to read. */
   dimmed?: boolean;
   line?: React.ReactNode;
   action?: React.ReactNode;
@@ -528,7 +664,7 @@ function SessionRow({
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-h-9 items-center gap-3">
           <div className="min-w-0 flex-1">
-            <div className={cn("flex items-center gap-1.5", dimmed && "opacity-45")}>
+            <div className={cn("flex items-center gap-1.5", dimmed && "text-foreground/70")}>
               <Hint label={name} overflowOnly>
                 <span data-name className="truncate text-[14px] leading-5 font-medium">{name}</span>
               </Hint>
@@ -548,7 +684,11 @@ function SessionRow({
 function HostLine({ session }: { session: SessionAd }) {
   return (
     <p className="flex gap-3 text-[12px] tabular-nums text-muted-foreground">
-      <Hint label={session.project_file} overflowOnly={!session.owner_name}>
+      <Hint
+        label={[session.owner_name, session.project_file].filter(Boolean).join("\n")}
+        overflowOnly={!session.owner_name}
+        className="whitespace-pre-line"
+      >
         <span className="truncate">{session.owner_name || session.project_file}</span>
       </Hint>
       {(session.bytes ?? 0) > 0 && (
@@ -559,8 +699,9 @@ function HostLine({ session }: { session: SessionAd }) {
 }
 
 /** A host on a newer build is the one case in the session list where this
- *  user can do something: fetch the update, then restart into it. Nothing
- *  when this channel has nothing newer. */
+ *  user can do something: fetch the update, then restart into it. One word for
+ *  both, the line next to it says what for. Nothing when this channel has nothing
+ *  newer. */
 function UpdateButton() {
   const update = useUpdate();
   if (update.phase === "current") return null;
@@ -571,7 +712,7 @@ function UpdateButton() {
       variant="secondary"
       className="min-w-[84px] shrink-0 text-[13px]"
       busy={update.phase === "checking" || update.phase === "downloading"}
-      label={ready ? t("restartNow") : t("updateShort")}
+      label={t("updateShort")}
       onClick={() => (ready ? restartToUpdate().catch(() => {}) : checkForUpdate())}
     />
   );
@@ -635,7 +776,9 @@ function RelayNotices({ port, info }: { port: number | null; info?: Record<strin
                 />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-[13px] leading-5 font-medium">{l.name}</p>
+                <Hint label={l.name} overflowOnly>
+                  <p className="truncate text-[13px] leading-5 font-medium">{l.name}</p>
+                </Hint>
                 <p className="text-[12px] leading-normal text-pretty text-muted-foreground">{l.text}</p>
                 {l.when && (
                   <p
@@ -648,7 +791,13 @@ function RelayNotices({ port, info }: { port: number | null; info?: Record<strin
                   </p>
                 )}
               </div>
-              <CloseButton onClick={() => close(l.key)} />
+              <CloseButton
+                aria-label={`${t("close")}: ${l.name}`}
+                onClick={(e) => {
+                  focusPast(e.currentTarget.parentElement);
+                  close(l.key);
+                }}
+              />
             </div>
           </motion.div>
         ))}
@@ -695,7 +844,7 @@ function SessionCard({
   // A session on a relay's list is reached like one from an invite link.
   const target = relay ? { ticket: relay.ticket } : { session_id: session.session_id };
 
-  const { checking, begin } = usePassphraseCheck(
+  const check = usePassphraseCheck(
     session.session_id,
     probe,
     relay ? TICKET_CHECK_TIMEOUT_MS : CHECK_TIMEOUT_MS,
@@ -728,44 +877,52 @@ function SessionCard({
 
   // Probe first to verify the passphrase and load the join preview.
   const beginJoin = () => {
-    if (checking) return;
+    if (check.checking) return;
     if (session.auth && !pass) return;
-    if (needName()) return;
+    if (needName(joinLater)) return;
     setError("");
-    begin();
+    check.begin();
     send({ cmd: "check", ...target, passphrase: pass }, port ?? undefined);
   };
-  const ask = useRef(() => {});
-  ask.current = () => (session.auth && !pass ? setOpen(true) : beginJoin());
+  const joinLater = useLater(beginJoin);
+  const start = useLater(() => (session.auth && !pass ? setOpen(true) : beginJoin()));
   useEffect(() => {
     const id = session.session_id;
-    const start = () => ask.current();
     joinAsks.set(id, start);
     return () => {
       if (joinAsks.get(id) === start) joinAsks.delete(id);
     };
-  }, [session.session_id]);
+  }, [session.session_id, start]);
   const showField = session.auth && open;
   const revealRef = useReveal(showField);
   // Fold the field away again when it is left empty, unless a check runs or
   // a refusal is still on show.
   const foldIfEmpty = (e: React.FocusEvent<HTMLDivElement>) => {
-    if (pass || checking || error) return;
+    if (pass || check.checking || error) return;
     if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
     setOpen(false);
   };
 
+  // Escape folds the field away under the keyboard: it goes on at Join.
+  const backToJoin = useRef(false);
+  const status = useId();
   // One button that moves: at the end of the row while the field is folded,
   // beside the field, and as tall, once it opens.
   const joinButton = (besideField: boolean) => (
     <motion.div layoutId={`join-${session.session_id}`} transition={FOLD} className="shrink-0">
-      <PendingButton
+      <JoinButton
+        ref={(el) => {
+          if (!el || besideField || !backToJoin.current) return;
+          backToJoin.current = false;
+          el.focus({ preventScroll: true });
+        }}
+        check={check}
+        name={session.session_name}
+        // Which of the two devices it goes to can't be told.
+        label={session.contested ? t("joinContested") : undefined}
         size="sm"
-        variant="secondary"
         className={cn("min-w-[84px] text-[13px]", besideField && "h-9")}
-        disabled={(besideField && !pass) || checking}
-        busy={checking}
-        label={t("join")}
+        disabled={besideField && !pass}
         onClick={session.auth && !besideField ? () => setOpen(true) : beginJoin}
       />
     </motion.div>
@@ -844,18 +1001,20 @@ function SessionCard({
                         ref={focusInPlace}
                         value={pass}
                         aria-label={t("passwordFor", { name: session.session_name })}
+                        aria-invalid={!!error || undefined}
+                        aria-describedby={status}
                         placeholder={t("password")}
-                        className={cn(
-                          "border-0 bg-muted text-[13px]",
-                          error && "ring-1 ring-red-500/70",
-                        )}
+                        className={cn("border-0 bg-muted text-[13px]", error && refused)}
                         onChange={(e) => {
                           setPass(e.target.value);
                           setError("");
                         }}
                         onKeyDown={(e) => {
                           if (e.key === "Enter" && pass) beginJoin();
-                          if (e.key === "Escape" && !pass && !checking) setOpen(false);
+                          if (e.key === "Escape" && !pass && !check.checking) {
+                            backToJoin.current = true;
+                            setOpen(false);
+                          }
                         }}
                       />
                     </div>
@@ -865,34 +1024,36 @@ function SessionCard({
               </motion.div>
             )}
           </AnimatePresence>
-          <ErrorFold gap="pt-1.5">
-            {error && <ErrorLine>{checkErrorText(error)}</ErrorLine>}
-          </ErrorFold>
+          <div role="status" id={status}>
+            <ErrorFold gap="pt-1.5">
+              {check.slow ? <Contacting /> : error && <ErrorLine>{checkErrorText(error)}</ErrorLine>}
+            </ErrorFold>
+          </div>
         </div>
       </SessionRow>
     </motion.div>
   );
 }
 
-// Ticket parsing lives in lib/ticket.ts (unit-tested; mirrors the extension's
-// parse_ticket so the app never accepts a link the extension would refuse).
+/** How long the typing has to rest before what is there is called no link. */
+const JUDGE_AFTER = 800;
 
-// Join hosts that are not discoverable through mDNS through an invite code:
-// pasted here, or opened from a chat/browser (the OS hands it to the app, see
-// lib/invite). A quiet link under the list, or the one button of an empty
-// Lobby, that opens in place into a section like the ones above it: first the
-// field, then the session the code is for.
+// Join hosts that are not discoverable through mDNS through an invite link:
+// pasted here, alone or with the message around it (lib/inviteText), or opened
+// from a chat/browser (the OS hands it to the app, see lib/invite). A quiet link
+// under the list, or the one button of an empty Lobby, that opens in place into a
+// section like the ones above it: first the field, then the session it leads to.
 function InviteCard({
-  code: raw,
-  onCode: setRaw,
+  text: raw,
+  onText: setRaw,
   centered,
   sessions,
   probe,
   port,
 }: {
   /** What was typed or pasted so far, null while the section is closed. */
-  code: string | null;
-  onCode: (code: string | null) => void;
+  text: string | null;
+  onText: (text: string | null) => void;
   /** Under the empty Lobby's middle: a button instead of the quiet link. */
   centered: boolean;
   sessions: SessionAd[];
@@ -900,17 +1061,14 @@ function InviteCard({
   port: number | null;
 }) {
   const open = raw !== null;
-  const [pass, setPass] = useState(() => {
-    const back = justLeft();
-    return back?.code !== undefined ? back.pass : "";
-  });
+  const [pass, setPass] = useTyped(port, "invitePass");
   const [error, setError] = useState<CheckError>("");
   const { scope: shakeScope, shake } = useShake();
-  const ticket = decodeTicket(raw ?? "");
-  const code = normalizeTicket(raw ?? "");
-  const invalid = code.length > 0 && !ticket;
+  const read = readInvite(raw ?? "");
+  const ticket = read.kind === "link" ? read.ticket : null;
+  const link = read.kind === "link" ? read.link : "";
   const name = ticket?.name || t("sessionFallback");
-  // The code names no host, but the check waits for the pinned host's own
+  // The link names no host, but the check waits for the pinned host's own
   // signed announce, and that carries the name it goes by. Matched on the
   // pinned peer id, so another device announcing the same id can't lend it one.
   const host = ticket
@@ -918,10 +1076,10 @@ function InviteCard({
     : undefined;
 
   // The invite the last check was for: what it found belongs to no other.
-  const probed = useRef<{ peer: string; code: string; name: string; pass: string } | null>(null);
+  const probed = useRef<{ peer: string; link: string; name: string; pass: string } | null>(null);
 
   // Invite checks get a longer deadline because the host may be across a VPN.
-  const { checking, begin, reset } = usePassphraseCheck(
+  const check = usePassphraseCheck(
     ticket?.sid,
     probe,
     TICKET_CHECK_TIMEOUT_MS,
@@ -932,13 +1090,13 @@ function InviteCard({
           port,
           session: ticket.sid,
           name: p.name,
-          target: { ticket: p.code },
+          target: { ticket: p.link },
           pass: p.pass,
           hostId: p.peer,
           hostName: host?.owner_name,
           hostColor: host?.owner_color,
           bytes: host?.bytes,
-          code: raw ?? "",
+          code: p.link,
           preview: probe?.preview,
         });
       }
@@ -954,14 +1112,15 @@ function InviteCard({
 
   // Probe first to verify the passphrase and load the join preview.
   const beginJoin = () => {
-    if (!ticket || checking) return;
+    if (!ticket || check.checking) return;
     if (ticket.auth && !pass) return;
-    if (needName()) return;
+    if (needName(joinLater)) return;
     setError("");
-    probed.current = { peer: ticket.peer, code, name, pass };
-    begin();
-    send({ cmd: "check", ticket: code, passphrase: pass }, port ?? undefined);
+    probed.current = { peer: ticket.peer, link, name, pass };
+    check.begin();
+    send({ cmd: "check", ticket: link, passphrase: pass }, port ?? undefined);
   };
+  const joinLater = useLater(beginJoin);
 
   // A link the OS opened the app with: fill it in and wait. Nothing is dialed
   // until the user presses Join (or enters the passphrase), so a link opened
@@ -969,33 +1128,80 @@ function InviteCard({
   // Also runs on mount, for a link that arrived while another screen was up.
   const inviteSeq = useInviteSeq();
   useEffect(() => {
-    const link = takeInvite();
-    if (!link) return;
+    const arrived = takeInvite();
+    if (!arrived) return;
     // Whatever was being checked was another invite.
     probed.current = null;
-    reset();
-    setRaw(link);
+    check.cancel();
+    setRaw(arrived);
     setPass("");
     setError("");
   }, [inviteSeq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The X in the head: fold back to the one line and forget the code, so it
-  // reopens fresh.
+  // The X in the head: fold back to the one line and forget the link, so it
+  // reopens fresh. The keyboard goes back to that line.
+  const backToLink = useRef(false);
   const close = () => {
+    backToLink.current = usingKeys();
     setRaw(null);
     setPass("");
     setError("");
-    reset();
+    check.cancel();
+  };
+  const opener = (el: HTMLButtonElement | null) => {
+    if (!el || !backToLink.current) return;
+    backToLink.current = false;
+    el.focus({ preventScroll: true });
   };
 
+  // No complaint about a link somebody is in the middle of typing.
+  const [judged, setJudged] = useState(raw);
+  useEffect(() => {
+    const id = setTimeout(() => setJudged(raw), JUDGE_AFTER);
+    return () => clearTimeout(id);
+  }, [raw]);
+  const enter = (text: string, pasted: boolean) => {
+    setRaw(text);
+    setError("");
+    if (pasted) setJudged(text);
+  };
+
+  // Everyone who hosts through that relay shows up here once it was added.
+  const relays = useRelays();
+  const adding = useRef("");
+  const addRelay = (code: string) => {
+    adding.current = parseRelayCode(code)?.peer ?? "";
+    offerRelayLink(code);
+  };
+  useEffect(() => {
+    if (!adding.current || !relays.some((r) => r.peer === adding.current)) return;
+    adding.current = "";
+    close();
+  }, [relays]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const status = useId();
   const revealRef = useReveal(open);
   // Whoever has a relay knows how to reach the others.
-  const elsewhere = useRelays().length === 0 && (
+  const elsewhere = relays.length === 0 && (
     <button type="button" onClick={showTailscaleSteps} className={quietLink}>
       <span className="truncate">{t("notSameNetwork")}</span>
     </button>
   );
-  const reach = error === "unknown" ? codeReach(raw ?? "") : null;
+  const reach = error === "unknown" ? linkReach(link) : null;
+  const inText = "rounded font-medium text-foreground/80 transition-colors hover:text-foreground";
+  // With an invite in hand, joining is what this screen is for.
+  const join = (
+    <JoinButton
+      check={check}
+      name={name}
+      variant="default"
+      autoFocus={!ticket?.auth}
+      size={ticket?.auth ? "default" : "sm"}
+      className="min-w-[84px] shrink-0 px-3 text-[13px]"
+      disabled={!!ticket?.auth && !pass}
+      onClick={beginJoin}
+    />
+  );
   const fade = {
     initial: { opacity: 0, filter: "blur(4px)" },
     animate: { opacity: 1, filter: "blur(0px)", transition: { duration: 0.2 } },
@@ -1013,21 +1219,21 @@ function InviteCard({
         <AnimatePresence mode="popLayout" initial={false}>
           {open ? (
             <motion.div key="head" {...fade}>
-              <SectionLabel aside={<SectionClose onClick={close} />}>{t("inviteCode")}</SectionLabel>
+              <SectionLabel aside={<SectionClose of={t("inviteLink")} onClick={close} />}>{t("inviteLink")}</SectionLabel>
             </motion.div>
           ) : centered ? (
             <motion.div key="button" {...fade} className="flex flex-col items-center gap-2.5">
-              <Button variant="secondary" className="text-[13px]" onClick={() => setRaw("")}>
+              <Button ref={opener} variant="secondary" className="text-[13px]" onClick={() => setRaw("")}>
                 <Ticket className="size-4 text-muted-foreground" aria-hidden="true" />
-                {t("enterInviteCode")}
+                {t("enterInviteLink")}
               </Button>
               {elsewhere}
             </motion.div>
           ) : (
             <motion.div key="link" {...fade} className="flex justify-between gap-3">
-              <button type="button" onClick={() => setRaw("")} className={quietLink}>
+              <button ref={opener} type="button" onClick={() => setRaw("")} className={quietLink}>
                 <Ticket className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{t("enterInviteCode")}</span>
+                <span className="truncate">{t("enterInviteLink")}</span>
               </button>
               {elsewhere}
             </motion.div>
@@ -1048,7 +1254,7 @@ function InviteCard({
             <Group>
               <AutoHeight>
                 {ticket ? (
-                  // The code has done its job: what is left is the session, as
+                  // The link has done its job: what is left is the session, as
                   // the lists show it. Its host only has a face once it answered.
                   <SessionRow
                     face={
@@ -1066,20 +1272,7 @@ function InviteCard({
                     name={name}
                     locked={ticket.auth}
                     line={host && <HostLine session={host} />}
-                    action={
-                      !ticket.auth && (
-                        <PendingButton
-                          size="sm"
-                          variant="secondary"
-                          autoFocus
-                          className="min-w-[84px] shrink-0 text-[13px]"
-                          disabled={checking}
-                          busy={checking}
-                          label={t("join")}
-                          onClick={beginJoin}
-                        />
-                      )
-                    }
+                    action={!ticket.auth && join}
                   >
                     <div ref={shakeScope}>
                       {ticket.auth && (
@@ -1088,43 +1281,41 @@ function InviteCard({
                             value={pass}
                             autoFocus
                             aria-label={t("passwordFor", { name })}
+                            aria-invalid={!!error || undefined}
+                            aria-describedby={status}
                             placeholder={t("password")}
-                            className={cn(
-                              "border-0 bg-muted text-[13px]",
-                              error && "ring-1 ring-red-500/70",
-                            )}
+                            className={cn("border-0 bg-muted text-[13px]", error && refused)}
                             onChange={(e) => {
                               setPass(e.target.value);
                               setError("");
                             }}
                             onKeyDown={(e) => e.key === "Enter" && pass && beginJoin()}
                           />
-                          <PendingButton
-                            variant="secondary"
-                            className="min-w-[84px] shrink-0 px-3 text-[13px]"
-                            disabled={!pass || checking}
-                            busy={checking}
-                            label={t("join")}
-                            onClick={beginJoin}
-                          />
+                          {join}
                         </div>
                       )}
-                      {error && (
-                        <div className="pt-1.5">
-                          <ErrorLine>
-                            {reach ? t(reach === "lan" ? "checkOnlyLan" : "checkTailscale") : checkErrorText(error)}{" "}
-                            {reach && (
-                              <button
-                                type="button"
-                                onClick={showTailscaleSteps}
-                                className={cn("rounded font-medium text-foreground/80 hover:text-foreground", focusRing)}
-                              >
-                                {t(reach === "lan" ? "howOverInternet" : "howItWorks")}
-                              </button>
+                      <div role="status" id={status}>
+                        {(check.slow || error) && (
+                          <div className="pt-1.5">
+                            {check.slow ? (
+                              <Contacting />
+                            ) : (
+                              <ErrorLine>
+                                {reach ? t(reach === "lan" ? "checkOnlyLan" : "checkTailscale") : checkErrorText(error)}{" "}
+                                {reach && (
+                                  <button
+                                    type="button"
+                                    onClick={showTailscaleSteps}
+                                    className={cn(inText, hitArea, focusRing)}
+                                  >
+                                    {t(reach === "lan" ? "howOverInternet" : "howItWorks")}
+                                  </button>
+                                )}
+                              </ErrorLine>
                             )}
-                          </ErrorLine>
-                        </div>
-                      )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </SessionRow>
                 ) : (
@@ -1132,15 +1323,16 @@ function InviteCard({
                     <div className="flex gap-2">
                       <Input
                         value={raw ?? ""}
-                        aria-label={t("inviteCode")}
+                        aria-label={t("inviteLink")}
+                        aria-invalid={(read.kind === "none" && judged === raw) || undefined}
+                        aria-describedby={status}
                         placeholder="reamesh://join/…"
                         spellCheck={false}
                         autoFocus
-                        className="border-0 bg-muted text-[13px]"
-                        onChange={(e) => {
-                          setRaw(e.target.value);
-                          setError("");
-                        }}
+                        className="border-0 bg-muted text-[13px] aria-invalid:ring-foreground/40 dark:aria-invalid:ring-foreground/40"
+                        onChange={(e) =>
+                          enter(e.target.value, (e.nativeEvent as InputEvent).inputType === "insertFromPaste")
+                        }
                         onKeyDown={(e) => e.key === "Escape" && !raw && close()}
                       />
                       <Button
@@ -1148,20 +1340,33 @@ function InviteCard({
                         className="min-w-[84px] px-3 text-[13px]"
                         onClick={async () => {
                           const text = await readClipboard();
-                          if (text) {
-                            setRaw(text);
-                            setError("");
-                          }
+                          if (text) enter(text, true);
                         }}
                       >
                         {t("pasteInvite")}
                       </Button>
                     </div>
-                    {invalid && (
-                      <div className="pt-1.5">
-                        <ErrorLine>{t("invalidTicket")}</ErrorLine>
-                      </div>
-                    )}
+                    <div role="status" id={status}>
+                      {read.kind === "relay" ? (
+                        <p className="pt-1.5 text-[12px] text-pretty text-muted-foreground">
+                          {t("inviteIsRelay")}{" "}
+                          <button
+                            type="button"
+                            onClick={() => addRelay(read.code)}
+                            className={cn(inText, hitArea, focusRing)}
+                          >
+                            {t("relayAdd")}
+                          </button>
+                        </p>
+                      ) : (
+                        read.kind === "none" &&
+                        judged === raw && (
+                          <div className="pt-1.5">
+                            <ErrorLine>{t("invalidTicket")}</ErrorLine>
+                          </div>
+                        )
+                      )}
+                    </div>
                   </div>
                 )}
               </AutoHeight>
@@ -1179,6 +1384,7 @@ function HostCard({
   warning,
   aborted,
   port,
+  quiet,
   notes,
 }: {
   project: string;
@@ -1188,16 +1394,19 @@ function HostCard({
   /** Counts hosts that ended at a cancelled Save As. */
   aborted: ExtState["host_aborted"];
   port: number | null;
+  /** Someone holds an invite: joining it is the one bright button then. */
+  quiet: boolean;
   /** The way to the open project's notes, when it has any. */
   notes?: React.ReactNode;
 }) {
-  const [pass, setPass] = useState("");
+  const [pass, setPass] = useTyped(port, "hostPass");
   const instance = useActiveInstance();
   const reaperBusy = !!instance?.busy;
   // Where the session will show: only a relay that keeps a list gets a say.
   const relays = useRelays();
   const listChoices = listRelays(relays, instance?.relay?.lists ?? {});
   const hiddenRelays = useHiddenRelays();
+  const status = useId();
   // Pending until the mode flips to hosting (which unmounts the Lobby) or the
   // host attempt fails (a new error arrives, or the Save As was cancelled).
   // Saving a large project before hosting takes a moment; without this the
@@ -1236,7 +1445,7 @@ function HostCard({
     if (pending || tooShort) return;
     // Do not enter a pending state if there is no socket to send through.
     if (port === null) return;
-    if (needName()) return;
+    if (needName(hostLater)) return;
     setPending(true);
     // Stage the passphrase locally; commit it only after hosting starts.
     stageHostPass(port, pass);
@@ -1245,6 +1454,7 @@ function HostCard({
     // behind this window.
     if (!project) invoke("focus_reaper", { pid: instance?.pid ?? 0 }).catch(() => {});
   };
+  const hostLater = useLater(() => host(false));
   const dismissWarning = () => send({ cmd: "host_dismiss" }, port ?? undefined);
   // The project shares its folder with everything else: REAPER's Save As, so
   // it can go into a folder of its own, then the same checks again.
@@ -1288,27 +1498,32 @@ function HostCard({
         <PasswordInput
           value={pass}
           aria-label={t("passwordOptional")}
+          aria-invalid={tooShort || undefined}
+          aria-describedby={status}
           placeholder={t("passwordOptional")}
           className={cn(
             "border-0 bg-muted text-[13px]",
             // The placeholder needs the room of the eye that isn't there yet.
             !pass && "pr-3",
-            tooShort && "ring-1 ring-red-500/70",
+            tooShort && refused,
           )}
           onChange={(e) => setPass(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && host(false)}
         />
         <PendingButton
+          variant={quiet ? "secondary" : "default"}
           className={cn("min-w-[84px]", !project && "px-3 text-[13px]")}
-          disabled={pending || tooShort}
+          disabled={tooShort}
           busy={pending}
           label={project ? t("hostAction") : t("saveAndHost")}
           onClick={() => host(false)}
         />
       </div>
-      <ErrorFold gap="px-0.5 pt-1.5">
-        {tooShort && <ErrorLine>{t("passwordTooShort", { min: MIN_PASSPHRASE })}</ErrorLine>}
-      </ErrorFold>
+      <div role="status" id={status}>
+        <ErrorFold gap="px-0.5 pt-1.5">
+          {tooShort && <ErrorLine>{t("passwordTooShort", { min: MIN_PASSPHRASE })}</ErrorLine>}
+        </ErrorFold>
+      </div>
 
       {/* What stands between the project and hosting it, a line each. */}
       <Dialog open={!!w} onOpenChange={(open) => !open && dismissWarning()}>
@@ -1540,7 +1755,10 @@ function ReconnectRow({ log, port }: { log: ExtState["log"]; port: number | null
         variant="secondary"
         size="sm"
         className="text-[13px]"
-        onClick={() => send({ cmd: "reconnect_cancel" }, port ?? undefined)}
+        onClick={(e) => {
+          focusPast(e.currentTarget.parentElement);
+          send({ cmd: "reconnect_cancel" }, port ?? undefined);
+        }}
       >
         {t("cancel")}
       </Button>
@@ -1637,7 +1855,7 @@ function LastSessionBlock({
         <SectionLabel
           // Closed already, but for messages that were never sent: those go one
           // by one, on the Chat screen.
-          aside={(last || chat?.key) && <SectionClose onClick={close} />}
+          aside={(last || chat?.key) && <SectionClose of={t("lastSession")} onClick={close} />}
         >
           {t("lastSession")}
         </SectionLabel>
@@ -1834,9 +2052,13 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
   // A click says thank you for a moment before the line folds away. It is
   // marked done at once, so a quit in between can't bring it back.
   const [thanked, setThanked] = useState(false);
+  const line = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!thanked) return;
-    const id = window.setTimeout(() => setThanked(false), THANKS_MS);
+    const id = window.setTimeout(() => {
+      focusPast(line.current);
+      setThanked(false);
+    }, THANKS_MS);
     return () => window.clearTimeout(id);
   }, [thanked]);
   const [before, after] = t("starAsk").split("{link}");
@@ -1845,6 +2067,7 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
       {due && (!rec.done || thanked) && (
         <motion.div
           key="star"
+          ref={line}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1, transition: { duration: 0.4, delay: 0.6 } }}
           exit={{ opacity: 0, height: 0, marginTop: -18, marginBottom: 0 }}
@@ -1853,13 +2076,14 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
         >
           <button
             type="button"
-            disabled={thanked}
+            aria-disabled={thanked || undefined}
             onClick={() => {
+              if (thanked) return;
               finishStarAsk();
               setThanked(true);
               openUrl(REPO_URL);
             }}
-            className={cn(quietLink, "group text-left disabled:hover:text-muted-foreground")}
+            className={cn(quietLink, "group text-left aria-disabled:hover:text-muted-foreground")}
           >
             <SwapIcon value={thanked ? "check" : "star"} from={thanked ? 0.85 : 0.25} className="size-3.5">
               {thanked ? (
@@ -1896,7 +2120,13 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
                 className="ml-auto shrink-0"
               >
                 <Hint label={t("starAskDismiss")}>
-                  <CloseButton aria-label={t("starAskDismiss")} onClick={finishStarAsk} />
+                  <CloseButton
+                    aria-label={t("starAskDismiss")}
+                    onClick={() => {
+                      focusPast(line.current);
+                      finishStarAsk();
+                    }}
+                  />
                 </Hint>
               </motion.span>
             )}
@@ -1908,7 +2138,7 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
 }
 
 /** The height the empty Lobby's middle takes: the free places, what they say, the
- *  invite button, the two lines under it; and with the invite code's field open. */
+ *  invite button, the two lines under it; and with the invite link's field open. */
 const MIDDLE = 268; // magic numbers, sorry
 const MIDDLE_INVITE = 290;
 
@@ -1976,14 +2206,31 @@ export function Lobby({
 
   const empty = count === 0 && showLan;
   const vpn = useVpn(empty);
-  // The invite code being entered, null while nobody is. Once it names a
+  // The invite link being entered, null while nobody is. Once it names a
   // session, an empty list says nothing any more: there is one to join.
-  const [invite, setInvite] = useState<string | null>(() => justLeft()?.code ?? null);
-  const nobody = empty && !decodeTicket(invite ?? "");
+  const [invite, setInvite] = useTyped(port, "invite");
+  const invited = invite !== null && readInvite(invite).kind === "link";
+  const nobody = empty && !invited;
   const { list, content, middle, roomy } = useRoom(invite === null ? MIDDLE : MIDDLE_INVITE);
   // Nothing here but an empty network: it gets the middle of the screen, as
   // long as that has the room. Otherwise it is one row among the others.
   const centered = nobody && !!roomy && !lastShown && !state.reconnecting && sections.length === 0;
+
+  // The invite link stays close under the first list, however many relays follow.
+  // Not while it is being entered: moving a field takes the focus out of it.
+  const showNetwork = count > 0 || nobody;
+  const afterNetwork = useRef(showNetwork);
+  if (invite === null) afterNetwork.current = showNetwork;
+  const relaySection = (section: RelaySection | undefined) =>
+    section && (
+      <RelaySessions
+        key={section.relay.peer}
+        section={section}
+        state={state}
+        mountedAt={mountedAt}
+        port={port}
+      />
+    );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -2028,18 +2275,23 @@ export function Lobby({
           <RelayNotices port={port} info={relay?.info} />
 
           <div ref={middle} className="flex flex-[1_0_auto] flex-col gap-[18px]">
-            {/* Shares the free room with the one below it, or leaves it all
-                there: the empty Lobby's middle glides up into a list. */}
-            <motion.div
-              aria-hidden="true"
-              initial={false}
-              animate={{ flexGrow: centered ? 0.85 : 0 }}
-              transition={FOLD}
-              className="-mb-[18px]"
-            />
-            {roomy !== null && (
+            {/* A new start once the room is known, still before the first picture:
+                the middle is in its place as the screen opens, and only a change
+                after that moves. */}
+            <Fragment key={roomy === null ? "measuring" : "placed"}>
+              {/* Shares the free room with the one below it, or leaves it all
+                  there: the empty Lobby's middle glides up into a list. */}
+              <motion.div
+                aria-hidden="true"
+                initial={false}
+                animate={{ flexGrow: centered ? 0.85 : 0 }}
+                transition={FOLD}
+                className="-mb-[18px]"
+              />
+              {/* One list for all of it, so that a section can come and go around the
+                  invite link without taking it apart. */}
               <AnimatePresence initial={false}>
-                {centered ? (
+                {roomy === null ? null : centered ? (
                   <motion.div
                     key="nobody"
                     initial={AWAY}
@@ -2051,7 +2303,7 @@ export function Lobby({
                     <NobodyHosts vpn={vpn} />
                   </motion.div>
                 ) : (
-                  (count > 0 || nobody) && (
+                  showNetwork && (
                     <motion.section
                       key="lan"
                       initial={AWAY}
@@ -2105,30 +2357,21 @@ export function Lobby({
                     </motion.section>
                   )
                 )}
-              </AnimatePresence>
-            )}
-            <AnimatePresence initial={false}>
-              {sections.map((section) => (
-                <RelaySessions
-                  key={section.relay.peer}
-                  section={section}
-                  state={state}
-                  mountedAt={mountedAt}
+                {!afterNetwork.current && relaySection(sections[0])}
+                {/* A session you can't see here is still a session. */}
+                <InviteCard
+                  key="invite"
+                  text={invite}
+                  onText={setInvite}
+                  centered={centered}
+                  sessions={state.sessions}
+                  probe={state.probe}
                   port={port}
                 />
-              ))}
-            </AnimatePresence>
-            {/* A session you can't see here is still a session. It stays close
-                under the list it continues. */}
-            <InviteCard
-              code={invite}
-              onCode={setInvite}
-              centered={centered}
-              sessions={state.sessions}
-              probe={state.probe}
-              port={port}
-            />
-            <NearbySearch empty={empty} quiet={invite !== null} centered={centered} />
+                <NearbySearch key="search" empty={empty} quiet={invite !== null} centered={centered} />
+                {(afterNetwork.current ? sections : sections.slice(1)).map(relaySection)}
+              </AnimatePresence>
+            </Fragment>
             <div aria-hidden="true" className="-mt-[18px] grow" />
           </div>
 
@@ -2145,6 +2388,7 @@ export function Lobby({
           warning={state.host_warning}
           aborted={state.host_aborted}
           port={port}
+          quiet={invited}
           notes={showNotes && <NotesButton notes={notes} onOpen={() => onOpenTalk("notes")} />}
         />
       </div>

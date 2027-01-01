@@ -166,7 +166,7 @@ export interface ExtState {
   can_reconnect?: boolean;
   /** What it takes to find that session again by the normal way in. */
   last_join?: { session_id: string; ticket: string } | null;
-  /** Invite code for the hosted session ("" while the host's addresses are
+  /** Invite link for the hosted session ("" while the host's addresses are
    *  still being learned, and always "" when not hosting). Someone outside
    *  mDNS reach (VPN, strict LAN) pastes it in their Lobby to join. */
   ticket?: string;

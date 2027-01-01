@@ -43,6 +43,7 @@ import { t, useLang } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
 import { localizeLogEntry } from "@/lib/log";
 import { getLastSession, lastSessionAfter, setLastSession, startsSession } from "@/lib/lastSession";
+import { forgetLobbyTyped } from "@/lib/lobbyTyped";
 import { noteStarAskFrame } from "@/lib/starAsk";
 import { takeLockExplain } from "@/lib/lockExplain";
 import { reveal, saveCopyAs } from "@/lib/savedCopies";
@@ -252,6 +253,7 @@ function useLastSessionFeed(state: ExtState | undefined, port: number | undefine
     const block = getLastSession(port);
     const next = lastSessionAfter(prev, state, block);
     if (next !== block) setLastSession(port, next);
+    if (state.mode === "hosting" || state.mode === "client") forgetLobbyTyped(port);
     noteStarAskFrame(state, port);
     if (state.error && next?.reason === state.error) shown.current = JSON.stringify(state.error);
     before.current = { port, state };

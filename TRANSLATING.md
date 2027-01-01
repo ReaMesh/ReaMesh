@@ -33,7 +33,7 @@ uses that form for other numbers too (French for 0, Russian for 21), write
 ## Wording
 
 - ReaMesh, REAPER and plugin format names are never translated.
-- Use one word each for *session*, *host*, *relay* and *invite code*
+- Use one word each for *session*, *host*, *relay* and *invite link*
   throughout.
 - The window is narrow: keep buttons and titles close to the English length.
 - Take extra care with the join dialog (`trust…`), passwords and blocking
