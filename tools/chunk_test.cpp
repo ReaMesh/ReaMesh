@@ -3085,6 +3085,47 @@ int main() {
     g_snapshot = Snapshot{};
   }
 
+  // pinLivePreviews: a fader or effect someone else is moving never becomes the
+  // baseline, and the print taken from it isn't trusted.
+  {
+    TrackState synced;
+    synced.vol = 0.5;
+    synced.pan = -0.3;
+    synced.width = 1.0;
+    synced.fxchain = "<FXCHAIN\nA\n>\n";
+    g_snapshot = Snapshot{};
+    for (const char* guid : {"fader", "effect", "free"}) g_snapshot.tracks[guid] = synced;
+    TrackState shown = synced;
+    shown.vol = 1.0;
+    shown.pan = 0.2;
+    shown.width = 0.4;
+    shown.fxchain = "<FXCHAIN\nB\n>\n";
+    Snapshot now;
+    for (const char* guid : {"fader", "effect", "free", "new"}) {
+      now.tracks[guid] = shown;
+      now.trackPrints[guid] = {nullptr, 1};
+    }
+    g_livePins.clear();
+    g_livePins["fader"].scalars = true;
+    g_livePins["effect"].fx = true;
+    g_livePins["new"].scalars = true;
+    g_livePins["gone"].scalars = true;
+    pinLivePreviews(now);
+    const auto& fader = now.tracks["fader"];
+    assert(fader.vol == 0.5 && fader.pan == -0.3 && fader.width == 1.0 && fader.fxchain == shown.fxchain);
+    assert(now.tracks["effect"].vol == 1.0 && now.tracks["effect"].fxchain == synced.fxchain);
+    assert(now.tracks["free"].vol == 1.0 && now.tracks["new"].vol == 1.0 && !now.tracks.count("gone"));
+    assert(!now.trackPrints.count("fader") && !now.trackPrints.count("effect"));
+    assert(now.trackPrints.count("free") && now.trackPrints.count("new"));
+    // Once the real edit is here, its value counts.
+    liveArrived("fader", json{{"vol", 1.0}});
+    now.tracks["fader"] = shown;
+    pinLivePreviews(now);
+    assert(now.tracks["fader"].vol == 1.0);
+    g_livePins.clear();
+    g_snapshot = Snapshot{};
+  }
+
   printf("chunk_test: all assertions passed\n");
   return 0;
 }

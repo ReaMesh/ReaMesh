@@ -4742,7 +4742,10 @@ static std::optional<std::string> captureSweepStep(unsigned bucket, CaptureCount
 
   for (auto& [guid, ts] : fresh.tracks) {
     g_snapshot.tracks[guid] = std::move(ts);
-    g_snapshot.trackPrints[guid] = fresh.trackPrints[guid];
+    if (const auto p = fresh.trackPrints.find(guid); p != fresh.trackPrints.end())
+      g_snapshot.trackPrints[guid] = p->second;
+    else
+      g_snapshot.trackPrints.erase(guid);
   }
   for (auto& [guid, is] : fresh.items) {
     g_snapshot.items[guid] = std::move(is);
@@ -6295,6 +6298,8 @@ static Snapshot rebaseline(Written& written, const json& unsent) {
     now = snapshotProject();
   }
   keepUnsent(g_snapshot, unsent, written, now);
+  // A preview that is showing here is not the synced state.
+  pinLivePreviews(now);
   std::swap(g_snapshot, now);
   g_lastChangeCount = GetProjectStateChangeCount(nullptr);
   return now;
@@ -10690,6 +10695,9 @@ static void liveTick() {
   last = now;
   const bool held = cursor_overlay::mouseHeld();
   const bool playing = (GetPlayState() & 1) != 0;
+  // An edit the next capture sends anyway is no gesture. After an undo the faders
+  // stand on values that capture may yet put back (see g_remoteEdits).
+  const bool edited = GetProjectStateChangeCount(nullptr) != g_lastChangeCount;
   json tracks = json::object();
   std::set<std::string> seen;
   for (int i = 0, n = CountTracks(nullptr); i < n; ++i) {
@@ -10702,7 +10710,7 @@ static void liveTick() {
     const bool differs = !liveNear(v.vol, base->second.vol) || !liveNear(v.pan, base->second.pan) ||
                          !liveNear(v.width, base->second.width);
     // While playing, only a gesture counts (automation moves values too).
-    if (differs && (held || !playing)) {
+    if (differs && (held || (!playing && !edited))) {
       seen.insert(guid);
       auto s = g_liveSent.find(guid);
       if (s == g_liveSent.end() || !(s->second == v)) {
@@ -10854,8 +10862,8 @@ static void liveArrived(const std::string& guid, const json& fields) {
   if (!p->second.scalars && !p->second.fx) g_livePins.erase(p);
 }
 
-// Keep previewed values out of the capture diff: they are someone else's
-// gesture, not ours.
+// Keep previewed values out of the capture diff and the baseline: they are someone
+// else's gesture, not ours. The print was taken from the preview, so it goes too.
 static void pinLivePreviews(Snapshot& snap) {
   for (const auto& [guid, pin] : g_livePins) {
     auto cur = snap.tracks.find(guid);
@@ -10867,6 +10875,7 @@ static void pinLivePreviews(Snapshot& snap) {
       cur->second.width = base->second.width;
     }
     if (pin.fx) cur->second.fxchain = base->second.fxchain;
+    snap.trackPrints.erase(guid);
   }
 }
 
