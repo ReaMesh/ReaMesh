@@ -19,6 +19,13 @@
 #include "../extension/src/reamesh.cpp"
 // The cursor layer draws into REAPER's windows; none exist here.
 #include "../extension/src/cursor_overlay_stub.cpp"
+// Nor can a question be asked.
+namespace leave_question {
+bool ask(void*, const Text&) { return false; }
+bool dialogOpen(void*) { return false; }
+void watchQuit(void*, bool (*)()) {}
+void unwatchQuit() {}
+}  // namespace leave_question
 
 #include <cassert>
 #include <cstdio>
@@ -1077,6 +1084,20 @@ int main() {
     assert(!joinTakesFrontTab(false, false, TabEdits::Unknown, 0));
     assert(!joinTakesFrontTab(false, false, TabEdits::None, 5));
     assert(!joinTakesFrontTab(false, true, TabEdits::None, 0));
+    // What asks before it takes the session's project away: closing, replacing and
+    // new tabs, but neither quitting nor saving nor a mere switch.
+    for (int id : {40023, 40025, 40859, 40860, 40886, 41816, 41929, 43645, 43697, 44000, 48000})
+      assert(leavesProject(id));
+    for (int id : {40004, 40022, 40026, 40861, 40862, 41922, 48500}) assert(!leavesProject(id));
+    {
+      // The question's words come from the app; what it leaves out stays.
+      const LeaveTexts own;
+      const LeaveTexts t = readLeaveTexts(
+          json::parse(R"({"stay":"Bleiben","guest":{"title":"Session\nverlassen?","body":"","leave":7},"host":"x"})"), own);
+      assert(t.guest.title == "Session verlassen?" && t.guest.body == own.guest.body && t.guest.leave == own.guest.leave);
+      assert(t.host.title == own.host.title && t.host.stay == "Bleiben" && t.guestQuit.stay == "Bleiben");
+      assert(readLeaveTexts(json::object(), own).hostQuit.stay == "Stay");
+    }
     assert(std::string(editsRefusal(TabEdits::Unsaved).code) == "linked_copy_unsaved");
     assert(std::string(editsRefusal(TabEdits::Unknown).code) == "linked_copy_open");
 

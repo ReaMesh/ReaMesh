@@ -142,15 +142,15 @@ function syncDocumentLang() {
   if (typeof document !== "undefined") document.documentElement.lang = resolveLang();
 }
 
+/** Called on every language change, outside of components. */
+export function subscribeLang(cb: () => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
 /** Subscribe a component to language changes; returns the resolved language. */
 export function useLang(): Lang {
-  useSyncExternalStore(
-    (cb) => {
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
-    () => pref,
-  );
+  useSyncExternalStore(subscribeLang, () => pref);
   return resolveLang();
 }
 

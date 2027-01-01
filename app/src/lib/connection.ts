@@ -17,6 +17,7 @@ import { getHiddenRelays, noteRelayLists, subscribeHiddenRelays } from "./relayL
 import { getMediaFolder, subscribeMediaFolder } from "./mediaFolder";
 import { getChatSave, onChatSaveSwitched } from "./chatSave";
 import { getJoinOwnTab, subscribeJoinOwnTab } from "./joinTab";
+import { subscribeLang, t } from "./i18n";
 import { normalizeChat } from "./chat";
 import { normalizeNotes } from "./notes";
 import { noteDeletesFrame } from "./noteDeletes";
@@ -149,6 +150,7 @@ function attach(port: number, ws: WebSocket) {
     sendRelayListing(port);
     sendMediaFolder(port);
     sendJoinTab(port);
+    sendAskTexts(port);
     sendNotes(port);
     sendChatSave(port);
     emit();
@@ -319,6 +321,33 @@ subscribeJoinOwnTab(() => {
 
 export function sendJoinTab(port: number) {
   send({ cmd: "set_join_tab", own: getJoinOwnTab() }, port);
+}
+
+// REAPER asks before something there ends the session, in this app's language.
+subscribeLang(() => {
+  for (const p of sockets.keys()) sendAskTexts(p);
+});
+
+export function sendAskTexts(port: number) {
+  send(
+    {
+      cmd: "set_ask_texts",
+      stay: t("reaperAskStay"),
+      host: { title: t("reaperAskHostTitle"), body: t("reaperAskHostBody"), leave: t("stopHosting") },
+      guest: { title: t("reaperAskGuestTitle"), body: t("reaperAskGuestBody"), leave: t("leaveSession") },
+      host_quit: {
+        title: t("reaperAskHostQuitTitle"),
+        body: t("reaperAskHostQuitBody"),
+        leave: t("stopHosting"),
+      },
+      guest_quit: {
+        title: t("reaperAskGuestQuitTitle"),
+        body: t("reaperAskGuestQuitBody"),
+        leave: t("leaveSession"),
+      },
+    },
+    port,
+  );
 }
 
 // Saving the chat in the project was switched on or off here. Off, a running

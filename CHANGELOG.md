@@ -99,9 +99,12 @@ With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER f
 ### Other changes
 
 - A session you join opens in a REAPER tab of its own, so your own project stays open
-  next to it. Switching to another project still ends the session for you, but the Lobby
-  now has a button that takes you back. Settings → REAPER can have it open in the
-  current tab instead, in place of the project there.
+  next to it. Settings → REAPER can have it open in the current tab instead, in place of
+  the project there.
+- Going to another project in REAPER during a session now asks first, because it ends the
+  session, and so does quitting REAPER. While the question is open, the others don't see
+  you as "REAPER isn't responding". If you left for another project, the Lobby has a
+  button that takes you back.
 - When a project loads plugins the host's list didn't name, you can open it without
   plugins instead of leaving.
 - Removing someone from the session can be undone for a few seconds.

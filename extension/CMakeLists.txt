@@ -19,14 +19,17 @@ if(APPLE)
   set(CMAKE_OBJCXX_STANDARD 20)
   set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
   set(REAMESH_CURSOR_SRC src/cursor_overlay_mac.mm)
-  set_source_files_properties(src/cursor_overlay_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  set(REAMESH_QUESTION_SRC src/leave_question_mac.mm)
+  set_source_files_properties(src/cursor_overlay_mac.mm src/leave_question_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 elseif(WIN32)
   set(REAMESH_CURSOR_SRC src/cursor_overlay_win.cpp)
+  set(REAMESH_QUESTION_SRC src/leave_question_win.cpp)
 else()
   set(REAMESH_CURSOR_SRC src/cursor_overlay_linux.cpp)
+  set(REAMESH_QUESTION_SRC src/leave_question_linux.cpp)
 endif()
 
-add_library(reaper_reamesh SHARED src/reamesh.cpp ${REAMESH_CURSOR_SRC})
+add_library(reaper_reamesh SHARED src/reamesh.cpp ${REAMESH_CURSOR_SRC} ${REAMESH_QUESTION_SRC})
 set_target_properties(reaper_reamesh PROPERTIES
   PREFIX ""
   # Only export ReaperPluginEntry (marked with REAPER_PLUGIN_DLL_EXPORT);

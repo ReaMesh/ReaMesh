@@ -217,6 +217,12 @@ void reamesh_set_focus(const char *guid);
 void reamesh_set_presence(const char *json);
 
 /**
+ * While `asking`, the main thread waits for an answer to a question of our own,
+ * so its silence isn't reported to the others as a REAPER that hangs.
+ */
+void reamesh_set_asking(bool asking);
+
+/**
  * Register the file this install's network identity is persisted in (usually
  * `<REAPER resource>/reamesh-identity.key`). Once set, every session start
  * reuses the same keypair: the peer id becomes a lasting, per-install

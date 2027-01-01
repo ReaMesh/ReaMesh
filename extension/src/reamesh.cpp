@@ -221,6 +221,7 @@
 #include "reamesh_ffi.h"
 #include "json.hpp"
 #include "cursor_overlay.h"
+#include "leave_question.h"
 
 #include <algorithm>
 #include <array>
@@ -6695,6 +6696,24 @@ static bool isCloseCommand(int command) {
   }
 }
 
+// The actions that put another project in front of the session's: what closes or
+// replaces it, and what opens a tab. Merely switching tabs isn't among them, that
+// can be taken back (staysInSession), and with one tab it does nothing.
+static bool leavesProject(int command) {
+  switch (command) {
+    case 40004:  // File: Quit REAPER, asked about in mayQuit
+      return false;
+    case 40859:  // New project tab
+    case 41929:  // New project tab, ignore default template
+    case 41816:  // Item: Open associated project in new tab
+    case 43645:  // File: Duplicate project in new tab
+    case 43697:  // File: Choose project(s) to open
+      return true;
+    default:
+      return isCloseCommand(command);
+  }
+}
+
 // Which action ids we intercept (in dispatchCommand) to drop the tints before
 // REAPER serializes the project, so grey never reaches the .rpp: the saves
 // themselves and what can end in a prompt.
@@ -8199,6 +8218,90 @@ static void projectSwitched() {
   if (!session.sessionId.empty()) g_lastSession = session;
 }
 
+// The question before another project, or quitting REAPER, ends the session.
+// REAPER stands still while it is open, so nothing of ours may run meanwhile.
+static bool g_askingToLeave = false;
+// It was answered with yes for something that is about to happen.
+static bool g_leaveAgreed = false;
+
+// Its words, by what is about to happen. The app sends them in its language
+// (set_ask_texts); these are for a REAPER no app has talked to yet.
+struct LeaveTexts {
+  leave_question::Text host{"Stop hosting the ReaMesh session?",
+                            "Going to another project ends the session for everyone.", "Stay", "Stop hosting"};
+  leave_question::Text guest{"Leave the ReaMesh session?", "Going to another project takes you out of the session.",
+                             "Stay", "Leave session"};
+  leave_question::Text hostQuit{"Stop hosting and quit REAPER?",
+                                "If you quit, the ReaMesh session ends for everyone.", "Stay", "Stop hosting"};
+  leave_question::Text guestQuit{"Leave the session and quit REAPER?",
+                                 "If you quit, you leave the ReaMesh session. The others can carry on.", "Stay",
+                                 "Leave session"};
+};
+static LeaveTexts g_leaveTexts;
+
+// From the app: {"stay", "host": {"title","body","leave"}, "guest", "host_quit",
+// "guest_quit"}. A text that is missing or empty stays as it was.
+static LeaveTexts readLeaveTexts(const json& cmd, LeaveTexts texts) {
+  const std::string stay = cleanLine(jsonStr(cmd, "stay"), 60);
+  const auto read = [&](const char* key, leave_question::Text& out) {
+    if (!stay.empty()) out.stay = stay;
+    const auto it = cmd.find(key);
+    if (it == cmd.end() || !it->is_object()) return;
+    const auto take = [&](const char* name, size_t max, std::string& to) {
+      if (std::string s = cleanLine(jsonStr(*it, name), max); !s.empty()) to = std::move(s);
+    };
+    take("title", 200, out.title);
+    take("body", 400, out.body);
+    take("leave", 60, out.leave);
+  };
+  read("host", texts.host);
+  read("guest", texts.guest);
+  read("host_quit", texts.hostQuit);
+  read("guest_quit", texts.guestQuit);
+  return texts;
+}
+
+static bool agreesToLeave(bool quitting = false) {
+  const bool hosting = g_mode == Mode::Hosting;
+  const leave_question::Text text = quitting ? (hosting ? g_leaveTexts.hostQuit : g_leaveTexts.guestQuit)
+                                             : (hosting ? g_leaveTexts.host : g_leaveTexts.guest);
+  g_askingToLeave = true;
+  reamesh_set_asking(true);  // or the others would read "REAPER isn't responding"
+  const bool leave = leave_question::ask(GetMainHwnd(), text);
+  reamesh_set_asking(false);
+  g_askingToLeave = false;
+  return leave;
+}
+
+// Before REAPER quits. False: it keeps running. A yes holds while REAPER asks
+// about unsaved changes, and is gone once that was cancelled.
+static bool mayQuit() {
+  if (g_askingToLeave) return false;
+  if (!g_leaveAgreed && inSession()) g_leaveAgreed = agreesToLeave(true);
+  return g_leaveAgreed || !inSession();
+}
+
+// Before an action that leaves the session's project. False: it must not run.
+static bool mayLeaveProject() {
+  if (g_askingToLeave) return false;
+  if (g_leaveAgreed || !inSession() || currentProjectPath() != g_sessionProjectPath) return true;
+  g_leaveAgreed = agreesToLeave();
+  return g_leaveAgreed;
+}
+
+// Another tab came to the front, by a click, a shortcut or a script: back to the
+// session's, and ask. A project that was closed or replaced can't be brought back.
+static bool staysInSession() {
+  if (std::exchange(g_leaveAgreed, false)) return false;
+  ReaProject* front = EnumProjects(-1, nullptr, 0);
+  ReaProject* own = tabWithFile(fsPath(g_sessionProjectPath));
+  if (!own || own == front) return false;
+  SelectProjectInstance(own);
+  if (!agreesToLeave()) return true;
+  SelectProjectInstance(front);
+  return false;
+}
+
 // The session ended under us (status "ended"). A vanished host triggers an
 // automatic rejoin attempt; everything else sends the user back to the lobby
 // with a message that says why. Being kicked or banned is never retried:
@@ -8734,6 +8837,9 @@ static void ctlDispatch(const json& cmd) {
   } else if (c == "set_join_tab") {
     // App setting: where the next joined session opens.
     g_joinOwnTab = jsonBool(cmd, "own", true);
+  } else if (c == "set_ask_texts") {
+    // The question before leaving a session, in the app's language.
+    g_leaveTexts = readLeaveTexts(cmd, g_leaveTexts);
   } else if (c == "set_notes") {
     notesShownFromApp(jsonBool(cmd, "show", true));
   } else if (c == "note_begin") {
@@ -10751,7 +10857,7 @@ static void timerTickBody() {
     unsupportedTick();
     return;
   }
-  if (g_applyingRemote) return;
+  if (g_applyingRemote || g_askingToLeave) return;
   noteProjectCheck();
   // App commands and state mirroring run in every mode, including
   // Idle (the app may connect before any session exists).
@@ -10777,9 +10883,11 @@ static void timerTickBody() {
     case Mode::Hosting:
     case Mode::ClientActive: {
       if (currentProjectPath() != g_sessionProjectPath) {
-        projectSwitched();
+        if (!staysInSession()) projectSwitched();
         return;
       }
+      // What it was meant for was cancelled, unless a dialog about it is still open.
+      if (g_leaveAgreed && !leave_question::dialogOpen(GetMainHwnd())) g_leaveAgreed = false;
       // The owner stopping the session (farewell broadcast, or the
       // owner-vanished fallback) surfaces as status "ended": drop out
       // cleanly instead of editing into a dead doc. A deliberate stop sends
@@ -10856,7 +10964,7 @@ static void recoverFromTickError(const char* what) {
 static void timerTick() {
   try {
     timerTickBody();
-    if (!g_unsupported && !g_applyingRemote) {
+    if (!g_unsupported && !g_applyingRemote && !g_askingToLeave) {
       notesTick();
       noteUiTick();
     }
@@ -10887,6 +10995,7 @@ static bool dispatchCommand(int command) {
   // the like are covered by the tint ledger (see the note in the header).
   // Same rule as the timer: nothing may unwind into REAPER's action dispatch.
   try {
+    if (command == 40004 ? !mayQuit() : leavesProject(command) && !mayLeaveProject()) return true;
     if (isSaveCommand(command)) {
       restoreAllItemTints();
       if (isCloseCommand(command)) cursorStop();
@@ -10971,6 +11080,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
       g_rec->Register("-toggleaction", (void*)toggleAction);
       for (auto& a : g_actions) g_rec->Register("-custom_action", &a);
     }
+    leave_question::unwatchQuit();
     g_unloading = true;  // REAPER is on its way out: leave its project alone
     cursorStop();
     leaveSession("", json::object(), "");
@@ -11021,6 +11131,7 @@ extern "C" REAPER_PLUGIN_DLL_EXPORT int REAPER_PLUGIN_ENTRYPOINT(
   rec->Register("projectconfig", &g_notesReg);
   registerNoteHooks(rec);
   loadNotesShown();
+  leave_question::watchQuit(GetMainHwnd(), mayQuit);
   reamesh_ctl_start();
   return 1;
 }

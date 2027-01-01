@@ -1370,14 +1370,27 @@ fn sanitize_fx(v: Option<&JsonValue>) -> JsonValue {
 /// "REAPER isn't responding" signal peers show in their rosters.
 static PRESENCE_TOUCH: Mutex<Option<Instant>> = Mutex::new(None);
 
+/// The main thread waits for an answer to a question of our own.
+static ASKING: AtomicBool = AtomicBool::new(false);
+
+/// See [`reamesh_set_asking`]. The silence so far is over as well: the next
+/// presence comes with the next tick, and a beacon may go out before it.
+pub fn set_asking(asking: bool) {
+    if !asking && let Some(touch) = &mut *PRESENCE_TOUCH.lock().unwrap() {
+        *touch = Instant::now();
+    }
+    ASKING.store(asking, Ordering::Relaxed);
+}
+
 /// Whether the extension's main-thread presence feed has gone quiet (see
 /// `MAIN_THREAD_STALE`). `false` until the first tick ever lands: an extension
 /// that hasn't started feeding presence isn't frozen, just early.
 fn main_thread_stale() -> bool {
-    PRESENCE_TOUCH
-        .lock()
-        .unwrap()
-        .is_some_and(|t| t.elapsed() > MAIN_THREAD_STALE)
+    !ASKING.load(Ordering::Relaxed)
+        && PRESENCE_TOUCH
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() > MAIN_THREAD_STALE)
 }
 
 pub fn set_focus(guid: &str) {
@@ -11644,6 +11657,13 @@ pub extern "C" fn reamesh_set_presence(json: *const c_char) {
     let _ = std::panic::catch_unwind(|| set_presence(&cstr_arg(json).unwrap_or_default()));
 }
 
+/// While `asking`, the main thread waits for an answer to a question of our own,
+/// so its silence isn't reported to the others as a REAPER that hangs.
+#[unsafe(no_mangle)]
+pub extern "C" fn reamesh_set_asking(asking: bool) {
+    let _ = std::panic::catch_unwind(|| set_asking(asking));
+}
+
 /// Register the file this install's network identity is persisted in (usually
 /// `<REAPER resource>/reamesh-identity.key`). Once set, every session start
 /// reuses the same keypair: the peer id becomes a lasting, per-install
@@ -11918,6 +11938,23 @@ pub extern "C" fn reamesh_shutdown(handle: *mut Reamesh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_question_of_ours_is_not_a_hang() {
+        let silent = || {
+            let long_ago = Instant::now().checked_sub(MAIN_THREAD_STALE * 2).unwrap();
+            *PRESENCE_TOUCH.lock().unwrap() = Some(long_ago);
+        };
+        silent();
+        assert!(main_thread_stale());
+        set_asking(true);
+        assert!(!main_thread_stale());
+        set_asking(false);
+        assert!(!main_thread_stale(), "the answer itself is a sign of life");
+        silent();
+        assert!(main_thread_stale(), "a real hang after it still shows");
+        *PRESENCE_TOUCH.lock().unwrap() = None;
+    }
 
     #[test]
     fn hint_addrs_stay_in_our_subnets() {
