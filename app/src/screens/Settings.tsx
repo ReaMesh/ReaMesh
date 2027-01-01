@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronRight, ChevronsUpDown, Copy, ExternalLink, Plus, Star } from "lucide-react";
+import { Check, ChevronRight, ChevronsUpDown, Copy, ExternalLink, Star } from "lucide-react";
 import { AnimatePresence, motion, useTransform } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -526,20 +526,35 @@ function useRelayTests(instance: Instance | null) {
   return { testing, results, last, run };
 }
 
-/** The way without a relay, with its steps folded in. */
-function TailscaleRow() {
-  const on = useTailscale();
-  const open = useStepsOpen();
+/** A row that unfolds what belongs to it. `className` rounds it where it ends the card. */
+function FoldRow({
+  ref,
+  label,
+  sub,
+  open,
+  onToggle,
+  className,
+  children,
+}: {
+  ref?: React.Ref<HTMLButtonElement>;
+  label: string;
+  sub?: React.ReactNode;
+  open: boolean;
+  onToggle: () => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex flex-col">
       <button
+        ref={ref}
         type="button"
         aria-expanded={open}
-        onClick={() => setStepsOpen(!open)}
-        className={cn("group rounded-t-xl text-left transition-colors", !open && "hover:bg-white/[0.03]", focusRingInset)}
+        onClick={onToggle}
+        // Open, the row heads what is below it: only the arrow reacts.
+        className={cn("group text-left transition-colors", className, !open && "hover:bg-white/[0.03]", focusRingInset)}
       >
-        {/* Unfolded, its first step says so. */}
-        <Row label={t("withTailscale")} sub={t(on && !open ? "tailscaleOn" : "withTailscaleSub")}>
+        <Row label={label} sub={sub}>
           <ChevronRight
             className={cn(
               "size-3.5 text-muted-foreground transition-[transform,color]",
@@ -552,18 +567,35 @@ function TailscaleRow() {
       <AnimatePresence initial={false}>
         {open && (
           <motion.div
-            key="steps"
+            key="fold"
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
             transition={PILL}
             className="overflow-hidden"
           >
-            <TailscaleSteps on={on} className="pb-1.5" />
+            {children}
           </motion.div>
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+/** The way without a relay, with its steps folded in. */
+function TailscaleRow() {
+  const on = useTailscale();
+  const open = useStepsOpen();
+  return (
+    <FoldRow
+      label="Tailscale"
+      sub={t("tailscaleSub")}
+      open={open}
+      onToggle={() => setStepsOpen(!open)}
+      className="rounded-t-xl"
+    >
+      <TailscaleSteps on={on} className="pb-1.5" />
+    </FoldRow>
   );
 }
 
@@ -724,104 +756,74 @@ function InternetSection({
         })}
         {relays.length > 0 && (adding || relays.length < MAX_RELAYS) && <Divider inset={false} />}
         {(adding || relays.length < MAX_RELAYS) && (
-          <div className="flex flex-col">
-            <button
-              ref={addRow}
-              type="button"
-              aria-expanded={adding}
-              onClick={() => (adding ? cancel() : setAdding(true))}
-              // Open, the row heads the field below: only the close mark reacts.
-              className={cn(
-                "group text-left transition-colors",
-                !adding && "rounded-b-xl hover:bg-white/[0.03]",
-                focusRingInset,
-              )}
+          <FoldRow
+            ref={addRow}
+            label={t(relays.length === 0 ? "relayFirst" : "relayAnother")}
+            sub={relays.length === 0 && t("relayAddSub")}
+            open={adding}
+            onToggle={() => (adding ? cancel() : setAdding(true))}
+            className={adding ? undefined : "rounded-b-xl"}
+          >
+            <form
+              ref={form}
+              className="space-y-2 px-3 pt-1 pb-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submit().catch((err) => setError(installError(err)));
+              }}
             >
-              <Row label={t("relayAdd")} sub={relays.length === 0 && t("relayAddSub")}>
-                <Plus
-                  className={cn(
-                    "size-3.5 text-muted-foreground transition-[transform,color]",
-                    adding && "rotate-45 group-hover:text-foreground",
-                  )}
-                  aria-hidden="true"
+              <div className="flex gap-2">
+                <Input
+                  autoFocus
+                  value={draft}
+                  aria-invalid={!!error}
+                  aria-describedby={error ? errorId : undefined}
+                  aria-label={t("relayPaste")}
+                  placeholder={t("relayPaste")}
+                  spellCheck={false}
+                  autoComplete="off"
+                  onChange={(e) => {
+                    setDraft(e.target.value);
+                    setError("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Escape") return;
+                    e.preventDefault();
+                    cancel();
+                  }}
+                  className="h-8 border-0 bg-muted text-[13px]"
                 />
-              </Row>
-            </button>
-            <AnimatePresence initial={false}>
-              {adding && (
-                <motion.div
-                  key="relay-form"
-                  // Height only: fading would put the half-transparent Add
-                  // button on its own layer, and its text jumps when that ends.
-                  initial={{ height: 0 }}
-                  animate={{ height: "auto" }}
-                  exit={{ height: 0 }}
-                  transition={PILL}
-                  className="overflow-hidden"
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="secondary"
+                  className="h-8 shrink-0 px-3 text-[12px]"
+                  disabled={!draft.trim()}
                 >
-                  <form
-                    ref={form}
-                    className="space-y-2 px-3 pt-1 pb-3"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      submit().catch((err) => setError(installError(err)));
-                    }}
-                  >
-                    <div className="flex gap-2">
-                      <Input
-                        autoFocus
-                        value={draft}
-                        aria-invalid={!!error}
-                        aria-describedby={error ? errorId : undefined}
-                        aria-label={t("relayPaste")}
-                        placeholder={t("relayPaste")}
-                        spellCheck={false}
-                        autoComplete="off"
-                        onChange={(e) => {
-                          setDraft(e.target.value);
-                          setError("");
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key !== "Escape") return;
-                          e.preventDefault();
-                          cancel();
-                        }}
-                        className="h-8 border-0 bg-muted text-[13px]"
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        variant="secondary"
-                        className="h-8 shrink-0 px-3 text-[12px]"
-                        disabled={!draft.trim()}
-                      >
-                        {t("relayAddShort")}
-                      </Button>
-                    </div>
-                    {error && (
-                      <p id={errorId} role="alert" className="px-0.5 text-[12px] text-red-400">
-                        {error}
-                      </p>
-                    )}
-                    {relays.length === 0 && (
-                      <button
-                        type="button"
-                        onClick={() => openUrl("https://reamesh.com/docs/relay")}
-                        className={cn(
-                          hitArea,
-                          "flex items-center gap-1.5 rounded-sm px-0.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
-                          focusRing,
-                        )}
-                      >
-                        {t("relaySetUp")}
-                        <ExternalLink className="size-3" aria-hidden="true" />
-                      </button>
-                    )}
-                  </form>
-                </motion.div>
+                  {t("relayAddShort")}
+                </Button>
+              </div>
+              {error && (
+                <p id={errorId} role="alert" className="px-0.5 text-[12px] text-red-400">
+                  {error}
+                </p>
               )}
-            </AnimatePresence>
-          </div>
+              {relays.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => openUrl("https://reamesh.com/docs/relay")}
+                  className={cn(
+                    hitArea,
+                    "flex items-center gap-1.5 rounded-sm px-0.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
+                    focusRing,
+                  )}
+                >
+                  {t("relaySetUp")}
+                  <ExternalLink className="size-3" aria-hidden="true" />
+                </button>
+              )}
+            </form>
+          </FoldRow>
         )}
       </Group>
     </section>
