@@ -29,7 +29,6 @@ import { RelayListingLine } from "@/components/RelayListing";
 import { FOUND_COLOR, inkFor } from "@/lib/colors";
 import { send, useActiveInstance } from "@/lib/connection";
 import { usingKeys } from "@/lib/focus";
-import { focusPast } from "@/lib/focusNext";
 import { stageHostPass } from "@/lib/hostPass";
 import { offerInvite, takeInvite, useInviteSeq } from "@/lib/invite";
 import { readInvite } from "@/lib/inviteText";
@@ -49,6 +48,7 @@ import {
 import { familiarFirst } from "@/lib/knownHosts";
 import { formatBytes } from "@/lib/format";
 import { t } from "@/lib/i18n";
+import { useKeepFocus } from "@/lib/keepFocus";
 import { parseRelayCode, relayHost } from "@/lib/relay";
 import { offerRelayLink } from "@/lib/relayLink";
 import { noticeActive, noticeApplies, noticeWhen, type RelayAbout } from "@/lib/relayInfo";
@@ -343,7 +343,7 @@ function CloseButton({ className, ...props }: React.ComponentProps<"button">) {
 
 /** The same at the end of a section's label, lowered from the baseline of its
  *  text to the middle of it, and never making the line taller. `of` is that label. */
-function SectionClose({ of, onClick }: { of: string; onClick: React.MouseEventHandler<HTMLButtonElement> }) {
+function SectionClose({ of, onClick }: { of: string; onClick: () => void }) {
   return (
     <CloseButton
       className="-mt-1.5 -mb-0.5 translate-y-[2.5px]"
@@ -803,10 +803,7 @@ function RelayNotices({ port, info }: { port: number | null; info?: Record<strin
               </div>
               <CloseButton
                 aria-label={`${t("close")}: ${l.name}`}
-                onClick={(e) => {
-                  focusPast(e.currentTarget.parentElement);
-                  close(l.key);
-                }}
+                onClick={() => close(l.key)}
               />
             </div>
           </motion.div>
@@ -1739,10 +1736,7 @@ function NearbySearch({
               <Hint label={t("nearbyHostHint")}>
                 <button
                   type="button"
-                  onClick={(e) => {
-                    focusPast(e.currentTarget);
-                    setNearby(true);
-                  }}
+                  onClick={() => setNearby(true)}
                   className={quietLink}
                 >
                   <Bluetooth className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1800,10 +1794,7 @@ function ReconnectRow({ log, port }: { log: ExtState["log"]; port: number | null
         variant="secondary"
         size="sm"
         className="text-[13px]"
-        onClick={(e) => {
-          focusPast(e.currentTarget.parentElement);
-          send({ cmd: "reconnect_cancel" }, port ?? undefined);
-        }}
+        onClick={() => send({ cmd: "reconnect_cancel" }, port ?? undefined)}
       >
         {t("cancel")}
       </Button>
@@ -1885,9 +1876,8 @@ function LastSessionBlock({
         : null;
   const back = last && wayBack(last.reason, canReconnect, !!askAgain);
   const unsent = !!chat && shownUnsent(chat.unsent, ["say"], true).length > 0;
-  const close = (e: React.MouseEvent) => {
+  const close = () => {
     if (port == null) return;
-    if (!last || !chat) focusPast(e.currentTarget.closest("section"));
     if (last) setLastSession(port, null);
     else if (chat) hideChat(port, chat.key);
   };
@@ -2105,13 +2095,9 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
   // A click says thank you for a moment before the line folds away. It is
   // marked done at once, so a quit in between can't bring it back.
   const [thanked, setThanked] = useState(false);
-  const line = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!thanked) return;
-    const id = window.setTimeout(() => {
-      focusPast(line.current);
-      setThanked(false);
-    }, THANKS_MS);
+    const id = window.setTimeout(() => setThanked(false), THANKS_MS);
     return () => window.clearTimeout(id);
   }, [thanked]);
   const [before, after] = t("starAsk").split("{link}");
@@ -2120,7 +2106,6 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
       {due && (!rec.done || thanked) && (
         <motion.div
           key="star"
-          ref={line}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1, transition: { duration: 0.4, delay: 0.6 } }}
           exit={{ opacity: 0, height: 0, marginTop: -18, marginBottom: 0 }}
@@ -2175,10 +2160,7 @@ function StarAskLine({ quiet }: { quiet: boolean }) {
                 <Hint label={t("starAskDismiss")}>
                   <CloseButton
                     aria-label={t("starAskDismiss")}
-                    onClick={() => {
-                      focusPast(line.current);
-                      finishStarAsk();
-                    }}
+                    onClick={finishStarAsk}
                   />
                 </Hint>
               </motion.span>
@@ -2231,6 +2213,8 @@ export function Lobby({
   onOpenTalk: (screen: "chat" | "notes") => void;
 }) {
   // Sessions discovered after this timestamp get a one-time highlight.
+  const screen = useRef<HTMLDivElement>(null);
+  useKeepFocus(screen);
   const mountedAt = useRef(Date.now()).current;
   const last = useLastSession(port);
   const between = !state.reconnecting;
@@ -2286,7 +2270,7 @@ export function Lobby({
     );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={screen} className="flex min-h-0 flex-1 flex-col">
       <NameCard />
 
       {/* Everything scrolls together; the host card below stays put. */}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { FolderDown, FolderOpen, Pin, PinOff, Trash2, Unlink } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -19,9 +19,9 @@ import { Divider, Group, SectionLabel } from "@/components/Group";
 import { Hint } from "@/components/Hint";
 import { send, useActiveInstance, useConnections } from "@/lib/connection";
 import { copyDaysLeft } from "@/lib/copyLink";
-import { focusStays } from "@/lib/focusNext";
 import { formatBytes } from "@/lib/format";
 import { resolveLang, t, useLang } from "@/lib/i18n";
+import { useKeepFocus } from "@/lib/keepFocus";
 import { osReason } from "@/lib/osReason";
 import { isMac, isWindows, revealLabel } from "@/lib/platform";
 import {
@@ -173,6 +173,8 @@ function normPath(p: string): string {
 
 export function JoinedProjects({ onBack }: { onBack: () => void }) {
   useLang();
+  const screen = useRef<HTMLDivElement>(null);
+  useKeepFocus(screen);
   const [list, setList] = useState<JoinedProject[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [target, setTarget] = useState<JoinedProject | null>(null);
@@ -281,7 +283,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
   };
 
   return (
-    <div className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
+    <div ref={screen} className={cn("flex flex-1 flex-col overflow-y-auto", !isMac && "scroll-slim")}>
       <div className="w-full space-y-[18px] px-4 pt-1 pb-5">
         <BackHeader screen="joined" title={t("joinedProjects")} onBack={onBack} />
         {(saved.length > 0 || !!list?.length) && <OpenBlockedLine />}
@@ -306,7 +308,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
                       </>
                     }
                   >
-                    <MenuItem onSelect={() => void unlinkCopy(copy.path).then(focusStays, wentWrong)}>
+                    <MenuItem onSelect={() => void unlinkCopy(copy.path).catch(wentWrong)}>
                       <Unlink />
                       {t("unlink")}
                     </MenuItem>
@@ -325,7 +327,7 @@ export function JoinedProjects({ onBack }: { onBack: () => void }) {
             {failed && list === null ? (
               <div role="status" className="flex min-h-[52px] items-center gap-3 py-2 pr-2.5 pl-3">
                 <p className="min-w-0 flex-1 text-[13px] text-amber-500">{t("joinedUnread")}</p>
-                <Button variant="secondary" size="sm" onClick={() => void load().then(focusStays)}>
+                <Button variant="secondary" size="sm" onClick={() => void load()}>
                   {t("tryAgain")}
                 </Button>
               </div>

@@ -32,6 +32,7 @@ import { setChatSave, useChatSave } from "@/lib/chatSave";
 import { inkFor } from "@/lib/colors";
 import { buildDiagnostics } from "@/lib/diagnostics";
 import { LANGUAGES, getLangPref, resolveLang, setLangPref, t, useLang, type LangPref, type MsgKey } from "@/lib/i18n";
+import { useKeepFocus } from "@/lib/keepFocus";
 import {
   getReaperPath,
   installError,
@@ -97,7 +98,6 @@ import { initials, type Instance, type RelayList, type RelayTest } from "@/lib/t
 import { OverlayPicture } from "@/settings/OverlayPicture";
 import { ReaperHead, reaperTitle } from "@/settings/ReaperHead";
 import { SettingsTabs, tabId, type Attention } from "@/settings/SettingsTabs";
-import { useFocusStays } from "@/settings/useFocusStays";
 
 const SOURCE_URL = REPO_URL;
 
@@ -1629,7 +1629,7 @@ export function Settings({
   };
 
   const page = useRef<HTMLDivElement>(null);
-  useFocusStays(page);
+  useKeepFocus(page);
   const scroller = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     // Rows fill in as their status arrives: hold the spot until they have.
