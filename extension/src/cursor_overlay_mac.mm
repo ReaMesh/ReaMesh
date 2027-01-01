@@ -35,6 +35,7 @@
 #include "cursor_overlay.h"
 #include "cursor_preview.h"
 #include "note_stage.h"
+#include "ping_lines.h"
 
 namespace {
 
@@ -324,6 +325,19 @@ double g_notesLaidAt = 0;             // when they were last laid out; 0: at onc
 std::set<std::string> g_noteSprings;  // items whose outline has just sprung on
 note_slips::Owner g_noteMouse = note_slips::Owner::Reaper;  // who got its last event
 double g_noteTop = 0;                 // what the notes at the ruler take of the top edge
+// The pings, and what is drawn of each. The view is made with the first one.
+struct PingVisual {
+  CALayer *line = nil, *core = nil;  // the line on its dark edge
+  CALayer* tag = nil;
+  CATextLayer* text = nil;
+  double tagW = 0;
+  std::string look;  // what the tag shows
+  bool tagShown = false;
+};
+ping_lines::Lines g_pings;
+std::map<int, PingVisual> g_pingLayers;  // by line id
+NSView* g_pingView = nil;     // the lines, below the notes
+CALayer* g_pingTagRoot = nil;  // the name tags, above the follow frame
 
 double now() { return CACurrentMediaTime(); }
 
@@ -1317,6 +1331,10 @@ void checkScale() {
                         g_followText ?: [CALayer layer] ])
     l.contentsScale = s;
   g_hoverLabel.clear();
+  for (auto& [id, v] : g_pingLayers) {
+    v.tag.contentsScale = v.text.contentsScale = s;
+    v.look.clear();
+  }
   g_followKey.clear();
   g_notesMoved = true;
   [CATransaction commit];
@@ -1324,6 +1342,8 @@ void checkScale() {
 
 void layoutMarks(const Geo& g);
 void layoutNotes(const Geo& g, double t, bool viewMoved);
+void layoutPings(const Geo& g, double t);
+bool pingsUp() { return !g_pings.empty() || !g_pingLayers.empty(); }
 
 // Whether the view (time axis, size, track rows) has just changed. REAPER's
 // own numbers can trail a change by a pass, so after one this stays true for
@@ -1390,6 +1410,7 @@ void fitToClient() {
   const NSRect f = clientFrame();
   if (!NSEqualRects(g_view.frame, f)) g_view.frame = f;
   if (g_noteView && !NSEqualRects(g_noteView.frame, f)) g_noteView.frame = f;
+  if (g_pingView && !NSEqualRects(g_pingView.frame, f)) g_pingView.frame = f;
 }
 
 // The glue pass: every peer and note to its current pixel (`onlyPending`: just
@@ -1397,7 +1418,7 @@ void fitToClient() {
 void glue(bool onlyPending = false) {
   if (!g_attached) return;
   fitToClient();
-  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeLayers.empty() && g_notes.idle()) return;
+  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeLayers.empty() && g_notes.idle() && !pingsUp()) return;
   const double t = now();
   checkScale();
   const Geo g = readGeo();
@@ -1410,6 +1431,7 @@ void glue(bool onlyPending = false) {
       if (!onlyPending || p.pendingSpring || p.pendingClick) layoutPeer(p, g, t);
   }
   layoutNotes(g, t, moved);
+  if (g.ok && pingsUp()) layoutPings(g, t);
 }
 
 void onObserver() {
@@ -1423,7 +1445,7 @@ void onObserver() {
       g_host.pump();
     }
   }
-  if (g_peers.empty() && g_marks.empty() && g_notes.idle()) return;
+  if (g_peers.empty() && g_marks.empty() && g_notes.idle() && !pingsUp()) return;
   // Updates stopped: the pointer came to rest, so take the prediction back.
   const double t = now();
   for (auto& [id, p] : g_peers)
@@ -1979,6 +2001,167 @@ void placeFollowTag() {
   setPos(g_followTag, CGPointMake(g_root.bounds.size.width - kStyle.followTagInset, kStyle.followTagInset + g_noteTop));
 }
 
+// ---------- pings ----------
+//
+// ping_lines.h says where which line and tag is; here each ping gets a line, its
+// name tag and, as it arrives, a wave: the click ripple as two lines that part.
+
+// Removes a layer after `dur`, whatever it shows by then.
+void dropAfter(CALayer* l, double dur) {
+  if (!l) return;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, static_cast<int64_t>(dur * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [l removeFromSuperlayer];
+    [CATransaction commit];
+  });
+}
+
+// A wave from the line to both sides. It moves along with the line it lies in.
+void pingWave(const PingVisual& v, const std::string& color, double h) {
+  if (g_reduceMotion) return;
+  const double w = 2 * ping_lines::kWave, line = ping_lines::kWaveLine;
+  CALayer* wave = [CALayer layer];
+  wave.anchorPoint = CGPointMake(0.5, 0);
+  wave.bounds = CGRectMake(0, 0, w, h);
+  wave.position = CGPointMake(v.line.bounds.size.width / 2, 0);
+  wave.backgroundColor = [parseColor(color) colorWithAlphaComponent:ping_lines::kWaveFill].CGColor;
+  for (const double x : {0.0, w - line}) {
+    CALayer* side = [CALayer layer];
+    side.frame = CGRectMake(x, 0, line, h);
+    side.backgroundColor = parseColor(color).CGColor;
+    [wave addSublayer:side];
+  }
+  wave.opacity = 0;
+  CABasicAnimation* sc = [CABasicAnimation animationWithKeyPath:@"transform.scale.x"];
+  sc.fromValue = @(ping_lines::kWaveFrom);
+  sc.toValue = @1;
+  sc.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+  CABasicAnimation* op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+  op.fromValue = @(ping_lines::kWaveOpacity);
+  op.toValue = @0;
+  CAAnimationGroup* g = [CAAnimationGroup animation];
+  g.animations = @[ sc, op ];
+  g.duration = ping_lines::kWaveLast;
+  if (@available(macOS 12.0, *)) g.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  [v.line insertSublayer:wave atIndex:0];
+  [wave addAnimation:g forKey:@"wave"];
+  [CATransaction commit];
+  dropAfter(wave, ping_lines::kWaveLast + 0.05);
+}
+
+PingVisual makePing() {
+  PingVisual v;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  v.tag = [CALayer layer];
+  v.tag.opacity = 0;
+  v.tag.contentsScale = g_scale;
+  applyShadow(v.tag, nullptr);
+  v.tag.shadowOpacity = kStyle.shadowOpacity * 0.6;
+  v.text = [CATextLayer layer];
+  v.text.contentsScale = g_scale;
+  [v.tag addSublayer:v.text];
+  [g_pingTagRoot addSublayer:v.tag];
+  [CATransaction commit];
+  return v;
+}
+
+// The line from the top edge down, in whole pixels, its middle at x.
+void placePingLine(PingVisual& v, double x, double h, const std::string& color) {
+  const auto px = [](double pt) { return std::max(1.0, std::round(pt * g_scale)) / g_scale; };
+  const double line = px(ping_lines::kLine), edge = px(ping_lines::kEdge), w = line + 2 * edge;
+  const CGPoint at = CGPointMake(toPixel(x) - edge - std::floor(line * g_scale / 2) / g_scale, 0);
+  const CGRect size = CGRectMake(0, 0, w, h);
+  // Most passes change nothing.
+  if (v.line && CGPointEqualToPoint(v.line.position, at) && CGRectEqualToRect(v.line.bounds, size)) return;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (!v.line) {
+    v.line = [CALayer layer];
+    v.line.anchorPoint = CGPointZero;
+    v.core = [CALayer layer];
+    [v.line addSublayer:v.core];
+    [g_pingView.layer addSublayer:v.line];
+  }
+  v.line.bounds = size;
+  v.line.position = at;
+  v.line.backgroundColor = [NSColor colorWithWhite:0 alpha:ping_lines::kEdgeOpacity].CGColor;
+  v.core.frame = CGRectMake(edge, 0, line, h);
+  v.core.backgroundColor = parseColor(color).CGColor;
+  [CATransaction commit];
+}
+
+void setOpacityNow(CALayer* l, float v) {
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  [l removeAnimationForKey:@"fade"];
+  l.opacity = v;
+  [CATransaction commit];
+}
+
+void layoutPings(const Geo& g, double t) {
+  g_pings.expire(t);
+  std::vector<ping_lines::Line>& lines = g_pings.all();
+  for (auto it = g_pingLayers.begin(); it != g_pingLayers.end();) {
+    PingVisual& v = it->second;
+    if (std::any_of(lines.begin(), lines.end(), [&](const auto& l) { return l.id == it->first; })) {
+      ++it;
+      continue;
+    }
+    if (v.line) fade(v.line, 0, kStyle.fadeOut);
+    if (v.tagShown) popOut(v.tag);
+    dropAfter(v.line, kStyle.fadeOut + 0.05);
+    dropAfter(v.tag, kStyle.fadeOut + 0.05);
+    it = g_pingLayers.erase(it);
+  }
+  ping_lines::Rect follow;
+  if (!g_followKey.empty()) {
+    const CGRect f = g_followTag.frame;
+    follow = {f.origin.x, f.origin.y, f.size.width, f.size.height};
+  }
+  g_pings.layout({g.t0, g.spp, g.W, g_noteTop, 1}, kStyle.tagHeight, follow, [](const ping_lines::Line& l) {
+    auto it = g_pingLayers.find(l.id);
+    if (it == g_pingLayers.end()) it = g_pingLayers.emplace(l.id, makePing()).first;
+    PingVisual& v = it->second;
+    if (const std::string look = l.ping.name + "|" + l.ping.color; look != v.look) {
+      v.look = look;
+      v.tagW = setPill(v.tag, v.text, l.ping.name, l.ping.color, kStyle.tagFont, kStyle.tagHeight, kStyle.tagPadX);
+    }
+    return v.tagW;
+  });
+  for (ping_lines::Line& l : lines) {
+    PingVisual& v = g_pingLayers[l.id];
+    if (!l.in) {
+      if (v.tagShown) setOpacityNow(v.tag, 0);
+      if (v.line) setOpacityNow(v.line, 0);
+      v.tagShown = false;
+      continue;
+    }
+    const bool fresh = !v.line;
+    placePingLine(v, l.x, g.H, l.ping.color);
+    if (fresh && g_reduceMotion) {
+      fade(v.line, 1, kStyle.fadeIn, @0);
+    } else if (fresh) {
+      CABasicAnimation* a = [CABasicAnimation animationWithKeyPath:@"transform.scale.y"];
+      a.fromValue = @(ping_lines::kDrawFrom);
+      a.toValue = @1;
+      a.duration = ping_lines::kDraw;
+      a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+      [v.line addAnimation:a forKey:@"draw"];
+    } else if (!v.tagShown) {
+      setOpacityNow(v.line, 1);
+    }
+    const CGPoint tagAt = CGPointMake(toPixel(l.tagX) + v.tagW / 2, toPixel(l.tagY) + kStyle.tagHeight / 2);
+    if (!CGPointEqualToPoint(v.tag.position, tagAt)) setPos(v.tag, tagAt);
+    if (!v.tagShown) popIn(v.tag, 1, true);
+    v.tagShown = true;
+    if (ping_lines::Lines::wave(l, t)) pingWave(v, l.ping.color, g.H);
+  }
+}
+
 // The notes take part of the top edge: what else is there moves down.
 void setNoteTop(double top) {
   if (top == g_noteTop) return;
@@ -2244,6 +2427,9 @@ bool attach(void* mainWindow, const Host& host) {
     [g_followTag addSublayer:g_followText];
     [g_followFrame addSublayer:g_followTag];
     [root addSublayer:g_followFrame];
+    g_pingTagRoot = [CALayer layer];
+    g_pingTagRoot.anchorPoint = CGPointZero;
+    [root addSublayer:g_pingTagRoot];
     g_reduceMotionChecked = 0;
 
     // Before Core Animation's commit (order 2000000): whatever REAPER did to
@@ -2293,6 +2479,11 @@ void detach() {
     g_noteMouse = note_slips::Owner::Reaper;
     g_reaperDrags = g_noteOtherButton = false;
     g_noteTop = 0;
+    g_pings.clear();
+    g_pingLayers.clear();
+    [g_pingView removeFromSuperview];
+    g_pingView = nil;
+    g_pingTagRoot = nil;
     for (auto& [id, p] : g_peers) {
       p.dragItems.clear();
       p.prims.clear();
@@ -2366,6 +2557,33 @@ void setRecordings(const std::vector<Recording>& recs) {
   if (!g_attached) return;
   @autoreleasepool {
     cursor_preview::noteRecordings(g_takes, recs, now());
+  }
+}
+
+void showPing(const Ping& p) {
+  if (!g_attached) return;
+  @autoreleasepool {
+    if (!g_pingView) {
+      ReaMeshCursorView* v = [[ReaMeshCursorView alloc] initWithFrame:g_view.frame];
+      CALayer* root = [CALayer layer];
+      root.masksToBounds = YES;
+      v.layer = root;
+      v.wantsLayer = YES;
+      root.geometryFlipped = YES;
+      v.autoresizingMask = g_view.autoresizingMask;
+      [g_tv addSubview:v positioned:NSWindowBelow relativeTo:g_noteView ?: g_view];
+      g_pingView = v;
+    }
+    g_pings.show(p, now());
+    glue();
+  }
+}
+
+void clearPings() {
+  g_pings.clear();
+  if (!g_attached) return;
+  @autoreleasepool {
+    glue();
   }
 }
 

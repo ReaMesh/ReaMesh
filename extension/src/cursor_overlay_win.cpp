@@ -56,6 +56,7 @@
 #include "cursor_overlay.h"
 #include "cursor_preview.h"
 #include "note_stage.h"
+#include "ping_lines.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -298,6 +299,7 @@ struct Bezier {
   }
 };
 constexpr Bezier kEaseOut{0, 0, 0.58, 1};
+constexpr Bezier kEven{0.25, 0.25, 0.75, 0.75};
 
 // One animated scalar, evaluable here at any time.
 struct Curve {
@@ -422,6 +424,7 @@ ComPtr<ID2D1DeviceContext> g_rec;  // records shadow sources
 ComPtr<IDCompositionDesktopDevice> g_dev;
 ComPtr<IDCompositionTarget> g_target;
 ComPtr<IDCompositionVisual2> g_rootV, g_markV, g_noteV;
+ComPtr<IDCompositionVisual2> g_pingV, g_pingTagV;  // the lines of the pings, and their name tags
 bool g_dirty = false;  // something changed since the last Commit
 bool g_lost = false;   // a draw failed: rebuild on the next tick
 
@@ -986,6 +989,41 @@ void drawFill(Node& n, double wPx, double hPx, D2D1_COLOR_F c) {
   n.look = look;
 }
 
+// A ping's line, hPx long from the node's origin down, which is at its middle.
+void drawPingLine(Node& n, double hPx, const std::string& color) {
+  const std::string look = "ping" + std::to_string(std::lround(hPx)) + color + scaleKey();
+  if (n.look == look) return;
+  const double line = std::max(1.0, std::round(S(ping_lines::kLine))), edge = std::max(1.0, std::round(S(ping_lines::kEdge)));
+  const double w = line + 2 * edge, left = edge + std::floor(line / 2);
+  ID2D1DeviceContext* dc = beginDraw(n, w / g_scale, hPx / g_scale, 0, left / g_scale);
+  if (!dc) return;
+  const auto strip = [&](double x, double wide, D2D1_COLOR_F c) {
+    dc->FillRectangle(D2D1::RectF(static_cast<float>(x / g_scale), 0, static_cast<float>((x + wide) / g_scale),
+                                  static_cast<float>(hPx / g_scale)),
+                      brush(dc, c).Get());
+  };
+  strip(0, w, D2D1::ColorF(0, 0, 0, static_cast<float>(ping_lines::kEdgeOpacity)));
+  strip(edge, line, rgba(parseColor(color)));
+  endDraw(n, dc);
+  n.look = look;
+}
+
+// Its wave at the end of its way: a line on either side and a light fill.
+void drawPingWave(Node& n, double hPx, const std::string& color) {
+  const double w = 2 * ping_lines::kWave, h = hPx / g_scale, line = ping_lines::kWaveLine;
+  ID2D1DeviceContext* dc = beginDraw(n, w, h, 0, w / 2);
+  if (!dc) return;
+  const Rgb c = parseColor(color);
+  const auto strip = [&](double x0, double x1, double a) {
+    dc->FillRectangle(D2D1::RectF(static_cast<float>(x0), 0, static_cast<float>(x1), static_cast<float>(h)),
+                      brush(dc, rgba(c, a)).Get());
+  };
+  strip(0, line, 1);
+  strip(line, w - line, ping_lines::kWaveFill);
+  strip(w - line, w, 1);
+  endDraw(n, dc);
+}
+
 // A fade's wedge: the part of the item it takes away, above its curve, and
 // the curve itself from the silent corner to full level (fadeGain in
 // cursor_overlay.h). `full` is the whole wedge, `clip` the part of it that is
@@ -1142,6 +1180,14 @@ bool g_notesDrawn = false;            // all of the last pass is on screen
 std::set<std::string> g_noteSprings;  // items whose outline has just sprung on
 std::map<std::string, Node> g_slips;  // by note id
 double g_noteTop = 0;                 // what the notes at the ruler take of the top edge
+// The pings, and what is drawn of each.
+struct PingVisual {
+  Node line, tag, wave;
+  double waveEnd = 0;
+  bool tagShown = false;
+};
+ping_lines::Lines g_pings;
+std::map<int, PingVisual> g_pingNodes;  // by line id
 
 constexpr UINT_PTR kSubclassId = 0x524D4331;  // "RMC1"
 constexpr UINT_PTR kTimerId = 0x524D4354;     // "RMCT"
@@ -1699,6 +1745,7 @@ void layoutPeer(Peer& p, const Geo& g, double t) {
 void layoutMarks(const Geo& g);
 void layoutFollow();
 void layoutNotes(const Geo& g, double t, bool moved, bool atOnce = false);
+void layoutPings(const Geo& g, double t);
 void tickNotes(double t);
 
 int dpiOf(HWND h) {
@@ -1758,6 +1805,7 @@ bool quiet(double t) {
 
 // Whether there is a note, or one still to be taken off the screen.
 bool notesUp() { return !g_notes.empty() || !g_slips.empty(); }
+bool pingsUp() { return !g_pings.empty() || !g_pingNodes.empty(); }
 
 // The glue pass: every peer and note to its current pixel (`onlyPending`: just
 // the ones with news).
@@ -1773,7 +1821,7 @@ void glue(bool onlyPending = false) {
     layoutFollow();
   }
   checkScale();
-  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeNodes.empty() && !notesUp()) return;
+  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeNodes.empty() && !notesUp() && !pingsUp()) return;
   const double t = now();
   const Geo g = readGeo();
   // The project can't be read right now (a remote apply, a project opening;
@@ -1789,6 +1837,7 @@ void glue(bool onlyPending = false) {
       if (!onlyPending || p.pendingSpring || p.pendingClick) layoutPeer(p, g, t);
   }
   if (notesUp()) layoutNotes(g, t, moved);
+  if (pingsUp()) layoutPings(g, t);
 }
 
 // The timer pass, ~60-100 times a second while attached: network in/out,
@@ -1811,7 +1860,7 @@ void onTimer() {
   }
   sweepDoomed(t);
   stepMorphs(t);
-  if (!g_peers.empty() || !g_marks.empty() || !g_takes.empty() || !g_takeNodes.empty() || notesUp()) {
+  if (!g_peers.empty() || !g_marks.empty() || !g_takes.empty() || !g_takeNodes.empty() || notesUp() || pingsUp()) {
     // Updates stopped: the pointer came to rest, so take the prediction back.
     for (auto& [id, p] : g_peers)
       if (p.predict && t - p.lastMsg > kStyle.predictStopAfter) {
@@ -1918,6 +1967,85 @@ void layoutFollow() {
   }
   const double tw = drawPill(g_followTag, g_followName, g_followColor, kStyle.tagFont, kStyle.tagHeight, kStyle.tagPadX);
   setPos(g_followTag, {std::round(W - S(kStyle.followTagInset) - S(tw)), std::round(S(kStyle.followTagInset) + g_noteTop)});
+}
+
+// ---------- pings ----------
+//
+// ping_lines.h says where which line and tag is; here each ping gets a line, its
+// name tag and, as it arrives, a wave: the click ripple as two lines that part.
+
+// A wave from the line to both sides.
+void pingWave(PingVisual& v, const std::string& color, double hPx, double t) {
+  dropNode(v.wave);
+  if (g_reduceMotion) return;
+  v.wave = makeNode(g_pingV.Get(), Z::Bottom);
+  if (!v.wave) return;
+  drawPingWave(v.wave, hPx, color);
+  setScaleCentre(v.wave, 0, 0);
+  v.wave.sx = Curve::ease(t, ping_lines::kWaveFrom, 1, ping_lines::kWaveLast, kEaseOut);
+  bindScale(v.wave, t);
+  v.wave.op = Curve::ease(t, ping_lines::kWaveOpacity, 0, ping_lines::kWaveLast, kEven);
+  bindOpacity(v.wave, t);
+  v.waveEnd = t + ping_lines::kWaveLast;
+}
+
+void layoutPings(const Geo& g, double t) {
+  g_pings.expire(t);
+  std::vector<ping_lines::Line>& lines = g_pings.all();
+  for (auto it = g_pingNodes.begin(); it != g_pingNodes.end();) {
+    PingVisual& v = it->second;
+    if (std::any_of(lines.begin(), lines.end(), [&](const auto& l) { return l.id == it->first; })) {
+      ++it;
+      continue;
+    }
+    fade(v.line, 0, kStyle.fadeOut);
+    if (v.tagShown) popOut(v.tag);
+    dropNode(v.wave);
+    dropLater(v.line, t + kStyle.fadeOut + 0.05);
+    dropLater(v.tag, t + kStyle.fadeOut + 0.05);
+    it = g_pingNodes.erase(it);
+  }
+  const double tagH = S(kStyle.tagHeight);
+  ping_lines::Rect follow;
+  if (!g_followKey.empty()) follow = {g_followTag.ox, g_followTag.oy, S(g_followTag.w), tagH};
+  g_pings.layout({g.t0, g.spp, g.W, g_noteTop, g_scale}, tagH, follow, [](const ping_lines::Line& l) {
+    PingVisual& v = g_pingNodes[l.id];
+    if (!v.tag) {
+      v.tag = makeNode(g_pingTagV.Get());
+      setOpacityNow(v.tag, 0);
+    }
+    return S(drawPill(v.tag, l.ping.name, l.ping.color, kStyle.tagFont, kStyle.tagHeight, kStyle.tagPadX));
+  });
+  for (ping_lines::Line& l : lines) {
+    PingVisual& v = g_pingNodes[l.id];
+    if (!l.in) {
+      if (v.tagShown) setOpacityNow(v.tag, 0);
+      v.tagShown = false;
+      if (v.line) setOpacityNow(v.line, 0);
+      dropNode(v.wave);
+      continue;
+    }
+    const Pt at{std::round(l.x), 0};
+    const bool fresh = !v.line;
+    if (fresh) v.line = makeNode(g_pingV.Get());
+    drawPingLine(v.line, g.H, l.ping.color);
+    setPos(v.line, at);
+    if (fresh && g_reduceMotion) {
+      fade(v.line, 1, kStyle.fadeIn, 0);
+    } else if (fresh) {
+      v.line.sy = Curve::ease(t, ping_lines::kDrawFrom, 1, ping_lines::kDraw, kEaseOut);
+      bindScale(v.line, t);
+    } else if (v.line.op.last() != 1) {
+      setOpacityNow(v.line, 1);
+    }
+    setScaleCentre(v.tag, S(v.tag.w) / 2, tagH / 2);
+    setPos(v.tag, {std::round(l.tagX), std::round(l.tagY)});
+    if (!v.tagShown) popIn(v.tag, 1, true);
+    v.tagShown = true;
+    if (ping_lines::Lines::wave(l, t)) pingWave(v, l.ping.color, g.H, t);
+    if (v.wave && t > v.waveEnd) dropNode(v.wave);
+    setPos(v.wave, at);
+  }
 }
 
 // ---------- notes ----------
@@ -2718,13 +2846,15 @@ bool createDevice(HWND tv) {
   if (FAILED(create(g_d2d.Get(), __uuidof(IDCompositionDesktopDevice), reinterpret_cast<void**>(g_dev.GetAddressOf()))))
     return false;
   if (FAILED(g_dev->CreateTargetForHwnd(tv, TRUE, &g_target))) return false;
-  if (FAILED(g_dev->CreateVisual(&g_rootV)) || FAILED(g_dev->CreateVisual(&g_markV)) || FAILED(g_dev->CreateVisual(&g_noteV)))
+  if (FAILED(g_dev->CreateVisual(&g_rootV)) || FAILED(g_dev->CreateVisual(&g_markV)) || FAILED(g_dev->CreateVisual(&g_noteV)) ||
+      FAILED(g_dev->CreateVisual(&g_pingV)) || FAILED(g_dev->CreateVisual(&g_pingTagV)))
     return false;
   g_rootV->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR);
   g_rootV->SetBorderMode(DCOMPOSITION_BORDER_MODE_SOFT);
-  // The notes lie below everything else.
+  // The notes lie below everything else but the lines of pings, which leave
+  // their text free.
   if (FAILED(g_rootV->AddVisual(g_markV.Get(), TRUE, nullptr)) || FAILED(g_rootV->AddVisual(g_noteV.Get(), TRUE, nullptr)) ||
-      FAILED(g_target->SetRoot(g_rootV.Get())))
+      FAILED(g_rootV->AddVisual(g_pingV.Get(), TRUE, nullptr)) || FAILED(g_target->SetRoot(g_rootV.Get())))
     return false;
   // The follow frame sits above the marks and below every cursor.
   g_follow = makeNode(g_rootV.Get());
@@ -2735,6 +2865,7 @@ bool createDevice(HWND tv) {
   g_followTag = g_follow ? makeNode(g_follow.v.Get()) : Node{};
   if (!g_followTag) return false;
   setOpacityNow(g_follow, 0);
+  if (FAILED(g_rootV->AddVisual(g_pingTagV.Get(), FALSE, nullptr))) return false;
   g_dirty = true;
   commit();
   return !g_lost;
@@ -2747,6 +2878,8 @@ void releaseDevice() {
   for (Node& e : g_followEdge) e = Node{};
   g_markV.Reset();
   g_noteV.Reset();
+  g_pingV.Reset();
+  g_pingTagV.Reset();
   if (g_target) g_target->SetRoot(nullptr);
   if (g_dev) g_dev->Commit();
   g_rootV.Reset();
@@ -2789,6 +2922,8 @@ void teardown() {
   g_noteSprings.clear();
   g_notesDrawn = false;
   g_noteTop = 0;
+  g_pings.clear();
+  g_pingNodes.clear();
   releaseDevice();
   g_tv = nullptr;
 }
@@ -2886,6 +3021,20 @@ void setFollow(const std::string& id, const std::string& name, const std::string
 void setRecordings(const std::vector<Recording>& recs) {
   if (!g_attached) return;
   cursor_preview::noteRecordings(g_takes, recs, now());
+}
+
+void showPing(const Ping& p) {
+  if (!g_attached) return;
+  g_pings.show(p, now());
+  glue();
+  commit();
+}
+
+void clearPings() {
+  g_pings.clear();
+  if (!g_attached) return;
+  glue();
+  commit();
 }
 
 void setMarks(const std::vector<Mark>& marks) {

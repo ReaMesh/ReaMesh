@@ -1,7 +1,7 @@
 // Peer cursors, edit marks and notes drawn inside REAPER's arrange view.
 //
 // Other people's mouse cursors, an outline around the items someone else is
-// editing and the project's notes are drawn as compositor layers on top of
+// editing, pings and the project's notes are drawn as compositor layers on top of
 // REAPER's track view, inside REAPER's own process: Core Animation on macOS
 // (cursor_overlay_mac.mm), DirectComposition on Windows
 // (cursor_overlay_win.cpp), and on Linux a transparent X window of its own
@@ -245,6 +245,17 @@ struct Recording {
   std::vector<std::string> tracks;
 };
 void setRecordings(const std::vector<Recording>& recs);
+
+// A ping: a place in time somebody points everyone at, drawn for a few seconds
+// as a line through all tracks with their name at the top (ping_lines.h).
+struct Ping {
+  std::string who;          // one line each: a new ping replaces their last one
+  std::string name, color;  // color "#rrggbb"
+  double pos = 0;           // project seconds
+};
+// Shows a ping; the same one again starts over.
+void showPing(const Ping& p);
+void clearPings();
 
 // Called from the extension timer: idle fades, staleness.
 void tick();

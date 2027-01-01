@@ -2,7 +2,8 @@
 // extension/src/note_tie.h (which item a note belongs to after an edit) and
 // extension/src/note_slips.h (how the stickies are laid out and take the
 // mouse) and extension/src/note_motion.h (how they get from one look to the
-// next). No REAPER and no Rust library needed.
+// next). Also extension/src/ping_lines.h (where the lines of pings and their
+// name tags stand, and how long). No REAPER and no Rust library needed.
 //
 // Build & run:
 //   clang++ -std=c++20 -Wall -Wextra -Iextension/src tools/notes_test.cpp
@@ -20,6 +21,7 @@
 #include "note_slips.h"
 #include "note_stage.h"
 #include "note_tie.h"
+#include "ping_lines.h"
 
 static bool near(double a, double b, double eps = 1e-6) { return std::fabs(a - b) < eps; }
 
@@ -1710,6 +1712,91 @@ static void testMotion() {
   assert(pass().empty() && st.idle() && !st.unsettled());
 }
 
+// ---------- ping_lines.h ----------
+
+static void testPings() {
+  using ping_lines::Line;
+  using ping_lines::Lines;
+  const auto ping = [](const std::string& who, double pos) {
+    cursor_overlay::Ping p;
+    p.who = p.name = who;
+    p.color = "#30a46c";
+    p.pos = pos;
+    return p;
+  };
+  const auto wide = [](const Line&) { return 40.0; };
+  const double H = 18;
+  const ping_lines::View v{10, 0.01, 1000, 0, 1};  // 10 s to 20 s
+  Lines l;
+  const auto of = [&](const std::string& who) {
+    for (Line& x : l.all())
+      if (x.ping.who == who) return &x;
+    return static_cast<Line*>(nullptr);
+  };
+  const auto apart = [&](const Line& a, const Line& b) {
+    return a.tagX + 40 <= b.tagX || b.tagX + 40 <= a.tagX || a.tagY + H <= b.tagY || b.tagY + H <= a.tagY;
+  };
+
+  // The tag sits centred on its line, and inwards at either edge.
+  l.show(ping("ben", 15), 0);
+  l.layout(v, H, {}, wide);
+  assert(of("ben")->in && near(of("ben")->x, 500) && near(of("ben")->tagX, 480) && near(of("ben")->tagY, ping_lines::kTagInset));
+  l.show(ping("ben", 10), 0);
+  l.layout(v, H, {}, wide);
+  assert(l.all().size() == 1 && of("ben")->in && near(of("ben")->tagX, ping_lines::kTagSide));
+  l.show(ping("ben", 20), 0);
+  l.layout(v, H, {}, wide);
+  assert(of("ben")->in && near(of("ben")->tagX + 40, 1000 - ping_lines::kTagSide));
+
+  // Out of view it is neither drawn nor in anybody's way, and its wave is lost
+  // after a moment.
+  l.show(ping("ben", 30), 0);
+  l.layout(v, H, {}, wide);
+  assert(!of("ben")->in && !Lines::wave(*of("ben"), 0.1));
+  l.layout({25, 0.01, 1000, 0, 1}, H, {}, wide);
+  assert(of("ben")->in && !Lines::wave(*of("ben"), 1));
+  // Jumped to, the same line waves again, once, and stays as long again.
+  const int id = of("ben")->id;
+  l.show(ping("ben", 30), 5);
+  assert(of("ben")->id == id);
+  l.layout({25, 0.01, 1000, 0, 1}, H, {}, wide);
+  assert(!Lines::wave(*of("ben"), 5) && Lines::wave(*of("ben"), 5.2) && !Lines::wave(*of("ben"), 5.2));
+  l.expire(5 + ping_lines::kStay - 0.01);
+  assert(!l.empty());
+  // Another spot is another line.
+  l.show(ping("ben", 31), 6);
+  assert(l.all().size() == 1 && of("ben")->id != id);
+  l.expire(6 + ping_lines::kStay);
+  assert(l.empty());
+
+  // Tags at one spot go below each other, below the notes and the follow tag.
+  const ping_lines::Rect follow{940, 30, 52, H};
+  const ping_lines::View low{10, 0.01, 1000, 22, 1};
+  l.show(ping("a", 19.7), 0);
+  l.show(ping("b", 19.7), 0);
+  l.show(ping("c", 19.6), 0);
+  l.show(ping("d", 12), 0);
+  l.layout(low, H, follow, wide);
+  for (const Line& x : l.all()) {
+    assert(x.tagY >= 22 + ping_lines::kTagInset);
+    for (const Line& y : l.all()) assert(&x == &y || apart(x, y));
+  }
+  assert(near(of("a")->tagY, 30 + H + ping_lines::kRowGap) && of("b")->tagY > of("a")->tagY && near(of("d")->tagY, 30));
+
+  // Nonsense stays out, and there is an end to how many there are.
+  l.clear();
+  l.show(ping("a", -1), 0);
+  l.show(ping("a", std::nan("")), 0);
+  assert(l.empty());
+  for (int i = 0; i < 20; ++i) l.show(ping(std::to_string(i), 11 + i * 0.1), 0);
+  assert(l.all().size() == ping_lines::kMost && of("19") && !of("0"));
+  // Sizes grow with the scale.
+  l.clear();
+  l.show(ping("a", 15), 0);
+  l.layout({10, 0.01, 1000, 0, 2}, 2 * H, {}, [](const Line&) { return 80.0; });
+  assert(near(of("a")->tagY, 2 * ping_lines::kTagInset) && near(of("a")->tagX, 460));
+}
+
 int main() {
   testPlaces();
   testPlainEdits();
@@ -1728,6 +1815,7 @@ int main() {
   testScrolling();
   testStage();
   testMotion();
+  testPings();
   randomRuns("files", 1500, false, false, 99.7);
   randomRuns("MIDI", 1500, true, false, 99.5);
   randomRuns("takes, playrates", 750, false, true, 99.2);

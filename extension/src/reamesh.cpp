@@ -7045,8 +7045,8 @@ static json selfPeerEntry() {
 // ---------- pings ----------
 //
 // A ping points everyone at one spot on the timeline ("look here") without
-// touching anyone's project: the HUD shows it for a few seconds (who, what,
-// where) with a click to jump there and one to keep it as a normal, synced
+// touching anyone's project: a line in the arrange and the HUD show it for a
+// few seconds (who, what, where), the HUD with a click to jump there and one to keep it as a normal, synced
 // marker (`add_marker`). On the wire it is still the 'M' shared-marker message,
 // so an older peer receiving one inserts its local "⚑" marker as before.
 struct Ping {
@@ -7073,6 +7073,17 @@ static long long unixMsNow() {
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
+// The ping as a line in the arrange (nothing where there is no layer).
+static void showPingLine(const Ping& p) {
+  cursor_overlay::Ping l;
+  l.who = p.self ? "self" : p.from;
+  l.name = p.by;
+  if (l.name.empty()) l.name = p.from.size() > 6 ? p.from.substr(p.from.size() - 6) : p.from;
+  l.color = p.color;
+  l.pos = p.pos;
+  cursor_overlay::showPing(l);
+}
+
 static void addPing(const std::string& name, double pos, const std::string& by,
                     const std::string& color, bool self, const std::string& from = "") {
   Ping p;
@@ -7089,6 +7100,7 @@ static void addPing(const std::string& name, double pos, const std::string& by,
   format_timestr_pos(pos, buf, sizeof(buf), -1);
   p.label = buf;
   (self ? g_lastOwnPing : g_lastPeerPing) = p;
+  showPingLine(p);
   g_pings.push_back(std::move(p));
   if (g_pings.size() > kPingMax) g_pings.erase(g_pings.begin());
 }
@@ -7166,6 +7178,11 @@ static void jumpTo(double pos) {
   stopFollowing();
   SetEditCurPos(pos, true, true);
   UpdateArrange();
+  // To a ping: its line shows once more, which may have been out of view.
+  const auto there = [pos](const Ping& p) { return std::fabs(p.pos - pos) < 1e-9; };
+  if (const auto it = std::find_if(g_pings.rbegin(), g_pings.rend(), there); it != g_pings.rend()) showPingLine(*it);
+  else if (g_lastPeerPing && there(*g_lastPeerPing)) showPingLine(*g_lastPeerPing);
+  else if (g_lastOwnPing && there(*g_lastOwnPing)) showPingLine(*g_lastOwnPing);
 }
 
 // The app's "Open in REAPER" for a joined or saved copy. Only a project file
@@ -10618,6 +10635,7 @@ static void cursorSessionOver() {
   cursor_overlay::setFollow("", "", "");
   cursor_overlay::setMarks({});
   cursor_overlay::setRecordings({});
+  cursor_overlay::clearPings();
 }
 
 static void cursorTick() {

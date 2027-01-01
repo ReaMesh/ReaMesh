@@ -32,8 +32,15 @@ arrange view and stays in the app under "done".
 - A project holds up to 300 notes with up to 500 characters each.
 
 Notes replace the ping with a few typed words from 1.4, whose text was gone after a
-few seconds. The plain ping stays as it is. While the host is on an older version, the
-floating people list still offers the ping with a note.
+few seconds. The plain ping stays and now shows in the arrange view too. While the host
+is on an older version, the floating people list still offers the ping with a note.
+
+### Pings in the arrange view
+
+A ping now also shows right in REAPER's arrange view: a line through all tracks in the
+color of whoever sent it, with their name at the top. It stays for 8 seconds and keeps
+its place when you scroll or zoom. Your view and playback stay where they are. Jump to
+the ping from the floating people list and the line shows once more.
 
 ### Chat
 
