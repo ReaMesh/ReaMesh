@@ -7,7 +7,8 @@ import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Toaster } from "@/components/ui/sonner";
-import { NameFlight } from "@/components/NameFlight";
+import { CarryOver } from "@/components/CarryOver";
+import { Screen } from "@/components/Screen";
 import { PeerAvatar } from "@/components/PeerAvatar";
 import { TitleBar } from "@/components/TitleBar";
 import { BeforeReaper } from "@/screens/BeforeReaper";
@@ -38,7 +39,6 @@ import { dropAsk, followAsk, useJoinAsk } from "@/lib/joinAsk";
 import { askHudMessage, openOverlay, closeOverlay, setSessionState } from "@/lib/overlay";
 import { getOverlaySettings, setOverlaySetting, useOverlaySettings } from "@/lib/overlaySettings";
 import { loadReaperPath, refreshStatus, useExtensionStale, useReaperStatus } from "@/lib/install";
-import { enterScreen } from "@/lib/focus";
 import { t, useLang } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
 import { localizeLogEntry } from "@/lib/log";
@@ -88,13 +88,12 @@ if (!resumed && opensReaper()) {
   });
 }
 
-// Screen changes: the swap spring for the movement, a short ease-out for the
-// fade and the focus, which a spring would push past zero.
-const SCREEN_IN = {
-  y: { type: "spring", stiffness: 460, damping: 30, mass: 0.55 },
-  default: { duration: 0.22, ease: [0.16, 1, 0.3, 1] },
-} as const;
-const SCREEN_OUT = { duration: 0.12, ease: [0.16, 1, 0.3, 1] } as const;
+// The screens a project passes through. They overlap while they change, because
+// what they share moves from one to the next (`CarryOver`). Any other screen waits
+// until the one before it is all but gone. In seconds.
+const PROJECT_SCREENS = ["lobby", "downloading", "session"];
+const OVERLAP = 0.07;
+const ONE_BY_ONE = 0.12;
 
 /** Show join and leave toasts during a session.
  *  Ignore mode changes so existing peers are not announced as new. If both
@@ -940,6 +939,17 @@ export default function App() {
     };
   }
 
+  const before = useRef("checking");
+  useEffect(() => {
+    before.current = screen.key;
+  }, [screen.key]);
+  const after =
+    before.current === "checking"
+      ? 0
+      : screen.key !== before.current && [screen.key, before.current].every((k) => PROJECT_SCREENS.includes(k))
+        ? OVERLAP
+        : ONE_BY_ONE;
+
   return (
     <div ref={frame} className="relative flex h-full flex-col">
       <TitleBar onOpenSettings={showSettings} />
@@ -1011,34 +1021,21 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
-      <AnimatePresence mode="wait">
-        <motion.main
-          // The waiting screen keeps one key while REAPER answers (the port
-          // appears at that moment): the same spinner pours into the R instead
-          // of the screen remounting and fading a new one in. A setup opens as
-          // a new screen and shares its key with the waiting after it.
-          key={screen.key + (screen.key === "disconnected" ? setups : (port ?? ""))}
-          ref={enterScreen}
-          tabIndex={-1}
-          className="flex min-h-0 flex-1 flex-col outline-none"
-          // The old screen goes out of focus quickly and the new one comes
-          // into focus on the swap spring, so the window is barely empty in
-          // between. `filter: none` afterwards: a lingering filter would make
-          // this the containing block of everything fixed inside it.
-          initial={{ opacity: 0, y: 4, filter: "blur(4px)" }}
-          animate={{
-            opacity: 1,
-            y: 0,
-            filter: "blur(0px)",
-            transition: SCREEN_IN,
-            transitionEnd: { filter: "none" },
-          }}
-          exit={{ opacity: 0, filter: "blur(4px)", transition: SCREEN_OUT }}
-        >
-          {screen.node}
-        </motion.main>
-      </AnimatePresence>
-      <NameFlight root={frame} screen={screen.key} name={state?.session || (asking && ask?.name) || ""} />
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)]">
+        <AnimatePresence>
+          <Screen
+            // The waiting screen keeps one key while REAPER answers (the port
+            // appears at that moment): the same spinner pours into the R instead
+            // of the screen remounting and fading a new one in. A setup opens as
+            // a new screen and shares its key with the waiting after it.
+            key={screen.key + (screen.key === "disconnected" ? setups : (port ?? ""))}
+            after={after}
+          >
+            {screen.node}
+          </Screen>
+        </AnimatePresence>
+      </div>
+      <CarryOver root={frame} screen={screen.key} name={state?.session || (asking && ask?.name) || ""} />
       <RelayLinkDialog hosting={state?.mode === "hosting"} />
       <Toaster />
     </div>

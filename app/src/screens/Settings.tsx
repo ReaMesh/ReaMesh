@@ -31,6 +31,7 @@ import { Hint } from "@/components/Hint";
 import { setChatSave, useChatSave } from "@/lib/chatSave";
 import { inkFor } from "@/lib/colors";
 import { buildDiagnostics } from "@/lib/diagnostics";
+import { useHeld } from "@/lib/held";
 import { LANGUAGES, getLangPref, resolveLang, setLangPref, t, useLang, type LangPref, type MsgKey } from "@/lib/i18n";
 import { useKeepFocus } from "@/lib/keepFocus";
 import {
@@ -1536,20 +1537,6 @@ const REAPER_FINE: ReaperCase[] = ["connected", "closed", "waiting"];
 
 /** A REAPER that runs usually answers within this time after Settings opens. */
 const ANSWER_MS = 1200;
-
-/** Whether `on` has held for `ms`. */
-function useHeld(on: boolean, ms: number): boolean {
-  const [held, setHeld] = useState(false);
-  useEffect(() => {
-    if (!on) return;
-    const id = setTimeout(() => setHeld(true), ms);
-    return () => {
-      clearTimeout(id);
-      setHeld(false);
-    };
-  }, [on, ms]);
-  return on && held;
-}
 
 /** Whether a Windows Firewall rule blocks REAPER, looked at again whenever the
  *  window comes back: the rule is changed somewhere else. */

@@ -530,7 +530,7 @@ export function Downloading({
 
       <div className="relative shrink-0 px-5">
         {/* Over the end of the picture, so the waits without a number leave no hole. */}
-        <div aria-hidden="true" className="relative -mt-8 h-14">
+        <div aria-hidden="true" data-yields className="relative -mt-8 h-14">
           <AnimatePresence initial={false}>
             {picture === "connecting" && q.host && (
               <motion.div

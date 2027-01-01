@@ -29,6 +29,7 @@ import { RelayListingLine } from "@/components/RelayListing";
 import { FOUND_COLOR, inkFor } from "@/lib/colors";
 import { send, useActiveInstance } from "@/lib/connection";
 import { usingKeys } from "@/lib/focus";
+import { useHeld } from "@/lib/held";
 import { stageHostPass } from "@/lib/hostPass";
 import { offerInvite, takeInvite, useInviteSeq } from "@/lib/invite";
 import { readInvite } from "@/lib/inviteText";
@@ -374,9 +375,13 @@ function Waiting() {
   );
 }
 
-/** Keep the button's accessible name while its visible label becomes a spinner.
- *  The two trade places with the same blur crossfade as the copy buttons. Busy it takes
- *  no clicks, but isn't disabled: that would take the keyboard's focus away. */
+/** Most answers are there before this: a ring would only flash by. */
+const RING_MS = 400;
+
+/** Keep the button's accessible name while its visible label becomes a spinner,
+ *  once the waiting takes a moment. The two trade places with the same blur
+ *  crossfade as the copy buttons. Busy it takes no clicks, but isn't disabled:
+ *  that would take the keyboard's focus away. */
 function PendingButton({
   busy,
   label,
@@ -390,16 +395,17 @@ function PendingButton({
   /** The label with what it is about, where several say the same. */
   spoken?: string;
 }) {
+  const waits = useHeld(busy, RING_MS);
   return (
     <Button
       {...rest}
       aria-label={spoken}
       aria-busy={busy || undefined}
       aria-disabled={busy || undefined}
-      className={cn("aria-disabled:pointer-events-none aria-disabled:opacity-50", className)}
+      className={cn("aria-disabled:pointer-events-none", waits && "opacity-50", className)}
       onClick={busy ? undefined : onClick}
     >
-      <SwapText value={busy ? "busy" : label}>{busy ? <Waiting /> : label}</SwapText>
+      <SwapText value={waits ? "busy" : label}>{waits ? <Waiting /> : label}</SwapText>
     </Button>
   );
 }
@@ -1532,14 +1538,16 @@ function HostCard({
           onChange={(e) => setPass(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && host(false)}
         />
-        <PendingButton
-          variant={quiet ? "secondary" : "default"}
-          className={cn("min-w-[84px]", !project && "px-3 text-[13px]")}
-          disabled={tooShort}
-          busy={pending}
-          label={project ? t("hostAction") : t("saveAndHost")}
-          onClick={() => host(false)}
-        />
+        <div data-carry className="flex shrink-0">
+          <PendingButton
+            variant={quiet ? "secondary" : "default"}
+            className={cn("min-w-[84px]", !project && "px-3 text-[13px]")}
+            disabled={tooShort}
+            busy={pending}
+            label={project ? t("hostAction") : t("saveAndHost")}
+            onClick={() => host(false)}
+          />
+        </div>
       </div>
       <div role="status" id={status}>
         <ErrorFold gap="px-0.5 pt-1.5">

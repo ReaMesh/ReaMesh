@@ -3,7 +3,7 @@ import { XIcon } from "lucide-react"
 import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
-import { focusedBefore } from "@/lib/focus"
+import { currentScreen, focusedBefore } from "@/lib/focus"
 import { t } from "@/lib/i18n"
 import { Button } from "@/components/ui/button"
 
@@ -88,8 +88,8 @@ function DialogContent({
           if (e.defaultPrevented) return
           e.preventDefault()
           const el = opener.current
-          if (el?.isConnected && !el.matches(":disabled")) el.focus()
-          else document.querySelector<HTMLElement>("main")?.focus({ preventScroll: true })
+          if (el?.isConnected && !el.matches(":disabled, [inert] *")) el.focus()
+          else currentScreen()?.focus({ preventScroll: true })
         }}
         {...props}
         // Enter while nothing inside has focus presses the dialog's default

@@ -31,10 +31,16 @@ const isOverlay = (el: Element | null) => !!el?.closest("[role=dialog], [role=me
 
 const entered = new WeakSet<HTMLElement>();
 
-/** The `ref` of a screen's <main>: it just came in. */
-export function enterScreen(main: HTMLElement | null) {
-  // React's strict mode attaches a ref twice.
-  if (!main || entered.has(main)) return;
+/** The screen on show. The one before it may still be fading out. */
+export const currentScreen = () => document.querySelector<HTMLElement>("main:not([inert])");
+
+/** A screen's <main> just came in, or is on its way out (`here` false). */
+export function enterScreen(main: HTMLElement | null, here = true) {
+  if (!main) return;
+  if (!here) return void entered.delete(main);
+  // React's strict mode runs effects twice.
+  // just to be sure
+  if (entered.has(main)) return;
   entered.add(main);
   const from = left;
   left = null;
@@ -42,7 +48,7 @@ export function enterScreen(main: HTMLElement | null) {
   // A field that asked for the focus keeps it.
   if (main.contains(now) || isOverlay(now)) return;
   const at =
-    (from && document.querySelector<HTMLElement>(`[data-opens="${from}"]`)) ||
+    (from && document.querySelector<HTMLElement>(`[data-opens="${from}"]:not([inert] *)`)) ||
     main.querySelector<HTMLElement>("[data-back]");
   if (byKey && at) at.focus();
   else main.focus({ preventScroll: true });

@@ -6,6 +6,7 @@ import { ArcRing } from "@/components/ArcRing";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
 import { PopSurface, popPanel } from "@/components/ui/pop";
+import { currentScreen } from "@/lib/focus";
 import { t } from "@/lib/i18n";
 import { ownTitleBar } from "@/lib/platform";
 import { checkForUpdate, restartToUpdate, updateBroke, useInSession, useUpdate } from "@/lib/updater";
@@ -173,7 +174,7 @@ function FailedChip() {
   const again = () => {
     checkForUpdate();
     // The chip goes away with this: the keyboard goes on at the screen below.
-    document.querySelector("main")?.focus({ preventScroll: true });
+    currentScreen()?.focus({ preventScroll: true });
   };
   return <Chip warn title={t("updateFailed")} action={{ label: t("tryAgain"), act: again }} />;
 }

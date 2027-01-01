@@ -909,19 +909,23 @@ export function Session({
           <Button variant="secondary" className="min-w-[38%] px-2" onClick={requestLeave}>
             {hosting ? t("stopHosting") : t("leaveSession")}
           </Button>
-          {/* The code comes a moment after the session: its place waits for it. */}
-          <AnimatePresence initial={false}>
-            {ticket && (
-              <InviteButton
-                key="invite"
-                ticket={ticket}
-                session={state.session}
-                lead={alone}
-                copied={copied}
-                onCopy={copyInvite}
-              />
-            )}
-          </AnimatePresence>
+          {/* The link comes a moment after the session: its place waits for it. */}
+          {hosting && (
+            <div data-carry className="flex min-w-0 flex-1">
+              <AnimatePresence initial={false}>
+                {ticket && (
+                  <InviteButton
+                    key="invite"
+                    ticket={ticket}
+                    session={state.session}
+                    lead={alone}
+                    copied={copied}
+                    onCopy={copyInvite}
+                  />
+                )}
+              </AnimatePresence>
+            </div>
+          )}
         </BottomBar>
       </div>
 
