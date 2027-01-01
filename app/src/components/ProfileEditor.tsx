@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from "react";
+import { motion } from "motion/react";
 import { Input } from "@/components/ui/input";
 import { sendProfile } from "@/lib/connection";
 import { t } from "@/lib/i18n";
@@ -14,6 +15,10 @@ import {
 } from "@/lib/profile";
 import { radioKeys, radioTab } from "@/lib/radioKeys";
 import { cn, focusRing } from "@/lib/utils";
+
+/** The pitch of the swatches (one and the gap after it), and where its dot sits. */
+const ROW = { pitch: 27, inset: 5.5 };
+const LARGE_ROW = { pitch: 36, inset: 7 };
 
 /** Persist an edit and push it to every connected REAPER and the other
  *  windows at once. */
@@ -45,7 +50,9 @@ export function ProfileFields({
   const rename = (name: string, composing: boolean) =>
     updateProfile({ ...profile, name: composing ? name : clipName(name) });
   // Where Tab stops among the colors.
-  const picked = Math.max(0, PALETTE.indexOf(profile.color));
+  const chosen = PALETTE.indexOf(profile.color);
+  const picked = Math.max(0, chosen);
+  const { pitch, inset } = large ? LARGE_ROW : ROW;
   return (
     <div className={cn("min-w-0 flex-1", large ? "space-y-4" : "space-y-2.5")}>
       <Input
@@ -64,7 +71,7 @@ export function ProfileFields({
         role="radiogroup"
         aria-label={t("identityColor")}
         onKeyDown={radioKeys}
-        className={cn("flex", large ? "justify-center gap-3.5" : "gap-[9px] px-0.5")}
+        className={cn("relative flex w-fit", large ? "mx-auto gap-3.5" : "mx-0.5 gap-[9px]")}
       >
         {PALETTE.map((c, i) => (
           <button
@@ -76,25 +83,27 @@ export function ProfileFields({
             tabIndex={radioTab(i === picked)}
             onClick={() => updateProfile({ ...profile, color: c })}
             className={cn(
-              "grid shrink-0 place-items-center rounded-full ring-2 ring-transparent ring-offset-2 transition-shadow duration-200",
+              "shrink-0 rounded-full ring-2 ring-transparent ring-offset-2 transition-shadow duration-200",
               large ? "size-[22px] ring-offset-background" : "size-[18px] ring-offset-card",
               profile.color !== c && "hover:ring-muted-foreground/50",
               focusRing,
             )}
             style={{ backgroundColor: c }}
-          >
-            {/* Inside the swatch: the ring around it is the keyboard's. */}
-            <span
-              aria-hidden="true"
-              className={cn(
-                "rounded-full transition-[opacity,scale] duration-200 ease-out",
-                large ? "size-2" : "size-[7px]",
-                profile.color === c ? "scale-100 opacity-100" : "scale-50 opacity-0",
-              )}
-              style={{ backgroundColor: inkFor(c) }}
-            />
-          </button>
+          />
         ))}
+        {/* One dot for all of them: it runs along to the color picked. Inside the
+            swatch, because the ring around it is the keyboard's. */}
+        <motion.span
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute left-0 rounded-full transition-colors duration-200",
+            large ? "size-2" : "size-[7px]",
+          )}
+          style={{ top: inset, backgroundColor: inkFor(PALETTE[picked]) }}
+          initial={false}
+          animate={{ x: picked * pitch + inset, opacity: chosen < 0 ? 0 : 1 }}
+          transition={{ type: "spring", stiffness: 400, damping: 38 }}
+        />
       </div>
     </div>
   );
