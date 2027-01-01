@@ -1068,6 +1068,15 @@ int main() {
     assert(tabEditsFrom(true, true) == TabEdits::Unsaved);
     assert(tabEditsFrom(false, false) == TabEdits::None);
     assert(tabEditsFrom(false, true) == TabEdits::Unknown);
+
+    // A join takes the tab in front only when asked to, and never where REAPER
+    // would drop edits without a question, end a recording, or nobody clicked.
+    assert(!joinTakesFrontTab(true, false, TabEdits::None, 0));
+    assert(joinTakesFrontTab(false, false, TabEdits::None, 0));
+    assert(joinTakesFrontTab(false, false, TabEdits::Unsaved, 1));
+    assert(!joinTakesFrontTab(false, false, TabEdits::Unknown, 0));
+    assert(!joinTakesFrontTab(false, false, TabEdits::None, 5));
+    assert(!joinTakesFrontTab(false, true, TabEdits::None, 0));
     assert(std::string(editsRefusal(TabEdits::Unsaved).code) == "linked_copy_unsaved");
     assert(std::string(editsRefusal(TabEdits::Unknown).code) == "linked_copy_open");
 

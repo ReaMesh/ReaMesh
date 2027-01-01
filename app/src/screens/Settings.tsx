@@ -33,6 +33,7 @@ import { inkFor } from "@/lib/colors";
 import { buildDiagnostics } from "@/lib/diagnostics";
 import { useHeld } from "@/lib/held";
 import { LANGUAGES, getLangPref, resolveLang, setLangPref, t, useLang, type LangPref, type MsgKey } from "@/lib/i18n";
+import { setJoinOwnTab, useJoinOwnTab } from "@/lib/joinTab";
 import { useKeepFocus } from "@/lib/keepFocus";
 import {
   getReaperPath,
@@ -1048,6 +1049,7 @@ function ReaperTopic({
   const version = useAppVersion();
   const [busy, setBusy] = useState(false);
   const [openAtStart, setOpenAtStart] = useState(opensReaper);
+  const joinOwnTab = useJoinOwnTab();
   const chatSave = useChatSave();
   // The switch is for every REAPER, not only the one on screen.
   const chatSaved = useConnections().instances.some((i) => i.chat?.host && i.chat.saved);
@@ -1244,6 +1246,10 @@ function ReaperTopic({
             }}
             label={t("openReaperAtStart")}
           />
+        </Row>
+        <Divider inset={false} />
+        <Row label={t("joinOwnTab")} sub={t(joinOwnTab ? "joinOwnTabSub" : "joinOwnTabOffSub")}>
+          <Switch checked={joinOwnTab} onChange={setJoinOwnTab} label={t("joinOwnTab")} />
         </Row>
         {/* The project copies joins left on this disk: REAPER opens them. */}
         <Divider inset={false} />

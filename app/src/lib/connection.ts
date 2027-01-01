@@ -16,6 +16,7 @@ import { getRelays, noteRelayInfo, subscribeRelays } from "./relays";
 import { getHiddenRelays, noteRelayLists, subscribeHiddenRelays } from "./relayLists";
 import { getMediaFolder, subscribeMediaFolder } from "./mediaFolder";
 import { getChatSave, onChatSaveSwitched } from "./chatSave";
+import { getJoinOwnTab, subscribeJoinOwnTab } from "./joinTab";
 import { normalizeChat } from "./chat";
 import { normalizeNotes } from "./notes";
 import { noteDeletesFrame } from "./noteDeletes";
@@ -147,6 +148,7 @@ function attach(port: number, ws: WebSocket) {
     sendRelays(port);
     sendRelayListing(port);
     sendMediaFolder(port);
+    sendJoinTab(port);
     sendNotes(port);
     sendChatSave(port);
     emit();
@@ -308,6 +310,15 @@ subscribeMediaFolder(() => {
 export function sendMediaFolder(port: number) {
   const { mode, folder } = getMediaFolder();
   send({ cmd: "set_media_folder", mode, folder: folder.trim() }, port);
+}
+
+// Where the next joined session opens: every extension follows the choice at once.
+subscribeJoinOwnTab(() => {
+  for (const p of sockets.keys()) sendJoinTab(p);
+});
+
+export function sendJoinTab(port: number) {
+  send({ cmd: "set_join_tab", own: getJoinOwnTab() }, port);
 }
 
 // Saving the chat in the project was switched on or off here. Off, a running

@@ -509,6 +509,9 @@ static bool g_cursorsShown = true;
 // The app's HUD setting, as it last told us (set_hud): only for the toggle
 // action's toolbar state, the HUD itself is the app's.
 static bool g_hudShown = true;
+// The app's choice (set_join_tab): a joined session opens in a tab of its own, or
+// in the tab in front, in place of the project there (joinTakesFrontTab).
+static bool g_joinOwnTab = true;
 // The app's "show notes in REAPER" setting (set_notes), remembered here for a
 // REAPER that is used without the app (note_ui.h).
 static bool g_notesShown = true;
@@ -7863,6 +7866,14 @@ static TabEdits tabEditsFrom(bool dirty, bool promptOff) {
   return promptOff ? TabEdits::Unknown : TabEdits::None;
 }
 
+// Whether a joined session may open in place of the project in front. REAPER asks
+// about unsaved changes there, but not when it can't tell (Unknown), and it would
+// end a recording. A rejoin can start by itself, minutes after the user moved on to
+// another project, so it never takes one away either.
+static bool joinTakesFrontTab(bool ownTab, bool rejoin, TabEdits edits, int playState) {
+  return !ownTab && !rejoin && edits != TabEdits::Unknown && !(playState & 4);
+}
+
 static TabEdits tabEdits(ReaProject* proj) {
   int size = 0;
   const void* undoMaxMem = get_config_var("undomaxmem", &size);
@@ -8720,6 +8731,9 @@ static void ctlDispatch(const json& cmd) {
   } else if (c == "set_hud") {
     // App setting: the HUD window at all (for the toggle action's state).
     g_hudShown = jsonBool(cmd, "on", true);
+  } else if (c == "set_join_tab") {
+    // App setting: where the next joined session opens.
+    g_joinOwnTab = jsonBool(cmd, "own", true);
   } else if (c == "set_notes") {
     notesShownFromApp(jsonBool(cmd, "show", true));
   } else if (c == "note_begin") {
@@ -9177,7 +9191,7 @@ static bool projectOpened(const std::string& path) { return projectInFront(path)
 
 // The tab the session's project opens in: the one that has it from an earlier
 // join, with or without effects, else one of its own, so whatever the user has
-// open stays as it is.
+// open stays as it is, unless they chose the tab in front.
 struct SessionTab {
   ReaProject* before = nullptr;  // the tab in front until then
   bool added = false;
@@ -9192,7 +9206,8 @@ static SessionTab frontTabFor(const std::string& path, const std::string& origin
     if (!had) had = tabWithFile(fsPath(file));
   if (had) {
     SelectProjectInstance(had);
-  } else if (activeTabTaken()) {
+  } else if (activeTabTaken() &&
+             !joinTakesFrontTab(g_joinOwnTab, g_lastSession.has_value(), tabEdits(nullptr), GetPlayState())) {
     Main_OnCommand(40859, 0);  // New project tab
     tab.added = true;
   }
