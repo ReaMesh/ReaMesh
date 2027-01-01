@@ -16,7 +16,7 @@ handles sessions, invitations and setup alongside REAPER.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="proprietary/screenshots/hero-dark.png">
-  <img alt="REAPER on a MacBook during a shared ReaMesh session: Lena's pointer in the arrange, an item Alex is editing, dimmed and outlined in Alex's color, the people overlay, and the ReaMesh app beside it" src="proprietary/screenshots/hero-light.png">
+  <img alt="REAPER on a MacBook during a shared ReaMesh session: the Bassist's pointer on the bass, a vocal item the Singer is editing, dimmed and outlined in her color, two notes under items, the people overlay, and the ReaMesh app beside it" src="proprietary/screenshots/hero-light.png">
 </picture>
 
 ## Getting started
@@ -37,7 +37,7 @@ brew install --cask reamesh/tap/reamesh
 
    <picture>
      <source media="(prefers-color-scheme: dark)" srcset="proprietary/screenshots/setup-dark.png">
-     <img alt="ReaMesh setup: the REAPER folder it found, a button that installs the REAPER extension, then opening REAPER" src="proprietary/screenshots/setup-light.png" width="360">
+     <img alt="ReaMesh setup: a name and a color, then the button that installs the REAPER extension" src="proprietary/screenshots/setup-light.png" width="560">
    </picture>
 
 2. Restart (or open) REAPER so it loads the extension. ReaMesh connects
@@ -45,11 +45,12 @@ brew install --cask reamesh/tap/reamesh
 3. Save a project in its own folder, then host it from the app. You can set a
    passphrase when creating the session.
 4. On the other computer, join from the lobby, open the host's invite link or
-   paste it in the lobby. ReaMesh downloads the project and opens it in REAPER.
+   paste it in the lobby. ReaMesh downloads the project and opens it in a REAPER
+   tab of its own.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="proprietary/screenshots/screens-dark.png">
-  <img alt="The ReaMesh app: sessions on the network, the check before joining with host, size and plugins, the project download, and the session with everyone's track" src="proprietary/screenshots/screens-light.png">
+  <img alt="The ReaMesh app: sessions on the network, the question before joining with host, size and plugins, the project arriving, and the session with everyone's track" src="proprietary/screenshots/screens-light.png">
 </picture>
 
 Everyone needs a compatible ReaMesh version. Sessions hosted with an
@@ -91,7 +92,7 @@ click. The host chooses per relay whether a session shows up there.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="proprietary/screenshots/live-sync-dark.webp">
-  <img alt="Two REAPER windows side by side, Ben's and Lena's: Ben drags a vocal item while Lena's screen shows his pointer and where the item will land, then it moves there; then Lena moves a pad item the same way on Ben's screen" src="proprietary/screenshots/live-sync-light.webp">
+  <img alt="Two REAPER windows side by side, the Singer's and the Bassist's: the Singer drags a vocal item while the Bassist's screen shows her pointer and where the item will land, then it moves there; then the Bassist moves a pad item the same way on the Singer's screen" src="proprietary/screenshots/live-sync-light.webp">
 </picture>
 
 | Part of the project | Shared edits |
@@ -167,7 +168,7 @@ outline in their color (point at it to see who).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="proprietary/screenshots/edit-lock-dark.png">
-  <img alt="Lena is editing the Lead Vox item and its volume: on Ben's screen the item is dimmed with a pink outline and Lena's pointer is on it, and the overlay tells Ben that Lena is editing Lead Vox right now after his change snapped back" src="proprietary/screenshots/edit-lock-light.png">
+  <img alt="The Singer is editing the Lead Vox item: on the Bassist's screen the item is dimmed with a pink outline and her pointer is on it, and the overlay says that the Singer is editing Lead Vox right now after the Bassist's change snapped back" src="proprietary/screenshots/edit-lock-light.png">
 </picture>
 
 Remote edits don't create undo points. Undo takes back your own last edit and
