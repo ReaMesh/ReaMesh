@@ -106,7 +106,9 @@ export function SwapText({ value, children }: { value: string; children: ReactNo
   const v = variants(0.9, 0.96, reduce);
   return (
     <motion.span
-      className="inline-block whitespace-nowrap"
+      // From the left, also in a centred button: the arriving label moves with the
+      // slot both ways, whether it is the longer or the shorter one.
+      className="inline-block text-left whitespace-nowrap"
       // Clip at the slot's sides while it resizes, so a longer label never
       // spills past the control (or the card it sits at the edge of); the
       // blur may still bleed above and below.

@@ -267,8 +267,8 @@ const SWAP = {
 } as const;
 
 /** One of two things in the same place, `id` says which. Its height follows, so what
- *  is above and below glides instead of jumping. With `scroll` it can be lower than
- *  what is in it. */
+ *  is above and below glides instead of jumping. What unfolds inside already glides,
+ *  so that is followed as it is. With `scroll` it can be lower than what is in it. */
 function Turn({
   id,
   scroll,
@@ -280,13 +280,24 @@ function Turn({
   className?: string;
   children: ReactNode;
 }) {
-  const [height, setHeight] = useState<number | "auto">("auto");
+  const [{ height, follow }, setSize] = useState<{ height: number | "auto"; follow: boolean }>({
+    height: "auto",
+    follow: false,
+  });
+  const last = useRef({ height: -1, at: 0 });
   const seen = useRef<ResizeObserver>(null);
   // Of the two, only the one that stays is measured.
   const measure = (el: HTMLDivElement | null) => {
     if (!el) return;
     seen.current?.disconnect();
-    seen.current = new ResizeObserver(() => setHeight(el.offsetHeight));
+    seen.current = new ResizeObserver(() => {
+      const height = el.offsetHeight;
+      if (height === last.current.height) return;
+      const at = performance.now();
+      // A new height every frame: something in it is on its way.
+      setSize({ height, follow: at - last.current.at < 50 });
+      last.current = { height, at };
+    });
     seen.current.observe(el);
   };
   useEffect(() => () => seen.current?.disconnect(), []);
@@ -294,7 +305,7 @@ function Turn({
     <motion.div
       initial={false}
       animate={{ height }}
-      transition={FOLD}
+      transition={follow ? { duration: 0 } : FOLD}
       className={cn("relative flex flex-col", scroll ? "min-h-16 shrink overflow-clip" : "shrink-0", className)}
     >
       <AnimatePresence mode="popLayout" initial={false}>

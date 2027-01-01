@@ -61,6 +61,8 @@ export function PluginRow({ raw }: { raw: string }) {
 }
 
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
+/** A list someone wants to read, so it is there at once. */
+const LIST_FOLD = { type: "spring", stiffness: 800, damping: 56, opacity: { duration: 0.14 } } as const;
 
 /** A plugin this machine can't load: how many tracks use it, then where to get
  *  it, or which format it is installed in instead. */
@@ -118,7 +120,7 @@ function FoldedPlugins({ label, plugins }: { label: string; plugins: string[] })
       >
         {label}
         <ChevronRight
-          className={cn("size-3.5 transition-transform duration-200", open && "rotate-90")}
+          className={cn("size-3.5 transition-transform duration-150", open && "rotate-90")}
           aria-hidden="true"
         />
       </button>
@@ -128,7 +130,7 @@ function FoldedPlugins({ label, plugins }: { label: string; plugins: string[] })
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={FOLD}
+            transition={LIST_FOLD}
             className="overflow-hidden"
           >
             {plugins.map((raw) => (
