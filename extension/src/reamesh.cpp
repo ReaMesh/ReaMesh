@@ -5882,6 +5882,9 @@ static void applyChangeset(const json& changeset) {
 static void flushLocalEdits() {
   if (g_mode != Mode::Hosting && g_mode != Mode::ClientActive) return;
   if (g_noFx || g_applyingRemote) return;
+  // Leaving because another project came to the front: against that one, all the
+  // session has would count as deleted.
+  if (currentProjectPath() != g_sessionProjectPath) return;
   if (GetProjectStateChangeCount(nullptr) == g_lastChangeCount) return;
   captureLocalChanges(/*force=*/true);
 }
@@ -8139,10 +8142,8 @@ static void loadPlugins() {
   g_reconnect = std::move(rc);
 }
 
-// Recover from a host crash or network interruption. If the host returns, the
-// session id remains valid and the staged download avoids duplicate transfers.
-// Keep watching the lobby and reuse the passphrase for a bounded retry window.
-static void beginReconnect(const json& st) {
+// What the way back into the session this client is in takes.
+static LastSession thisSession(const json& st) {
   LastSession session;
   session.sessionId = jsonStr(st, "session_id");
   session.sessionName = jsonStr(st, "session_name");
@@ -8152,6 +8153,14 @@ static void beginReconnect(const json& st) {
   session.owner = g_joinOwner;
   session.dest = g_joinDest;
   session.dir = jsonStr(st, "dir");
+  return session;
+}
+
+// Recover from a host crash or network interruption. If the host returns, the
+// session id remains valid and the staged download avoids duplicate transfers.
+// Keep watching the lobby and reuse the passphrase for a bounded retry window.
+static void beginReconnect(const json& st) {
+  const LastSession session = thisSession(st);
   leaveSession("", json::object(), "");  // silent: this is not (yet) an error
   if (!session.sessionId.empty()) g_lastSession = session;
   if (session.sessionId.empty() || !startBrowse()) {
@@ -8160,6 +8169,23 @@ static void beginReconnect(const json& st) {
     return;
   }
   startReconnect(session);
+}
+
+// Another project came to the front, which ends the session: its doc is bound to
+// the shared project file. Leaving tidies up in the project in front (the tints,
+// the notes, the copy on disk), so the session's own tab, if it is still open, is
+// that one meanwhile. A guest may only have looked at something: the way back stays.
+static void projectSwitched() {
+  const LastSession session = g_mode == Mode::ClientActive
+                                  ? thisSession(handleJson(reamesh_status, json::object()))
+                                  : LastSession{};
+  ReaProject* front = EnumProjects(-1, nullptr, 0);
+  ReaProject* own = tabWithFile(fsPath(g_sessionProjectPath));
+  if (own == front) own = nullptr;
+  if (own) SelectProjectInstance(own);
+  leaveSession("project_changed", json::object(), "project changed, so the session ended");
+  if (own) SelectProjectInstance(front);
+  if (!session.sessionId.empty()) g_lastSession = session;
 }
 
 // The session ended under us (status "ended"). A vanished host triggers an
@@ -10735,10 +10761,8 @@ static void timerTickBody() {
       return;
     case Mode::Hosting:
     case Mode::ClientActive: {
-      // Switching projects ends the session: its doc is bound to the shared
-      // project file.
       if (currentProjectPath() != g_sessionProjectPath) {
-        leaveSession("project_changed", json::object(), "project changed, so the session ended");
+        projectSwitched();
         return;
       }
       // The owner stopping the session (farewell broadcast, or the
