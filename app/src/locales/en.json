@@ -344,7 +344,7 @@
   "fwBlocked": "A firewall rule blocks REAPER. Others on your network can't reach you.",
   "fwOpenSettings": "Open firewall settings",
   "fwCopyFix": "Copy PowerShell command",
-  "fwFixCopied": "Copied. Paste it into PowerShell running as administrator.",
+  "fwFixCopied": "Paste it into PowerShell running as administrator.",
   "networkIdentity": "Network identity",
   "networkIdentitySub": "Lets others recognize you in later sessions.",
   "resetIdentityTitle": "Reset network identity?",

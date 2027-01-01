@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { QuietButton } from "@/components/QuietButton";
+import { SwapText } from "@/components/Swap";
 import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import { isWindows } from "@/lib/platform";
@@ -49,6 +50,8 @@ function openFirewallSettings() {
 
 function BlockedCard({ exe }: { exe: string }) {
   const [copied, setCopied] = useState(false);
+  // What to do with it stays: PowerShell is opened with this window behind it.
+  const [taken, setTaken] = useState(false);
   useEffect(() => {
     if (!copied) return;
     const id = setTimeout(() => setCopied(false), 4000);
@@ -59,6 +62,7 @@ function BlockedCard({ exe }: { exe: string }) {
     try {
       await navigator.clipboard.writeText(firewallFixCommand(exe));
       setCopied(true);
+      setTaken(true);
     } catch {
       // Clipboard denied; the settings button still works.
     }
@@ -78,9 +82,12 @@ function BlockedCard({ exe }: { exe: string }) {
         </Button>
         {exe && (
           <Button variant="ghost" size="sm" className="h-7 px-2.5 text-[12px]" onClick={copyFix}>
-            {copied ? t("fwFixCopied") : t("fwCopyFix")}
+            <SwapText value={copied ? "copied" : "copy"}>{t(copied ? "copied" : "fwCopyFix")}</SwapText>
           </Button>
         )}
+      </div>
+      <div role="status" className="contents">
+        {taken && <p className="text-[12px] leading-normal text-pretty text-muted-foreground">{t("fwFixCopied")}</p>}
       </div>
     </div>
   );

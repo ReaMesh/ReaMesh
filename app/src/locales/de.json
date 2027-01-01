@@ -344,7 +344,7 @@
   "fwBlocked": "Eine Firewall-Regel blockiert REAPER. Andere im Netzwerk erreichen dich nicht.",
   "fwOpenSettings": "Firewall-Einstellungen öffnen",
   "fwCopyFix": "PowerShell-Befehl kopieren",
-  "fwFixCopied": "Kopiert. Öffne PowerShell als Administrator und füge den Befehl ein.",
+  "fwFixCopied": "Öffne PowerShell als Administrator und füge den Befehl ein.",
   "networkIdentity": "Netzwerkidentität",
   "networkIdentitySub": "Daran erkennen dich andere in späteren Sessions wieder.",
   "resetIdentityTitle": "Netzwerkidentität zurücksetzen?",

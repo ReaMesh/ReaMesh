@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/ui/button";
 import { Divider, Group, SectionLabel } from "@/components/Group";
+import { Hint } from "@/components/Hint";
 import { ListSlot } from "@/components/ListSlot";
 import { PeerAvatar } from "@/components/PeerAvatar";
 import { send } from "@/lib/connection";
@@ -81,7 +82,9 @@ function BanRows({ bans, now, port }: { bans: BanEntry[]; now: number; port: num
                   size="lg"
                 />
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[14px] leading-5 font-medium">{b.name || t("guest")}</span>
+                  <Hint label={b.name} overflowOnly>
+                    <span className="truncate text-[14px] leading-5 font-medium">{b.name || t("guest")}</span>
+                  </Hint>
                   <span className="text-[12px] tabular-nums text-muted-foreground">
                     {remainingText(b.expires_at, now)}
                   </span>
