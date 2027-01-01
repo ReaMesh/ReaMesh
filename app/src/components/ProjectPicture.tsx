@@ -68,7 +68,7 @@ export type Phase =
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
-const GTR = { row: 1, from: 1, to: 6, bars: 5 };
+const BASS = { row: 1, from: 1, to: 6, bars: 5 };
 const TAKE = { row: 3, from: 7, bars: 7 };
 
 const ME_FROM: Pt = { x: 124, y: 290 };
@@ -107,7 +107,7 @@ function Me({ at, ...look }: { name: string; color: string; at: Pt | null }) {
   return <Pointer {...look} x={atX} y={atY} />;
 }
 
-// What Ben and Lena do, once: she records a take, he drags an item to a later
+// What the bassist and the singer do, once: she records a take, he drags an item to a later
 // bar. Each beat only sets targets, so leaving early just lets it settle.
 const BEATS = [400, 1000, 1150, 1700, 1850, 2850, 3500, 3900];
 const enum Beat {
@@ -137,25 +137,25 @@ function useStory(play: boolean): Beat {
 }
 
 const DRAG: Transition = { duration: 0.95, ease: [0.5, 0, 0.2, 1] };
-const GTR_Y = rowTop(GTR.row);
+const BASS_Y = rowTop(BASS.row);
 const TAKE_Y = rowTop(TAKE.row);
-const GRAB: Pt = { x: atBar(GTR.from) + 46, y: GTR_Y + 22 };
-const DROP: Pt = { x: GRAB.x + (GTR.to - GTR.from) * BAR, y: GRAB.y };
+const GRAB: Pt = { x: atBar(BASS.from) + 46, y: BASS_Y + 22 };
+const DROP: Pt = { x: GRAB.x + (BASS.to - BASS.from) * BAR, y: GRAB.y };
 const ARM: Pt = { x: PANEL - 13, y: RULER + TAKE.row * ROW + ROW / 2 };
 
-/** Ben's item: where it was, its box while he drags it, and where he put it. */
+/** The bassist's item: where it was, its box while he drags it, and where he put it. */
 function DraggedItem({ beat, color }: { beat: Beat; color: string }) {
-  const w = GTR.bars * BAR - 1;
+  const w = BASS.bars * BAR - 1;
   const dropped = beat >= Beat.Drop;
   const dragging = beat === Beat.Grab || beat === Beat.Drag;
-  const shift = (GTR.to - GTR.from) * BAR;
+  const shift = (BASS.to - BASS.from) * BAR;
   return (
     <>
       <div
         className="transition-opacity duration-200"
         style={{ transform: `translateX(${dropped ? shift : 0}px)`, opacity: dragging ? 0.45 : 1 }}
       >
-        <Item row={GTR.row} from={GTR.from} bars={GTR.bars} sound="guitar" seed={31} />
+        <Item row={BASS.row} from={BASS.from} bars={BASS.bars} sound="bass" seed={31} />
       </div>
       <AnimatePresence>
         {dragging && (
@@ -167,7 +167,7 @@ function DraggedItem({ beat, color }: { beat: Beat; color: string }) {
             exit={{ opacity: 0 }}
             transition={{ x: DRAG, opacity: { duration: 0.12 } }}
           >
-            <Box x={atBar(GTR.from)} y={GTR_Y} w={w} color={color} fill={0.16} dashed />
+            <Box x={atBar(BASS.from)} y={BASS_Y} w={w} color={color} fill={0.16} dashed />
           </motion.div>
         )}
         {beat === Beat.Drop && (
@@ -178,7 +178,7 @@ function DraggedItem({ beat, color }: { beat: Beat; color: string }) {
             exit={{ opacity: 0 }}
             transition={{ duration: 0.3 }}
           >
-            <Box x={atBar(GTR.to)} y={GTR_Y} w={w} color={color} />
+            <Box x={atBar(BASS.to)} y={BASS_Y} w={w} color={color} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -186,7 +186,7 @@ function DraggedItem({ beat, color }: { beat: Beat; color: string }) {
   );
 }
 
-/** Lena's take: a box that grows while she records, then the item itself. */
+/** The singer's take: a box that grows while she records, then the item itself. */
 function Take({ beat, color }: { beat: Beat; color: string }) {
   const w = TAKE.bars * BAR - 1;
   const recording = beat >= Beat.Record && beat < Beat.Done;
@@ -260,8 +260,8 @@ export function ProjectPicture({
   const inside = phase === "welcome";
   const places = phase === "together" ? placeAll(size) : null;
   const beat = useStory(phase === "welcome" && !reduce);
-  const { ben, lena } = companions(me.color);
-  const names = companionNames(me.name);
+  const { bassist, singer } = companions(me.color);
+  const names = companionNames();
   const room = size.h - EDGE - TILE / 2 - 8;
   const scale = inside ? size.w / W : Math.min((size.w - 72) / W, room / (WINDOW_H + STRIP));
   const camera = places
@@ -310,8 +310,8 @@ export function ProjectPicture({
       onPointerLeave={() => setMouse(null)}
     >
       <AnimatePresence>
-        {places && <Guest key="ben" way="wifi" places={places} name={names.ben} color={ben} mine={me.color} />}
-        {places && <Guest key="lena" way="internet" places={places} name={names.lena} color={lena} mine={me.color} />}
+        {places && <Guest key="bassist" way="wifi" places={places} name={names.bassist} color={bassist} mine={me.color} />}
+        {places && <Guest key="singer" way="internet" places={places} name={names.singer} color={singer} mine={me.color} />}
       </AnimatePresence>
 
       <motion.div
@@ -350,16 +350,16 @@ export function ProjectPicture({
           <Grid />
           <Panel armed={beat >= Beat.RecordPress && beat < Beat.Done ? TAKE.row : undefined} />
           <Tracks />
-          <DraggedItem beat={beat} color={ben} />
-          <Take beat={beat} color={lena} />
+          <DraggedItem beat={beat} color={bassist} />
+          <Take beat={beat} color={singer} />
         </ReaperWindow>
 
         <AnimatePresence>
           {inside && beat >= Beat.Arrive && (
             <Peer
-              key="lena"
-              name={names.lena}
-              color={lena}
+              key="singer"
+              name={names.singer}
+              color={singer}
               from={{ x: 128, y: 214 }}
               to={beat < Beat.Grab ? ARM : { x: atBar(TAKE.from) + 24, y: TAKE_Y + 24 }}
               down={beat === Beat.RecordPress}
@@ -367,9 +367,9 @@ export function ProjectPicture({
           )}
           {inside && beat >= Beat.Arrive && (
             <Peer
-              key="ben"
-              name={names.ben}
-              color={ben}
+              key="bassist"
+              name={names.bassist}
+              color={bassist}
               from={{ x: 262, y: 44 }}
               to={beat < Beat.Drag ? GRAB : beat < Beat.LetGo ? DROP : { x: DROP.x + 34, y: DROP.y - 14 }}
               move={beat === Beat.Drag ? DRAG : GLIDE}

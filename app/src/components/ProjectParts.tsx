@@ -12,8 +12,8 @@ import {
 } from "motion/react";
 import { createLucideIcon } from "lucide-react";
 import { isLight } from "@/lib/colors";
+import { t } from "@/lib/i18n";
 import { isMac } from "@/lib/platform";
-import { initials } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // The small project in the app's pictures: tracks with waveforms, REAPER's window
@@ -26,7 +26,7 @@ export const PANEL = 68;
 export const RULER = 20;
 export const ROW = 48;
 export const ITEM = ROW - 8;
-export const TRACKS = ["Drums", "Guitar", "Bass", "Vox", "Keys", "Pad", "Choir", "FX", "Room"];
+export const TRACKS = ["Drums", "Bass", "Vox", "Vox 2", "Keys", "Pad", "Guitar", "FX", "Room"];
 export const W = PANEL + BARS * BAR;
 export const H = RULER + TRACKS.length * ROW;
 
@@ -160,28 +160,28 @@ export const Tracks = memo(function Tracks() {
     <>
       <Item row={0} from={0} bars={8} sound="drums" seed={11} />
       <Item row={0} from={8} bars={9} sound="drums" seed={23} />
-      <Item row={1} from={12} bars={5} sound="guitar" seed={37} />
-      <Item row={2} from={0} bars={6} sound="bass" seed={41} />
-      <Item row={2} from={6} bars={6} sound="bass" seed={59} />
-      <Item row={2} from={12} bars={5} sound="bass" seed={67} />
+      <Item row={1} from={12} bars={5} sound="bass" seed={37} />
+      <Item row={2} from={0} bars={6} sound="vox" seed={41} />
+      <Item row={2} from={6} bars={6} sound="vox" seed={59} />
+      <Item row={2} from={12} bars={5} sound="vox" seed={67} />
       <Item row={3} from={2} bars={4} sound="vox" seed={71} />
       <Item row={4} from={0} bars={6} sound="midi" seed={83} />
       <Item row={4} from={8} bars={9} sound="midi" seed={97} />
       <Item row={5} from={4} bars={13} sound="midi" seed={103} />
-      <Item row={6} from={3} bars={5} sound="vox" seed={109} />
-      <Item row={6} from={11} bars={6} sound="vox" seed={113} />
+      <Item row={6} from={3} bars={5} sound="guitar" seed={109} />
+      <Item row={6} from={11} bars={6} sound="guitar" seed={113} />
       <Item row={7} from={7} bars={4} sound="guitar" seed={127} />
       <Item row={8} from={0} bars={17} sound="drums" seed={131} />
     </>
   );
 });
 
-/** All of it: the tracks, and what Ben and Lena do in the setup finished. */
+/** All of it: the tracks, and what the bassist and the singer do in the setup finished. */
 export const Arrangement = memo(function Arrangement() {
   return (
     <>
       <Tracks />
-      <Item row={1} from={6} bars={5} sound="guitar" seed={31} />
+      <Item row={1} from={6} bars={5} sound="bass" seed={31} />
       <Item row={3} from={7} bars={7} sound="vox" seed={79} />
     </>
   );
@@ -345,18 +345,15 @@ export function ReaperWindow({
 export type Pt = { x: number; y: number };
 
 // Each with a second colour, for when you have the first one.
-const BEN = ["#7ed27e", "#6aa6f0"];
-const LENA = ["#e87ec8", "#f0a05a"];
+const BASSIST = ["#7ed27e", "#6aa6f0"];
+const SINGER = ["#e87ec8", "#f0a05a"];
 const other = ([first, second]: string[], mine: string) => (first === mine ? second : first);
 
 /** The colours of the two who share the project with you. */
-export const companions = (mine: string) => ({ ben: other(BEN, mine), lena: other(LENA, mine) });
+export const companions = (mine: string) => ({ bassist: other(BASSIST, mine), singer: other(SINGER, mine) });
 
-/** What they are called: their initials stand next to yours, so never the same. */
-export const companionNames = (mine: string) => {
-  const own = initials(mine);
-  return { ben: own === "B" ? "Tom" : "Ben", lena: own === "L" ? "Mia" : "Lena" };
-};
+/** What they are called: by what they play, as on reamesh.com. */
+export const companionNames = () => ({ bassist: t("roleBassist"), singer: t("roleSinger") });
 
 /** The pointer the extension draws (tools/cursor_glyphs.ts), tip at 0,0. */
 const POINTER =

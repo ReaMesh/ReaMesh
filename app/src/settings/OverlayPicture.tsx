@@ -38,15 +38,15 @@ import { cn } from "@/lib/utils";
 const FOLD = { type: "spring", stiffness: 400, damping: 38 } as const;
 const MOVE = { type: "spring", stiffness: 210, damping: 26 } as const;
 
-/** The item Ben is editing. */
+/** The item the bassist is editing. */
 const EDITED = { row: 1, from: 1, bars: 6 };
 const EDITED_X = atBar(EDITED.from);
 const EDITED_Y = rowTop(EDITED.row);
 const EDITED_W = EDITED.bars * BAR - 1;
 
-const BEN_AT = { x: EDITED_X + 58, y: EDITED_Y + 18 };
-const LENA_AT = { x: atBar(2) - 6, y: rowTop(2) + 14 };
-/** Lena's note under it. */
+const BASSIST_AT = { x: EDITED_X + 58, y: EDITED_Y + 18 };
+const SINGER_AT = { x: atBar(2) - 6, y: rowTop(2) + 14 };
+/** The singer's note under it. */
 const NOTE_AT = { x: EDITED_X + 6, y: EDITED_Y + ITEM };
 /** Where a pointer comes in from when it is switched on: just next to its place. */
 const near = ({ x, y }: { x: number; y: number }) => ({ x: x + 14, y: y - 8 });
@@ -134,12 +134,12 @@ function Scene({ w, h }: { w: number; h: number }) {
   // What is on when the page opens is simply there.
   const open = useRef(false);
   useEffect(() => void (open.current = true), []);
-  const from = (at: typeof BEN_AT) => (open.current ? near(at) : at);
+  const from = (at: typeof BASSIST_AT) => (open.current ? near(at) : at);
   const me: Person = { name: profile.name.trim() || t("youBadge"), color: profile.color, track: 1, me: true };
   const colors = companions(me.color);
-  const names = companionNames(me.name);
-  const ben: Person = { name: names.ben, color: colors.ben, track: 2 };
-  const lena: Person = { name: names.lena, color: colors.lena, track: 3 };
+  const names = companionNames();
+  const bassist: Person = { name: names.bassist, color: colors.bassist, track: 2 };
+  const singer: Person = { name: names.singer, color: colors.singer, track: 3 };
   // A low picture gives up the ruler, so the people and the window still fit.
   const lift = Math.round(Math.min(RULER * scale, Math.max(0, CORNER.top + OVERLAY_H + 8 - h)));
   // Dragged as far as it covers nobody.
@@ -161,7 +161,7 @@ function Scene({ w, h }: { w: number; h: number }) {
         <Grid />
         <Panel />
         <Tracks />
-        <Item {...EDITED} sound="guitar" seed={31} />
+        <Item {...EDITED} sound="bass" seed={31} />
         <AnimatePresence initial={false}>
           {overlay.tint && (
             <motion.div
@@ -175,7 +175,7 @@ function Scene({ w, h }: { w: number; h: number }) {
                 className="absolute rounded-[3px] bg-black/30"
                 style={{ left: EDITED_X, top: EDITED_Y, width: EDITED_W, height: ITEM }}
               />
-              <Box x={EDITED_X} y={EDITED_Y} w={EDITED_W} color={ben.color} />
+              <Box x={EDITED_X} y={EDITED_Y} w={EDITED_W} color={bassist.color} />
             </motion.div>
           )}
         </AnimatePresence>
@@ -195,15 +195,15 @@ function Scene({ w, h }: { w: number; h: number }) {
               exit={{ opacity: 0 }}
               transition={{ duration: 0.18 }}
             >
-              <Slip {...NOTE_AT} color={lena.color}>
+              <Slip {...NOTE_AT} color={singer.color}>
                 Take 3?
               </Slip>
             </motion.div>
           )}
         </AnimatePresence>
         <AnimatePresence initial={false}>
-          {overlay.cursors && <Peer key="lena" {...person(lena)} from={from(LENA_AT)} to={LENA_AT} />}
-          {overlay.cursors && <Peer key="ben" {...person(ben)} from={from(BEN_AT)} to={BEN_AT} />}
+          {overlay.cursors && <Peer key="singer" {...person(singer)} from={from(SINGER_AT)} to={SINGER_AT} />}
+          {overlay.cursors && <Peer key="bassist" {...person(bassist)} from={from(BASSIST_AT)} to={BASSIST_AT} />}
         </AnimatePresence>
       </div>
 
@@ -218,7 +218,7 @@ function Scene({ w, h }: { w: number; h: number }) {
             exit={{ opacity: 0, scale: 0.96 }}
             transition={{ ...MOVE, opacity: { duration: 0.18 } }}
           >
-            <OverlayWindow people={[me, ben, lena]} roster={overlay.roster} numbers={overlay.trackNumbersOnly} />
+            <OverlayWindow people={[me, bassist, singer]} roster={overlay.roster} numbers={overlay.trackNumbersOnly} />
           </motion.div>
         )}
       </AnimatePresence>

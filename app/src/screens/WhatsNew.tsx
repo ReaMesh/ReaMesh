@@ -155,8 +155,8 @@ const NOTE_FROM: Pt = { x: atBar(14) + 4, y: rowTop(4) + 24 };
 const NOTE_PRESS: Pt = { x: NOTE.x + 22, y: rowTop(3) + 5 };
 const NOTE_AFTER: Pt = { x: NOTE.x + 76, y: rowTop(3) + 25 };
 
-/** Lena sticks a note under an item. */
-function Note({ lena }: { lena: Peer }) {
+/** The singer sticks a note under an item. */
+function Note({ singer }: { singer: Peer }) {
   const mouse = useMouse(NOTE_FROM);
   const [stuck, setStuck] = useState(false);
   useStory(
@@ -187,20 +187,20 @@ function Note({ lena }: { lena: Peer }) {
         animate={{ opacity: stuck ? 1 : 0, scaleY: stuck ? 1 : 0.4 }}
         transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
       >
-        <Slip x={0} y={0} color={lena.color}>
+        <Slip x={0} y={0} color={singer.color}>
           Take 3?
         </Slip>
       </motion.div>
-      <Hand who={lena} mouse={mouse} />
+      <Hand who={singer} mouse={mouse} />
     </Project>
   );
 }
 
-function Messages({ ben, lena }: { ben: Peer; lena: Peer }) {
+function Messages({ bassist, singer }: { bassist: Peer; singer: Peer }) {
   const messages = [
-    { by: ben, text: "Chorus 2x?" },
-    { by: lena, text: "Ok" },
-    { by: ben, text: "Take 3!" },
+    { by: bassist, text: "Chorus 2x?" },
+    { by: singer, text: "Ok" },
+    { by: bassist, text: "Take 3!" },
   ];
   return (
     <div className="flex h-full flex-col justify-center gap-2 px-4">
@@ -217,16 +217,16 @@ function Messages({ ben, lena }: { ben: Peer; lena: Peer }) {
   );
 }
 
-// You move an item, then Ben moves his, and your undo takes back only yours.
-const MINE = { row: 1, from: 1, to: 8, bars: 5 };
-const HIS = { row: 2, from: 3, to: 9, bars: 6 };
+// You move an item, then the bassist moves his, and your undo takes back only yours.
+const MINE = { row: 2, from: 1, to: 8, bars: 5 };
+const HIS = { row: 1, from: 3, to: 9, bars: 6 };
 type Move = typeof MINE;
 
 const shift = (m: Move) => (m.to - m.from) * BAR;
 const grip = (m: Move, moved = false): Pt => ({ x: atBar(moved ? m.to : m.from) + 44, y: rowTop(m.row) + (moved ? 17 : 14) });
 
-const MY_START: Pt = { x: atBar(9), y: rowTop(1) + 12 };
-const HIS_START: Pt = { x: atBar(13), y: rowTop(2) + 4 };
+const MY_START: Pt = { x: atBar(9), y: rowTop(2) + 12 };
+const HIS_START: Pt = { x: atBar(13), y: rowTop(1) + 4 };
 /** Where the two let their mouse rest afterwards, next to their items. */
 const MY_REST: Pt = { x: atBar(MINE.to + MINE.bars) + 5, y: rowTop(MINE.row) + 10 };
 const HIS_REST: Pt = { x: atBar(HIS.to) + 72, y: rowTop(HIS.row) + 12 };
@@ -274,7 +274,7 @@ function useHeld(mouse: Mouse, move: Move) {
   return { x, left, touched, press, release };
 }
 
-function Undo({ me, ben }: { me: Peer; ben: Peer }) {
+function Undo({ me, bassist }: { me: Peer; bassist: Peer }) {
   const myMouse = useMouse(MY_START);
   const hisMouse = useMouse(HIS_START);
   const mine = useHeld(myMouse, MINE);
@@ -330,35 +330,35 @@ function Undo({ me, ben }: { me: Peer; ben: Peer }) {
         <Undo2 className="size-[18px]" />
       </motion.div>
       <Moved move={MINE} x={mine.x} color={mine.touched ? me.color : undefined}>
-        <Item row={MINE.row} from={MINE.from} bars={MINE.bars} sound="guitar" seed={31} />
+        <Item row={MINE.row} from={MINE.from} bars={MINE.bars} sound="vox" seed={79} />
       </Moved>
-      <Moved move={HIS} x={his.x} color={his.touched ? ben.color : undefined}>
+      <Moved move={HIS} x={his.x} color={his.touched ? bassist.color : undefined}>
         <Item row={HIS.row} from={HIS.from} bars={HIS.bars} sound="bass" seed={41} />
       </Moved>
-      <Hand who={ben} mouse={hisMouse} />
+      <Hand who={bassist} mouse={hisMouse} />
       <Hand who={me} mouse={myMouse} />
     </Project>
   );
 }
 
-const TAB_BEN_FROM: Pt = { x: atBar(12), y: rowTop(2) + 2 };
-const TAB_BEN: Pt = { x: atBar(7) + 8, y: rowTop(1) + 12 };
-const TAB_LENA: Pt = { x: atBar(2) + 8, y: rowTop(2) + 10 };
+const TAB_BASSIST_FROM: Pt = { x: atBar(12), y: rowTop(2) + 2 };
+const TAB_BASSIST: Pt = { x: atBar(7) + 8, y: rowTop(1) + 12 };
+const TAB_SINGER: Pt = { x: atBar(2) + 8, y: rowTop(2) + 10 };
 
 /** REAPER's project tabs: your project is open, and a session comes in next to it. */
-function Tabs({ ben, lena }: { ben: Peer; lena: Peer }) {
-  const mouse = useMouse(TAB_BEN_FROM);
-  const lenaMouse = useMouse(TAB_LENA);
+function Tabs({ bassist, singer }: { bassist: Peer; singer: Peer }) {
+  const mouse = useMouse(TAB_BASSIST_FROM);
+  const singerMouse = useMouse(TAB_SINGER);
   const [joined, setJoined] = useState(false);
   useStory(
     async ({ wait, move }) => {
       await wait(900);
       setJoined(true);
       await wait(700);
-      await move(mouse, TAB_BEN, 0.9);
+      await move(mouse, TAB_BASSIST, 0.9);
     },
     () => {
-      put(mouse, TAB_BEN);
+      put(mouse, TAB_BASSIST);
       setJoined(true);
     },
   );
@@ -394,8 +394,8 @@ function Tabs({ ben, lena }: { ben: Peer; lena: Peer }) {
           </motion.div>
           <motion.div {...fade(joined)}>
             <Arrangement />
-            <Hand who={lena} mouse={lenaMouse} />
-            <Hand who={ben} mouse={mouse} />
+            <Hand who={singer} mouse={singerMouse} />
+            <Hand who={bassist} mouse={mouse} />
           </motion.div>
         </Project>
       </div>
@@ -492,9 +492,9 @@ export function WhatsNew(props: { onDone: () => void } | { onBack: () => void })
   const profile = useProfile();
   const me = person(profile.name.trim() || t("youBadge"), profile.color);
   const colors = companions(me.color);
-  const names = companionNames(me.name);
-  const ben = person(names.ben, colors.ben);
-  const lena = person(names.lena, colors.lena);
+  const names = companionNames();
+  const bassist = person(names.bassist, colors.bassist);
+  const singer = person(names.singer, colors.singer);
   // "1.5": the page is about the whole release, its later fixes included.
   const version = useAppVersion().split(".").slice(0, 2).join(".");
   const title = version ? t("whatsNewIn", { version }) : t("whatsNewTitle");
@@ -513,22 +513,22 @@ export function WhatsNew(props: { onDone: () => void } | { onBack: () => void })
       <FadeScroll ref={pane} className="gap-7 pt-1 pb-5">
         <Point name={t("notes")} line={t("whatsNewNotes")}>
           <Frame>
-            <Note lena={lena} />
+            <Note singer={singer} />
           </Frame>
         </Point>
         <Point name={t("chat")} line={t("whatsNewChat")}>
           <Frame>
-            <Messages ben={ben} lena={lena} />
+            <Messages bassist={bassist} singer={singer} />
           </Frame>
         </Point>
         <Point name={t("undo")} line={t("whatsNewUndo")}>
           <Frame>
-            <Undo me={me} ben={ben} />
+            <Undo me={me} bassist={bassist} />
           </Frame>
         </Point>
         <Point name={t("whatsNewTab")} line={t("whatsNewTabLine")}>
           <Frame>
-            <Tabs ben={ben} lena={lena} />
+            <Tabs bassist={bassist} singer={singer} />
           </Frame>
         </Point>
         <Point name={t("whatsNewLook")} line={t("whatsNewLookLine")}>

@@ -435,6 +435,8 @@
   "updateShort": "Update",
   "removeShort": "Remove",
   "resetShort": "Reset",
+  "roleBassist": "Bassist",
+  "roleSinger": "Singer",
   "whatsNewTitle": "What’s new",
   "whatsNewIn": "What’s new in {version}",
   "whatsNewNotes": "Right-click an item in REAPER to stick a note under it.",
