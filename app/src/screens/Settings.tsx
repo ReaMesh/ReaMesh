@@ -582,6 +582,24 @@ function FoldRow({
   );
 }
 
+/** To the guide for what a row unfolds. */
+function GuideLink({ url, children }: { url: string; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      onClick={() => openUrl(url).catch(() => {})}
+      className={cn(
+        hitArea,
+        "flex items-center gap-1.5 rounded-sm px-0.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
+        focusRing,
+      )}
+    >
+      {children}
+      <ExternalLink className="size-3" aria-hidden="true" />
+    </button>
+  );
+}
+
 /** The way without a relay, with its steps folded in. */
 function TailscaleRow() {
   const on = useTailscale();
@@ -594,7 +612,11 @@ function TailscaleRow() {
       onToggle={() => setStepsOpen(!open)}
       className="rounded-t-xl"
     >
-      <TailscaleSteps on={on} className="pb-1.5" />
+      <TailscaleSteps on={on} />
+      {/* In line with the words of the steps. */}
+      <div className="pt-1 pr-3 pb-3 pl-11">
+        <GuideLink url="https://reamesh.com/docs/tailscale">{t("tailscaleGuide")}</GuideLink>
+      </div>
     </FoldRow>
   );
 }
@@ -809,18 +831,7 @@ function InternetSection({
                 </p>
               )}
               {relays.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => openUrl("https://reamesh.com/docs/relay")}
-                  className={cn(
-                    hitArea,
-                    "flex items-center gap-1.5 rounded-sm px-0.5 text-[12px] text-muted-foreground transition-colors hover:text-foreground",
-                    focusRing,
-                  )}
-                >
-                  {t("relaySetUp")}
-                  <ExternalLink className="size-3" aria-hidden="true" />
-                </button>
+                <GuideLink url="https://reamesh.com/docs/relay">{t("relaySetUp")}</GuideLink>
               )}
             </form>
           </FoldRow>

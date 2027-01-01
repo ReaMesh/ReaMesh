@@ -52,9 +52,9 @@ function Step({
 
 /** Working together from two networks, in Settings → Network.
  *  Guests dial the host, so sharing the host's computer is all Tailscale needs. */
-export function TailscaleSteps({ on, className }: { on: boolean; className?: string }): ReactNode {
+export function TailscaleSteps({ on }: { on: boolean }): ReactNode {
   return (
-    <ol className={className}>
+    <ol>
       <Step
         n={1}
         done={on}
