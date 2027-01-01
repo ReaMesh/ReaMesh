@@ -3,19 +3,32 @@
 Downloads and install notes are on the
 [Releases](https://github.com/ReaMesh/ReaMesh/releases) page.
 
-## Unreleased
+## 1.5.0
 
-Sessions can mix this version with 1.4, 1.3 and 1.2. Chat and notes need a host on
-this version. A guest on an older one sees no chat, and a new note reaches them as a
-ping with the start of its text.
+<sub>January 2, 2027</sub>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.5.0-banner-dark.png">
+  <img alt="ReaMesh 1.5: the Chat screen of the session Nightfall with messages from the Singer, the Bassist and the Drummer, next to REAPER's arrange view, where their notes hang under the items" src="proprietary/changelog/1.5.0-banner-light.png">
+</picture>
+
+ReaMesh 1.5 adds notes you stick under items and a chat, and the app has new screens.
+It works with 1.4, 1.3 and 1.2, so sessions can mix these versions. Chat and notes need
+a host on 1.5. A guest on an older version sees no chat, and a new note reaches them as
+a ping with the start of its text.
 
 ### Notes under items
 
-You can now stick a note under an item, right in REAPER's arrange view. Right-click
-the item and pick "ReaMesh: Stick a note here", type the text and press Enter.
-Everyone in the session sees it as a slip of paper in your color. The action of the
-same name and the note icon in the floating people list do the same for the selected
-item at the cursor. Without one, the note hangs from the ruler.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.5.0-notes-dark.png">
+  <img alt="Notes under the items in REAPER's arrange view, each in the color of its author. The Bassist's note under the vocals is open, and the floating people list shows a new chat message and a new note" src="proprietary/changelog/1.5.0-notes-light.png">
+</picture>
+
+You can stick a note under an item in REAPER's arrange view. Right-click the item and
+pick "ReaMesh: Stick a note here", type the text and press Enter. Everyone in the
+session sees it as a slip of paper in your color. The action of the same name and the
+note icon in the floating people list do the same for the selected item at the cursor.
+Without one, the note hangs from the ruler.
 
 The note moves along when its item is moved, put on another track, trimmed, split or
 glued. Copies of the item don't get it. Drag a note to put it under another item, rest
@@ -45,8 +58,8 @@ the ping from the floating people list and the line shows once more.
 ### Chat
 
 Write to everyone in the session from the chat icon in the floating people list or the
-new Chat screen in the app. Messages from others show in the floating people list for
-a few seconds. While you record they wait until the take ends.
+new Chat screen in the app. New messages show in the floating people list for a few
+seconds, or after the take if you are recording.
 
 - Whoever joins later gets the last 200 messages.
 - When the session ends, its chat stays readable in the Lobby until you close it or
@@ -72,48 +85,78 @@ the item stayed gone for the others, and a track came back empty.
 
 ### New screens in the ReaMesh app
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.5.0-app-dark.png">
+  <img alt="Three windows of the ReaMesh app: the Lobby with two sessions and the open project, the Session screen with the Drummer, the Singer and the Bassist, and the Display page of the settings" src="proprietary/changelog/1.5.0-app-light.png">
+</picture>
+
 - The Lobby has the sessions at the top and your open project, ready to host, at the
   bottom. Your picture in the corner opens your name and color.
-- The question before a join is no longer a dialog. The join screen asks it, and then
-  shows the project as it arrives.
 - The Session screen gives everyone a row with the track they are on, and the invite
   link has its own button at the bottom.
 - The invite is called a link everywhere now. The Lobby finds it in a whole pasted
   message and says so when what you pasted is a relay code.
-- Settings are sorted into General, REAPER, Display, Network and Help, and the
-  pages slide from one to the next. The relays are under Network now.
 - Before you host, everything that needs a look is in one list: how much gets copied
   and how much room there is, a cloud folder, or a folder full of other files.
-- Settings → REAPER → Joined projects opens a copy with one button and keeps the rest
-  in a menu.
 - Every screen works with the keyboard alone. Escape goes back, and you continue where
   you left off.
 - After this update, the app shows once what is new. Settings → Help opens it again.
 
+### Joining
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.5.0-join-dark.png">
+  <img alt="Joining Nightfall: the question before the join with the host, the size and the plugins, then the project at 62 percent, with the Bassist and the Singer sending it" src="proprietary/changelog/1.5.0-join-light.png">
+</picture>
+
+The question before a join is no longer a dialog. The join screen asks it, and then
+shows the project as it arrives.
+
+- A session you join opens in a REAPER tab of its own, so your own project stays open
+  next to it. If you'd rather have it in the current tab, in place of the project there,
+  turn that off in Settings → REAPER.
+- When a project loads plugins the host's list didn't name, you can open it without
+  plugins instead of leaving.
+
+### Settings
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.5.0-settings-dark.png">
+  <img alt="The Display and REAPER pages of the settings" src="proprietary/changelog/1.5.0-settings-light.png">
+</picture>
+
+- Settings are sorted into General, REAPER, Display, Network and Help, and the
+  pages slide from one to the next. The relays are under Network now.
+- Settings → REAPER → Joined projects opens a copy with one button and keeps the rest
+  in a menu.
+- "Show notes in REAPER" turns the notes in the arrange view off.
+
 ### Getting started
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="proprietary/changelog/1.5.0-setup-dark.png">
+  <img alt="The setup in three steps: name and color, how you work together, and REAPER" src="proprietary/changelog/1.5.0-setup-light.png">
+</picture>
 
 A new installation starts with a setup in three steps: your name and color, how you work
 together, and REAPER. The last step asks only for what is still missing there and moves
 on by itself.
 
 Working with people outside your network takes Tailscale or a relay of your own.
-Settings → Network has the steps for Tailscale and a link to the relay guide. The setup,
-the Lobby, a session on your network and an invite link that gets no answer lead there.
+Settings → Network has the steps for Tailscale and a link to the relay guide. You
+also get there from the setup, the Lobby, a session that is only on your network and an
+invite link that gets no answer.
 
 The app now connects the moment REAPER is ready and says when REAPER is still starting.
-With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER for you.
+If you turn on "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER
+for you.
 
 ### Other changes
 
-- A session you join opens in a REAPER tab of its own, so your own project stays open
-  next to it. Settings → REAPER can have it open in the current tab instead, in place of
-  the project there.
 - Going to another project in REAPER during a session now asks first, because it ends the
   session, and so does quitting REAPER. While the question is open, the others don't see
   you as "REAPER isn't responding". If you left for another project, the Lobby has a
   button that takes you back.
-- When a project loads plugins the host's list didn't name, you can open it without
-  plugins instead of leaving.
 - Removing someone from the session can be undone for a few seconds.
 - When something doesn't work, the app says why and what helps: Bluetooth that is
   switched off, a relay that turned your key down, a full disk, a folder that can't be
@@ -122,7 +165,6 @@ With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER f
   network.
 - New REAPER actions: stick a note here, write a message to everyone, jump to the next
   or the previous open note, and show or hide the notes.
-- "Show notes in REAPER" in Settings hides the notes in the arrange view.
 - Clicking a ping in the floating people list while you follow someone ends the
   following, so your view stays where you jumped to.
 - Following someone no longer touches the transport while you record.
@@ -173,6 +215,8 @@ With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER f
   use, and `sudo reamesh-relay update` no longer runs or follows files that the
   relay's own user could have swapped.
 - Dependencies were updated past known security advisories.
+
+**Full changelog**: [v1.4.1...v1.5.0](https://github.com/ReaMesh/ReaMesh/compare/v1.4.1...v1.5.0)
 
 ## 1.4.1
 
