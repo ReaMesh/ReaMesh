@@ -87,6 +87,15 @@ static NSTextField *aboutLabel(NSString *text, NSFont *font, NSColor *color) {
     return [parts componentsJoinedByString:@" · "];
 }
 
+// The year this version came out, not the one the clock says today.
+- (NSString *)copyrightLine {
+    if (_info.build_time <= 0) return @"© tiszu · GPL-3.0";
+    NSCalendar *calendar = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    NSDate *built = [NSDate dateWithTimeIntervalSince1970:_info.build_time];
+    NSInteger year = [calendar component:NSCalendarUnitYear fromDate:built];
+    return [NSString stringWithFormat:@"© %ld tiszu · GPL-3.0", (long)year];
+}
+
 - (NSButton *)linkButton:(NSString *)title action:(SEL)action {
     NSButton *b = [NSButton buttonWithTitle:title target:self action:action];
     b.bordered = NO;
@@ -169,8 +178,7 @@ static NSTextField *aboutLabel(NSString *text, NSFont *font, NSColor *color) {
     links.spacing = 6;
 
     NSTextField *cockos = aboutLabel(AS(_info.text.notice), tiny, NSColor.tertiaryLabelColor);
-    NSTextField *copyright = aboutLabel(@"© 2026 tiszu · GPL-3.0", tiny,
-                                        NSColor.secondaryLabelColor);
+    NSTextField *copyright = aboutLabel([self copyrightLine], tiny, NSColor.secondaryLabelColor);
 
     NSStackView *stack = [NSStackView stackViewWithViews:@[
         icon, name, ver, subtitle, build, links, cockos, copyright,

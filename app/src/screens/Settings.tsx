@@ -1482,6 +1482,8 @@ function AboutSection() {
           timeStyle: "short",
         })
       : "";
+  // The year this version came out, not the one the clock says today.
+  const year = build && build.buildTime > 0 ? new Date(build.buildTime * 1000).getFullYear() : "";
   return (
     <section className="space-y-2">
       <SectionLabel>{t("aboutTitle")}</SectionLabel>
@@ -1527,7 +1529,7 @@ function AboutSection() {
       <div className="space-y-1 px-1 text-[11px] leading-snug text-muted-foreground">
         <p>{t("aboutTagline")}</p>
         <p>{t("cockosNotice")}</p>
-        <p>© 2026 tiszu</p>
+        <p>{["©", year, "tiszu"].filter(Boolean).join(" ")}</p>
         <p>GPL-3.0</p>
       </div>
     </section>
