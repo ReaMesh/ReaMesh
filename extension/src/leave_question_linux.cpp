@@ -1,5 +1,11 @@
 // Linux part of leave_question.h. SWELL's message box only has its own button
 // labels, so the question is answered with Yes and No here.
+
+// SWELL defines min/max as macros, which libstdc++ does not guard against.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "../WDL/swell/swell-types.h"
 #include "leave_question.h"
 
