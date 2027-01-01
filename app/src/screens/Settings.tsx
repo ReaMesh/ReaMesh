@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronRight, ChevronsUpDown, Copy, ExternalLink, Plus, Star } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useTransform } from "motion/react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -98,6 +98,7 @@ import { initials, type Instance, type RelayList, type RelayTest } from "@/lib/t
 import { OverlayPicture } from "@/settings/OverlayPicture";
 import { ReaperHead, reaperTitle } from "@/settings/ReaperHead";
 import { SettingsTabs, tabId, type Attention } from "@/settings/SettingsTabs";
+import { useSwipe } from "@/settings/swipe";
 
 const SOURCE_URL = REPO_URL;
 
@@ -1657,12 +1658,39 @@ export function Settings({
     next();
   };
 
-  // The page follows the selection: it comes in from the side that was chosen.
-  const shown = useRef({ tab, from: 0 });
-  if (shown.current.tab !== tab) {
-    const from = SETTINGS_TABS.indexOf(tab) < SETTINGS_TABS.indexOf(shown.current.tab) ? -8 : 8;
-    shown.current = { tab, from };
-  }
+  const swipe = useSwipe(SETTINGS_TABS.indexOf(tab), SETTINGS_TABS.length);
+  const trackX = useTransform(swipe.at, (v) => `${-100 * v}%`);
+
+  const topic: Record<SettingsTab, () => React.ReactNode> = {
+    general: () => (
+      <>
+        <ProfileHead />
+        <Group>
+          <LanguageRow />
+        </Group>
+        <UpdatesSection />
+      </>
+    ),
+    reaper: () => (
+      <ReaperTopic
+        now={now}
+        silent={silent}
+        instance={instance}
+        launch={launch}
+        onOpenJoined={leaveFor(onOpenJoined)}
+      />
+    ),
+    display: () => <DisplayTopic />,
+    network: () => (
+      <>
+        {walled && <FirewallBlocked />}
+        <InternetSection instance={instance} tests={tests} />
+        <NearbySection />
+        <IdentitySection />
+      </>
+    ),
+    help: () => <HelpTopic onOpenCredits={leaveFor(onOpenCredits)} onOpenNews={leaveFor(onOpenNews)} />,
+  };
 
   return (
     <div ref={page} className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1671,57 +1699,39 @@ export function Settings({
           <BackHeader screen="settings" title={t("settings")} onBack={onBack} />
         </div>
       )}
-      <SettingsTabs tab={tab} attention={attention} panelId={PANEL} />
-      <motion.div
-        key={tab}
-        id={PANEL}
-        role="tabpanel"
-        aria-labelledby={tabId(tab)}
-        className="flex min-h-0 flex-1 flex-col"
-        initial={shown.current.from ? { opacity: 0, x: shown.current.from } : false}
-        animate={{ opacity: 1, x: 0 }}
-        transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-      >
-        {tab === "display" && (
-          // Above the scroller, so what a switch changes stays in sight; the
-          // wheel still moves the switches from here.
-          <div onWheel={(e) => scroller.current?.scrollBy({ top: e.deltaY })}>
-            <OverlayPicture className="h-[clamp(132px,32vh,204px)]" />
-          </div>
-        )}
-        <FadeScroll ref={scroller} className="gap-[18px] pt-3 pb-5">
-          {tab === "general" && (
-            <>
-              <ProfileHead />
-              <Group>
-                <LanguageRow />
-              </Group>
-              <UpdatesSection />
-            </>
-          )}
-          {tab === "reaper" && (
-            <ReaperTopic
-              now={now}
-              silent={silent}
-              instance={instance}
-              launch={launch}
-              onOpenJoined={leaveFor(onOpenJoined)}
-            />
-          )}
-          {tab === "display" && <DisplayTopic />}
-          {tab === "network" && (
-            <>
-              {walled && <FirewallBlocked />}
-              <InternetSection instance={instance} tests={tests} />
-              <NearbySection />
-              <IdentitySection />
-            </>
-          )}
-          {tab === "help" && (
-            <HelpTopic onOpenCredits={leaveFor(onOpenCredits)} onOpenNews={leaveFor(onOpenNews)} />
-          )}
-        </FadeScroll>
-      </motion.div>
+      <SettingsTabs tab={tab} at={swipe.at} attention={attention} panelId={PANEL} />
+      {/* Clipped, not hidden: what looks for its place on a page that is still on its
+          way must not scroll the pages sideways. */}
+      <div className="relative min-h-0 flex-1 overflow-clip">
+        <motion.div
+          className={cn("absolute inset-0", swipe.moving && "will-change-transform")}
+          style={{ x: trackX, opacity: swipe.opacity }}
+        >
+          {SETTINGS_TABS.map((id, i) => {
+            if (i < swipe.from || i > swipe.to) return null;
+            const active = id === tab;
+            return (
+              <div
+                key={id}
+                {...(active ? { id: PANEL, role: "tabpanel", "aria-labelledby": tabId(id) } : { inert: true })}
+                className="absolute inset-y-0 flex w-full flex-col"
+                style={{ left: `${i * 100}%` }}
+              >
+                {id === "display" && (
+                  // Above the scroller, so what a switch changes stays in sight; the
+                  // wheel still moves the switches from here.
+                  <div onWheel={(e) => scroller.current?.scrollBy({ top: e.deltaY })}>
+                    <OverlayPicture className="h-[clamp(132px,32vh,204px)]" />
+                  </div>
+                )}
+                <FadeScroll ref={active ? scroller : undefined} className="gap-[18px] pt-3 pb-5">
+                  {topic[id]()}
+                </FadeScroll>
+              </div>
+            );
+          })}
+        </motion.div>
+      </div>
     </div>
   );
 }

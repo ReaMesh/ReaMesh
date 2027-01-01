@@ -1,6 +1,6 @@
 import { useRef, type KeyboardEvent } from "react";
 import { AudioLines, CircleQuestionMark, Globe, Settings2, type LucideIcon } from "lucide-react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useTransform, type MotionValue } from "motion/react";
 import { PointerIcon } from "@/components/ProjectParts";
 import { t } from "@/lib/i18n";
 import { SETTINGS_TABS, setSettingsTab, type SettingsTab } from "@/lib/settingsTab";
@@ -16,26 +16,31 @@ export const TOPICS: Record<SettingsTab, { icon: LucideIcon; label: () => string
   help: { icon: CircleQuestionMark, label: () => t("help") },
 };
 
-const PILL = { type: "spring", stiffness: 400, damping: 38 } as const;
-
 /** Something in a topic wants a look: `warn` when it doesn't work, else news. */
 export interface Attention {
   why: string;
   warn: boolean;
 }
 
+/** Between two tabs, in px. */
+const GAP = 4;
+
 export const tabId = (tab: SettingsTab) => `settings-tab-${tab}`;
 
 export function SettingsTabs({
   tab,
+  at,
   attention,
   panelId,
 }: {
   tab: SettingsTab;
+  /** Where the pages are (useSwipe): the mark moves with them. */
+  at: MotionValue<number>;
   attention: Partial<Record<SettingsTab, Attention>>;
   panelId: string;
 }) {
   const bar = useRef<HTMLDivElement>(null);
+  const markX = useTransform(at, (v) => `calc(${v * 100}% + ${v * GAP}px)`);
   const onKeyDown = (e: KeyboardEvent) => {
     const at = SETTINGS_TABS.indexOf(tab);
     const n = SETTINGS_TABS.length;
@@ -52,8 +57,14 @@ export function SettingsTabs({
       role="tablist"
       aria-label={t("settings")}
       onKeyDown={onKeyDown}
-      className="flex shrink-0 gap-1 px-4 pt-1 pb-2"
+      className="relative mx-4 flex shrink-0 pt-1 pb-2"
+      style={{ gap: GAP }}
     >
+      <motion.span
+        aria-hidden="true"
+        className="absolute top-1 left-0 h-[50px] rounded-xl bg-foreground/[0.09]"
+        style={{ x: markX, width: `calc((100% - ${(SETTINGS_TABS.length - 1) * GAP}px) / ${SETTINGS_TABS.length})` }}
+      />
       {SETTINGS_TABS.map((id) => {
         const { icon: Icon, label } = TOPICS[id];
         const selected = id === tab;
@@ -74,13 +85,6 @@ export function SettingsTabs({
               focusRing,
             )}
           >
-            {selected && (
-              <motion.span
-                layoutId="settings-tab"
-                className="absolute inset-0 rounded-xl bg-foreground/[0.09]"
-                transition={PILL}
-              />
-            )}
             <span className="relative">
               <Icon className="size-[18px]" strokeWidth={1.75} aria-hidden="true" />
               <AnimatePresence initial={false}>

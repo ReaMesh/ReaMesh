@@ -73,8 +73,8 @@ the item stayed gone for the others, and a track came back empty.
   link has its own button at the bottom.
 - The invite is called a link everywhere now. The Lobby finds it in a whole pasted
   message and says so when what you pasted is a relay code.
-- Settings are sorted into General, REAPER, Display, Network and Help. The relays are
-  under Network now.
+- Settings are sorted into General, REAPER, Display, Network and Help, and the
+  pages slide from one to the next. The relays are under Network now.
 - Before you host, everything that needs a look is in one list: how much gets copied
   and how much room there is, a cloud folder, or a folder full of other files.
 - Settings → REAPER → Joined projects opens a copy with one button and keeps the rest
