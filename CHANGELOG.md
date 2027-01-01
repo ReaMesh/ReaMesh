@@ -70,14 +70,18 @@ the item stayed gone for the others, and a track came back empty.
 - The question before a join is no longer a dialog. The join screen asks it, and then
   shows the project as it arrives.
 - The Session screen gives everyone a row with the track they are on, and the invite
-  code has its own button at the bottom.
+  link has its own button at the bottom.
+- The invite is called a link everywhere now. The Lobby finds it in a whole pasted
+  message and says so when what you pasted is a relay code.
 - Settings are sorted into General, REAPER, Display, Network and Help. The relays are
   under Network now.
 - Before you host, everything that needs a look is in one list: how much gets copied
   and how much room there is, a cloud folder, or a folder full of other files.
 - Settings → REAPER → Joined projects opens a copy with one button and keeps the rest
   in a menu.
-- After this update, the app shows once what is new.
+- Every screen works with the keyboard alone. Escape goes back, and you continue where
+  you left off.
+- After this update, the app shows once what is new. Settings → Help opens it again.
 
 ### Getting started
 
@@ -87,13 +91,24 @@ on by itself.
 
 Working with people outside your network takes Tailscale or a relay of your own.
 Settings → Network has the steps for Tailscale and a link to the relay guide. The setup,
-the Lobby, a session on your network and an invite code that gets no answer lead there.
+the Lobby, a session on your network and an invite link that gets no answer lead there.
 
 The app now connects the moment REAPER is ready and says when REAPER is still starting.
 With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER for you.
 
 ### Other changes
 
+- A session you join opens in a REAPER tab of its own, so your own project stays open
+  next to it. Switching to another project still ends the session for you, but the Lobby
+  now has a button that takes you back.
+- When a project loads plugins the host's list didn't name, you can open it without
+  plugins instead of leaving.
+- Removing someone from the session can be undone for a few seconds.
+- When something doesn't work, the app says why and what helps: Bluetooth that is
+  switched off, a relay that turned your key down, a full disk, a folder that can't be
+  read, or an update that failed.
+- On macOS 15 and later, a Lobby that stays empty points to the permission for the local
+  network.
 - New REAPER actions: stick a note here, write a message to everyone, jump to the next
   or the previous open note, and show or hide the notes.
 - "Show notes in REAPER" in Settings hides the notes in the arrange view.
@@ -111,9 +126,12 @@ With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER f
 
 ### Fixes
 
-- Choosing Cancel when REAPER asks to save your open project during a join now leaves
-  the session. Before, ReaMesh went on in the project that was open and wrote the
-  host's tracks into it.
+- Choosing Cancel when REAPER asks to save changes during a join now leaves the
+  session. Before, ReaMesh went on in the project that was open and wrote the host's
+  tracks into it.
+- Switching to another project during a session can no longer delete the session's
+  tracks and items for everyone. This could happen where ReaMesh greys out items that
+  somebody else is editing, for example on Linux without a compositor.
 - Joining a project with thousands of items no longer freezes REAPER. With 10,000 items
   it stood still for about half a minute, now it takes a second or two.
 - A move or trim no longer gets lost when somebody else's edit arrives before you let go
@@ -124,7 +142,7 @@ With "Open REAPER when ReaMesh starts" in Settings → REAPER, it opens REAPER f
 - A tempo change no longer moves and stretches the others' items twice.
 - When a host's computer goes to sleep or loses its network, guests notice instead of
   staying in a session without a host. They come back only to that same host, and
-  whoever joined with an invite code keeps dialing it while waiting.
+  whoever joined with an invite link keeps dialing it while waiting.
 - When the host's computer stood still for a few seconds, guests are back right after
   it. Before, it could take a minute, or a guest stayed in the session and got no more
   edits. The same could happen over a slow connection.
