@@ -503,6 +503,8 @@
   "nearbyBlockedLinux": "This system doesn’t let ReaMesh use Bluetooth.",
   "nearbyOff": "Bluetooth is off.",
   "nearbyHostHint": "For guests whose network blocks the usual search, such as guest Wi-Fi. Only your network address is sent.",
+  "localNetworkCheck": "Check the Local Network permission",
+  "localNetworkHint": "In System Settings under Privacy & Security, Local Network, REAPER has to be on.",
   "nearbySettings": "Nearby sessions",
   "nearbySettingsLabel": "Find and share over Bluetooth",
   "nearbySettingsSub": "For networks that block the usual search, such as guest Wi-Fi.",

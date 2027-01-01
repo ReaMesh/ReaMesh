@@ -2187,6 +2187,45 @@ fn open_bluetooth_settings() -> Result<(), String> {
     }
 }
 
+/// Whether this system asks before a program may find devices on the local network
+/// (macOS 15 and later), so that there is a setting for it.
+#[tauri::command]
+fn local_network_asks() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .is_ok_and(|o| asks_for_local_network(&String::from_utf8_lossy(&o.stdout)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn asks_for_local_network(version: &str) -> bool {
+    version.trim().split('.').next().and_then(|major| major.parse::<u32>().ok()).is_some_and(|major| major >= 15)
+}
+
+/// Open Privacy & Security in System Settings, where Local Network is (macOS only).
+#[tauri::command]
+fn open_privacy_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension")
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("macOS only".into())
+    }
+}
+
 /// Width of the floating presence overlay, in logical pixels. The webview
 /// drives the height (it fits the window to the HUD card); width is fixed here
 /// so the right edge stays put as the roster grows and shrinks.
@@ -2800,6 +2839,8 @@ pub fn run() {
             links::unlink_project,
             links::link_state,
             open_bluetooth_settings,
+            local_network_asks,
+            open_privacy_settings,
             build_info,
             nearby::nearby_state,
             nearby::set_nearby,
@@ -3183,6 +3224,14 @@ mod tests {
         let json = serde_json::to_value(&now).unwrap();
         assert_eq!(serde_json::from_value::<CtlStamps>(json).unwrap(), now);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_local_network_setting_came_with_macos_15() {
+        assert!(!asks_for_local_network("14.7.1\n"));
+        assert!(asks_for_local_network("15.0\n"));
+        assert!(asks_for_local_network("27.0.1"));
+        assert!(!asks_for_local_network(""));
     }
 
     #[test]

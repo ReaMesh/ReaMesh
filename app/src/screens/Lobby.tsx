@@ -86,7 +86,7 @@ import { decodeTicket, ticketAddrs, ticketReach } from "@/lib/ticket";
 import { initials, type ExtState, type LogEntry, type SessionAd } from "@/lib/types";
 import { checkForUpdate, restartToUpdate, useUpdate } from "@/lib/updater";
 import { protoSkew } from "@/lib/version";
-import { isWindows, revealLabel } from "@/lib/platform";
+import { isMac, isWindows, revealLabel } from "@/lib/platform";
 import { cn, focusRing, focusRingInset, hitArea } from "@/lib/utils";
 
 /// Shortest passphrase accepted by the host form. This is only a minimum for
@@ -1686,34 +1686,43 @@ function useVpn(empty: boolean): boolean {
   return on;
 }
 
-/** How long the session list stays empty before the Bluetooth search is offered. */
+/** How long the session list stays empty before another way to look is offered. */
 const NEARBY_ASK_AFTER = 10_000;
 
-/** Offered once the list has stayed empty for a while, where it explains
- *  itself, until the user decides; afterwards it is a switch in Settings. Not
- *  on by default: turning it on is what asks macOS for the Bluetooth
- *  permission, which should follow a click, not appear at launch. */
+/** Whether this Mac lets the user decide which programs may use the local network. */
+let networkAsks = false;
+if (isMac) {
+  invoke<boolean>("local_network_asks")
+    .then((v) => (networkAsks = v === true))
+    .catch(() => {});
+}
+
+/** What else can be tried once the list has stayed empty for a while, one thing at a
+ *  time. First the search over Bluetooth, until the user decides; afterwards it is a
+ *  switch in Settings. Not on by default: turning it on is what asks macOS for the
+ *  Bluetooth permission, which should follow a click, not appear at launch. After
+ *  that, on a Mac, the permission REAPER needs to find anyone: whether it has it
+ *  can't be told from here, so this only says where it is. */
 function NearbySearch({
   empty,
   quiet,
   centered,
 }: {
   empty: boolean;
-  /** Someone is entering an invite code: one way in at a time. */
+  /** Someone is entering an invite link: one way in at a time. */
   quiet: boolean;
   centered: boolean;
 }) {
   const n = useNearby();
   const [waited, setWaited] = useState(false);
   useEffect(() => {
-    if (!empty) {
-      setWaited(false);
-      return;
-    }
+    setWaited(false);
+    if (!empty) return;
     const id = setTimeout(() => setWaited(true), NEARBY_ASK_AFTER);
     return () => clearTimeout(id);
-  }, [empty]);
-  const show = empty && !quiet && waited && n.supported && n.enabled === null && !nearbyBlocked(n);
+  }, [empty, n.enabled]);
+  const bluetooth = n.supported && n.enabled === null && !nearbyBlocked(n);
+  const show = empty && !quiet && waited && (bluetooth || networkAsks);
   return (
     <AnimatePresence initial={false}>
       {show && (
@@ -1726,12 +1735,31 @@ function NearbySearch({
           className="shrink-0 overflow-hidden"
         >
           <div className={cn("flex", centered && "justify-center")}>
-            <Hint label={t("nearbyHostHint")}>
-              <button type="button" onClick={() => setNearby(true)} className={quietLink}>
-                <Bluetooth className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{t("nearbySearchToo")}</span>
-              </button>
-            </Hint>
+            {bluetooth ? (
+              <Hint label={t("nearbyHostHint")}>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    focusPast(e.currentTarget);
+                    setNearby(true);
+                  }}
+                  className={quietLink}
+                >
+                  <Bluetooth className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t("nearbySearchToo")}</span>
+                </button>
+              </Hint>
+            ) : (
+              <Hint label={t("localNetworkHint")}>
+                <button
+                  type="button"
+                  onClick={() => invoke("open_privacy_settings").catch(() => {})}
+                  className={quietLink}
+                >
+                  <span className="truncate">{t("localNetworkCheck")}</span>
+                </button>
+              </Hint>
+            )}
           </div>
         </motion.div>
       )}
