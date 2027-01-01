@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hostListNote, hostVisibleText, mergeTicket, relaySections, relayTrouble, viaNames } from "./relayLists";
+import { hostListNote, hostVisibleText, mergeTicket, relaySections, relayTrouble, viaNames, workingRelays } from "./relayLists";
 import type { RelayCode } from "./relay";
 import type { RelayInfo, RelayList, RelayListEntry, RelayStatus, RelayTest, SessionAd } from "./types";
 import { setLangPref } from "./i18n";
@@ -176,6 +176,19 @@ describe("the host card's line", () => {
     expect(hostVisibleText([band, studio], [])).toBe("Visible on your network and via 2 relays");
     expect(hostVisibleText([band, studio], ["band", "studio"])).toBe("Only visible on your network");
     expect(viaNames(["Bandrelay", "Studio"])).toBe("Bandrelay and Studio");
+  });
+
+  it("leaves out a relay the session doesn't show on", () => {
+    setLangPref("en");
+    const line = (lists: Record<string, RelayList>) => hostVisibleText(workingRelays([band, studio], lists), []);
+    expect(line({ band: list(), studio: list({ state: "down" }) })).toBe(
+      "Visible on your network and via Bandrelay",
+    );
+    expect(line({ band: list({ state: "refused" }), studio: list({ state: "down" }) })).toBe(
+      "Only visible on your network",
+    );
+    // Not heard of yet, or on the way there.
+    expect(line({ band: list({ state: "connecting" }) })).toBe("Visible on your network and via 2 relays");
   });
 
   it("explains itself by password and choice", () => {

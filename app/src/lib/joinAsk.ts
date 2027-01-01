@@ -22,7 +22,7 @@ export interface JoinQuestion {
   /** Found on a relay's list: which relays, and the operator's name for the
    *  host's key. The host's name is its own word, this is the relay's. */
   via?: { names: string; keyLabel: string };
-  /** The invite code as it was typed; this way may run over the host's relay. */
+  /** The invite link it came from; this way may run over the host's relay. */
   code?: string;
   /** What the host said comes along (null from an old one). */
   preview?: SessionPreview | null;

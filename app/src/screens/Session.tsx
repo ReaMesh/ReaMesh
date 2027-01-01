@@ -35,7 +35,7 @@ import { useKeepFocus } from "@/lib/keepFocus";
 import { dropKick, kickLater, undoKicks, useKicks } from "@/lib/kicks";
 import type { NotesFrame } from "@/lib/notes";
 import { isMac } from "@/lib/platform";
-import { hostListNote, hostVisibleText, listRelays, useHiddenRelays } from "@/lib/relayLists";
+import { hostListNote, hostVisibleText, listRelays, useHiddenRelays, workingRelays } from "@/lib/relayLists";
 import type { RelayCode } from "@/lib/relay";
 import { useRelays } from "@/lib/relays";
 import { ticketAddrs, ticketReach } from "@/lib/ticket";
@@ -383,10 +383,10 @@ function useCopy(text: string, onRefused: () => void): [copied: boolean, copy: (
   return [copied, copy];
 }
 
-/** Copies the session's invite code. It lets someone outside mDNS reach (VPN,
+/** Copies the session's invite link. It lets someone outside mDNS reach (VPN,
  *  strict LAN) join: opening it takes them straight into their app's join flow,
  *  pasting it in their Lobby works too. */
-function InviteCode({
+function InviteButton({
   ticket,
   session,
   lead,
@@ -685,7 +685,9 @@ export function Session({
   const relayState = instances.find((i) => i.port === port)?.relay;
   const relayStatus = relayState?.status ?? [];
   const relays = useRelays();
-  const listChoices = listRelays(relays, relayState?.lists ?? {});
+  const lists = relayState?.lists ?? {};
+  const listChoices = listRelays(relays, lists);
+  const working = workingRelays(listChoices, lists);
   const hiddenRelays = useHiddenRelays();
   const [confirmStop, setConfirmStop] = useState(false);
   // Guest the host is about to block (the confirm dialog's subject).
@@ -751,7 +753,7 @@ export function Session({
   const title = state.session || t("sessionFallback");
   const line = relayLine(relayStatus);
   const ticket = hosting ? (state.ticket ?? "") : "";
-  // The clipboard refused the invite code: the link stays in reach instead.
+  // The clipboard refused the invite link: it stays in reach instead.
   const [reveal, setReveal] = useState(false);
   const [copied, copyInvite] = useCopy(ticket, () => setReveal(true));
   const goingOne = going.length === 1 && state.peers.find((p) => p.id === going[0]);
@@ -774,7 +776,7 @@ export function Session({
               listChoices.length > 0
                 ? {
                     relays: listChoices,
-                    note: `${hostVisibleText(listChoices, hiddenRelays)}. ${hostListNote(listChoices, hiddenRelays, !!hostPass)}`,
+                    note: `${hostVisibleText(working, hiddenRelays)}. ${hostListNote(working, hiddenRelays, !!hostPass)}`,
                   }
                 : undefined
             }
@@ -910,7 +912,7 @@ export function Session({
           {/* The code comes a moment after the session: its place waits for it. */}
           <AnimatePresence initial={false}>
             {ticket && (
-              <InviteCode
+              <InviteButton
                 key="invite"
                 ticket={ticket}
                 session={state.session}

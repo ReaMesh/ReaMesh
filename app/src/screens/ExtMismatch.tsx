@@ -8,7 +8,7 @@ import { installError, installExtension, refreshStatus, useReaperStatus } from "
 import { openSettings } from "@/lib/settingsTab";
 import { showReaper } from "@/lib/reaper";
 import { REPO_URL } from "@/lib/starAsk";
-import { checkForUpdate, restartToUpdate, useUpdate } from "@/lib/updater";
+import { checkForUpdate, restartToUpdate, useUpdate, updateFailedKey } from "@/lib/updater";
 
 // The REAPER that answered runs an extension from another build (its `proto`
 // or its version differs from ours). App and extension release together, so
@@ -132,7 +132,7 @@ function OldApp({ reaperLoadedInstalled }: { reaperLoadedInstalled: boolean }) {
       note={
         checked &&
         (update.phase === "failed" ? (
-          <span className="text-amber-500">{t("updateCheckFailed")}</span>
+          <span className="text-amber-500">{t(updateFailedKey(update))}</span>
         ) : (
           update.phase === "current" && <span className="text-muted-foreground">{t("appOldCurrent")}</span>
         ))

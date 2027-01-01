@@ -42,6 +42,7 @@ import {
   useHiddenRelays,
   useRelayWatch,
   viaNames,
+  workingRelays,
   type RelayRow,
   type RelaySection,
 } from "@/lib/relayLists";
@@ -1402,9 +1403,12 @@ function HostCard({
   const [pass, setPass] = useTyped(port, "hostPass");
   const instance = useActiveInstance();
   const reaperBusy = !!instance?.busy;
-  // Where the session will show: only a relay that keeps a list gets a say.
+  // Where the session will show: only a relay that keeps a list gets a say, and
+  // only one that works is named.
   const relays = useRelays();
-  const listChoices = listRelays(relays, instance?.relay?.lists ?? {});
+  const lists = instance?.relay?.lists ?? {};
+  const listChoices = listRelays(relays, lists);
+  const working = workingRelays(listChoices, lists);
   const hiddenRelays = useHiddenRelays();
   const status = useId();
   // Pending until the mode flips to hosting (which unmounts the Lobby) or the
@@ -1456,8 +1460,8 @@ function HostCard({
   };
   const hostLater = useLater(() => host(false));
   const dismissWarning = () => send({ cmd: "host_dismiss" }, port ?? undefined);
-  // The project shares its folder with everything else: REAPER's Save As, so
-  // it can go into a folder of its own, then the same checks again.
+  // The project shares its folder with everything else, or its disk is full:
+  // REAPER's Save As, so it can go somewhere better, then the same checks again.
   const relocate = () => {
     if (port === null) return;
     setPending(true);
@@ -1468,6 +1472,18 @@ function HostCard({
   const w = warning ?? null;
   const noRoom = !!w && w.files > 0 && w.free_known && !w.enough;
   const problem = noRoom || !!w?.cloud || !!w?.loose;
+  const elsewhere = (
+    <Button
+      size="sm"
+      className="mt-2.5 flex text-[13px]"
+      onClick={() => {
+        dismissWarning();
+        relocate();
+      }}
+    >
+      {t(noRoom ? "hostRelocateDisk" : "hostRelocate")}
+    </Button>
+  );
   return (
     <div className="flex shrink-0 flex-col rounded-xl bg-card p-3 pt-2.5">
       {/* What would be hosted, and who would see it. */}
@@ -1486,9 +1502,9 @@ function HostCard({
             side="top"
             // Above the project name, which it would otherwise cover.
             offset={30}
-            note={hostListNote(listChoices, hiddenRelays, pass.length > 0)}
+            note={hostListNote(working, hiddenRelays, pass.length > 0)}
           >
-            {hostVisibleText(listChoices, hiddenRelays)}
+            {hostVisibleText(working, hiddenRelays)}
           </RelayListingLine>
         ) : (
           <p className="text-[12px] text-muted-foreground">{t("hostVisibleLan")}</p>
@@ -1547,6 +1563,7 @@ function HostCard({
                   ) : (
                     t("hostFree", { size: formatBytes(w.free) })
                   ))}
+                {noRoom && !w.loose && elsewhere}
               </HostCheck>
             )}
             {w?.cloud && (
@@ -1557,16 +1574,7 @@ function HostCard({
             {w?.loose && (
               <HostCheck level="look" title={looseText(w.loose)}>
                 {t("hostLooseExplain")}
-                <Button
-                  size="sm"
-                  className="mt-2.5 flex text-[13px]"
-                  onClick={() => {
-                    dismissWarning();
-                    relocate();
-                  }}
-                >
-                  {t("hostRelocate")}
-                </Button>
+                {elsewhere}
               </HostCheck>
             )}
           </ul>
@@ -1576,7 +1584,7 @@ function HostCard({
             </Button>
             <Button
               // The fix is the better way, where there is one.
-              variant={w?.loose ? "secondary" : "default"}
+              variant={w?.loose || noRoom ? "secondary" : "default"}
               // Enter confirms the plain case only; a real problem needs a click.
               data-default={!problem || undefined}
               onClick={() => {

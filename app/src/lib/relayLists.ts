@@ -234,6 +234,15 @@ export function listRelays(relays: RelayCode[], lists: Record<string, RelayList>
   return relays.filter((r) => relayKeepsList(r.peer, lists[r.peer]));
 }
 
+/** Those of them a session shows on: a relay that is down, or that takes the code no
+ *  more, lists nothing. One that hasn't answered yet gets the benefit of the doubt. */
+export function workingRelays(relays: RelayCode[], lists: Record<string, RelayList>): RelayCode[] {
+  return relays.filter((r) => {
+    const state = lists[r.peer]?.state;
+    return state !== "down" && state !== "refused";
+  });
+}
+
 /** "Visible on your network and via Band relay": the line under the project name.
  *  The LAN lobby always sees a hosted session; two or more relays are counted,
  *  their names are in the popup. */
