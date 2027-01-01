@@ -8050,7 +8050,7 @@ static bool joinSession(const std::string& sid, const std::string& owner,
             ? logEvent("join_unavailable", {{"name", sname}},
                        "could not join \"" + sname + "\" (it may have just closed); try again")
             : logEvent("bad_ticket", json::object(),
-                       "that invite code doesn't look valid. Copy it again from the host");
+                       "that invite link doesn't look valid. Copy it again from the host");
     reamesh_set_join_dest(g_handle, nullptr, false);
     return false;
   }
@@ -9375,7 +9375,7 @@ static void pollDownload() {
       return;
     else if (msg.find("ticket host unreachable") != std::string::npos)
       leaveSession("ticket_unreachable", json::object(),
-                   "couldn't reach the host from that invite code");
+                   "couldn't reach the host from that invite link");
     else if (msg.find("manifest") != std::string::npos)
       leaveSession("manifest_timeout", json::object(),
                    "the host never sent the project file list");

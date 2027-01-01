@@ -63,17 +63,17 @@ can be shared; files a plugin loads from outside the folder aren't shared.
 Dotfiles, `.rpp-bak` backups and `.reapeaks` caches are never sent.
 
 Sessions are discovered automatically on the LAN. For a VPN or a network where
-discovery doesn't work, use an invite code. An invite code is valid only while
+discovery doesn't work, use an invite link. An invite link is valid only while
 that hosting session is running.
 
 To work together over the internet without a VPN, run your own relay
 (`reamesh-relay`) and paste its relay code in Settings → Network. There is no
-public relay. While you host, the invite code also names your relay (never its
+public relay. While you host, the invite link also names your relay (never its
 access key), so guests set nothing up. Computers connect directly when they
 can, punching through NATs where possible, and use the relay only when that
 fails. The relay forwards encrypted traffic it can't read. A session reachable
 through a relay always has a secret: its password, or for an open session a
-random secret that travels inside the invite code. Open sessions stay open on
+random secret that travels inside the invite link. Open sessions stay open on
 the local network.
 
 A relay can also keep a session list, if its operator turns that on: everyone with
@@ -82,7 +82,7 @@ click. The host chooses per relay whether a session shows up there.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="proprietary/screenshots/invite-dark.png">
-  <img alt="Inviting by link: the host copies the invite code from the session, the guest pastes it in the lobby and confirms the join" src="proprietary/screenshots/invite-light.png">
+  <img alt="Inviting by link: the host copies the invite link from the session, the guest pastes it in the lobby and confirms the join" src="proprietary/screenshots/invite-light.png">
 </picture>
 
 <sub>Backgrounds by Pawel Czerwinski and Andrew Kliatskyi on Unsplash.</sub>

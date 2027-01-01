@@ -54,7 +54,7 @@ In scope, and especially interesting:
   claimed for passphrase-protected sessions.
 - What a session announces in the clear: the lobby announce (session name,
   passphrase salt, host build) is visible to everyone on the LAN, and an
-  invite code contains the host's IP addresses.
+  invite link contains the host's IP addresses.
 - Weak passphrases. Argon2id slows brute force; it does not make "1234" safe.
 - Attacks that require a peer who already holds the passphrase to misbehave
   beyond what the editing model allows are usually a product question, not a
