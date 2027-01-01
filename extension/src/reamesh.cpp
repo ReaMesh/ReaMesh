@@ -577,6 +577,8 @@ static std::chrono::steady_clock::time_point g_clientActiveSince{};
 // safe: a client that proposed anything from a stripped project would sooner
 // or later push a chunk with the host's plugins missing and wipe their work.
 static bool g_noFx = false;
+// The stripped copy such a join opens, beside the downloaded project.
+constexpr const char* kNoFxCopy = ".reamesh-nofx.rpp";
 // Pre-host warning ({files,bytes,free,cloud,enough} or null): hosting would
 // copy this much external media into the project folder (and/or the project
 // lives in a cloud-synced folder). The app confirms before the host proceeds.
@@ -7148,6 +7150,22 @@ static void jumpTo(double pos) {
 // otherwise it opens in a tab of its own, leaving the current one alone.
 static void restoreOpenedOriginals(const fs::path& dir);
 
+// The tab that has this project file open, null when none does.
+static ReaProject* tabWithFile(const fs::path& file) {
+  for (int i = 0;; ++i) {
+    char buf[4096] = {0};
+    ReaProject* proj = EnumProjects(i, buf, sizeof(buf));
+    std::error_code ec;
+    if (!proj || (buf[0] && fs::equivalent(fsPath(buf), file, ec))) return proj;
+  }
+}
+
+// Whether opening a project in the active tab would take something away from the
+// user: anything but an untouched, empty tab without a file.
+static bool activeTabTaken() {
+  return !currentProjectPath().empty() || CountTracks(nullptr) > 0 || IsProjectDirty(nullptr) != 0;
+}
+
 static void openProjectCopy(const std::string& path) {
   if (g_mode != Mode::Idle && g_mode != Mode::Browsing) {
     g_lastError = logEvent("open_in_session", json::object(),
@@ -7162,23 +7180,15 @@ static void openProjectCopy(const std::string& path) {
   std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)tolower(c); });
   if (ext != ".rpp" || !fs::is_regular_file(file, ec) ||
       !fs::is_regular_file(file.parent_path() / ".reamesh-link.json", ec) ||
-      fsUtf8(file.filename()) == ".reamesh-nofx.rpp") {
+      fsUtf8(file.filename()) == kNoFxCopy) {
     g_lastError = logEvent("open_copy_failed", json::object(), "That project could not be opened");
     return;
   }
-  for (int i = 0;; ++i) {
-    char buf[4096] = {0};
-    ReaProject* proj = EnumProjects(i, buf, sizeof(buf));
-    if (!proj) break;
-    if (buf[0] && fs::equivalent(fsPath(buf), file, ec)) {
-      SelectProjectInstance(proj);
-      return;
-    }
+  if (ReaProject* open = tabWithFile(file)) {
+    SelectProjectInstance(open);
+    return;
   }
-  char cur[4096] = {0};
-  EnumProjects(-1, cur, sizeof(cur));
-  // An untitled, empty tab is reused; anything else keeps its tab.
-  if (cur[0] || CountTracks(nullptr) > 0) Main_OnCommand(40859, 0);  // New project tab
+  if (activeTabTaken()) Main_OnCommand(40859, 0);  // New project tab
   Main_openProject(fsUtf8(file).c_str());
   g_groupNamesAt = -1;  // different project: the cached group names are stale
 }
@@ -7919,7 +7929,7 @@ static std::string joinedCopyFolder(const std::string& name) {
 static std::string copyTabTarget(const std::string& tab, const std::string& from,
                                  const std::string& to) {
   const std::string rel = pathInsideDir(tab, from);
-  if (rel.empty() || rel == ".reamesh-nofx.rpp" || to.empty()) return "";
+  if (rel.empty() || rel == kNoFxCopy || to.empty()) return "";
   return to + "/" + rel;
 }
 
@@ -9139,11 +9149,43 @@ static bool projectInFront(const std::string& path) {
 // to say yes, the path, and that a project was loaded at all.
 static bool projectOpened(const std::string& path) { return projectInFront(path) && projectLoaded(); }
 
+// The tab the session's project opens in: the one that has it from an earlier
+// join, with or without effects, else one of its own, so whatever the user has
+// open stays as it is.
+struct SessionTab {
+  ReaProject* before = nullptr;  // the tab in front until then
+  bool added = false;
+};
+
+static SessionTab frontTabFor(const std::string& path, const std::string& original) {
+  SessionTab tab{EnumProjects(-1, nullptr, 0)};
+  const std::string known[] = {path, original, fsUtf8(fsPath(original).parent_path() / kNoFxCopy)};
+  if (std::any_of(std::begin(known), std::end(known), projectInFront)) return tab;
+  ReaProject* had = nullptr;
+  for (const std::string& file : known)
+    if (!had) had = tabWithFile(fsPath(file));
+  if (had) {
+    SelectProjectInstance(had);
+  } else if (activeTabTaken()) {
+    Main_OnCommand(40859, 0);  // New project tab
+    tab.added = true;
+  }
+  return tab;
+}
+
+// Nothing was opened: back to what was in front, without the empty tab.
+static void undoSessionTab(const SessionTab& tab) {
+  if (EnumProjects(-1, nullptr, 0) == tab.before) return;
+  if (tab.added && !activeTabTaken()) Main_OnCommand(40860, 0);  // Close current project tab
+  SelectProjectInstance(tab.before);
+}
+
 // Open the finished download in REAPER (Downloading -> ClientActive). In
 // no-FX mode a stripped sibling copy is written and opened instead: the
 // downloaded original stays byte-identical so this peer can still serve it to
 // other joiners (swarming hashes must keep matching the manifest).
 static void openDownloadedProject(std::string path) {
+  const std::string original = path;
   g_pendingVerify = json();
   g_pendingOpenPath.clear();
   // Progressive join: the download reported ready with media still streaming
@@ -9202,7 +9244,7 @@ static void openDownloadedProject(std::string path) {
   // REAPER reads the file once, and the project keeps its real name.
   bool restore = false;
   if (rewritten && g_noFx) {
-    const fs::path stripped = fsPath(path).parent_path() / ".reamesh-nofx.rpp";
+    const fs::path stripped = fsPath(path).parent_path() / kNoFxCopy;
     std::ofstream o(stripped, std::ios::binary | std::ios::trunc);
     o << text;
     o.close();
@@ -9228,11 +9270,13 @@ static void openDownloadedProject(std::string path) {
   // the session down underneath the rest of this function.
   ctlPublishState();
   g_applyingRemote = true;
+  const SessionTab tab = frontTabFor(path, original);
   Main_openProject(path.c_str());
   if (restore && !swapOriginalBack(fsPath(path)))
     logEvent("copy_not_saved", json::object(),
              "couldn't update your copy of the project: the file is read-only or in use");
   if (!projectOpened(path)) {
+    undoSessionTab(tab);
     g_applyingRemote = g_openingProject = false;
     leaveSession("open_copy_failed", json::object(), "the project was not opened, so you left the session");
     return;
