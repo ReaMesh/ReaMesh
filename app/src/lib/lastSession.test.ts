@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { isCopyRefusal, lastSessionAfter, startsSession, type LastSession } from "./lastSession";
+import type { ChatMessage, Unsent } from "./chat";
+import {
+  hideChat,
+  isCalmEnd,
+  isCopyRefusal,
+  lastChatShows,
+  lastSessionAfter,
+  startsSession,
+  unhideChat,
+  wayBack,
+  type LastSession,
+} from "./lastSession";
 import type { ExtState, LogEntry } from "./types";
 
 const frame = (over: Partial<ExtState>): ExtState =>
@@ -141,5 +152,57 @@ describe("startsSession", () => {
     expect(startsSession(frame({ mode: "downloading" }), guest)).toBe(false);
     expect(startsSession(guest, frame({}))).toBe(false);
     expect(startsSession(null, guest)).toBe(false);
+  });
+});
+
+describe("wayBack", () => {
+  it("is one button at most", () => {
+    // A guest who went to another project can also be asked anew; straight in is shorter.
+    expect(wayBack(entry("project_changed"), true, true)).toBe("reconnect");
+    expect(wayBack(entry("host_lost"), true, false)).toBe("reconnect");
+    expect(wayBack(null, true, true)).toBe("reconnect");
+    // A folder that was refused is refused again: only the question gets on.
+    expect(wayBack(entry("local_copy_changed"), true, true)).toBe("join");
+    expect(wayBack(entry("local_copy_changed"), false, false)).toBeNull();
+    // A host who switched projects has nothing to go back into.
+    expect(wayBack(entry("project_changed"), false, false)).toBeNull();
+  });
+});
+
+describe("a guest who switches projects", () => {
+  it("gets the block with the copy, and nothing alarming about it", () => {
+    const changed = entry("project_changed");
+    const now = frame({ mode: "browsing", error: changed, can_reconnect: true });
+    expect(lastSessionAfter(guest, now, null)).toEqual({ name: "Nightfall", reason: changed, dir: DIR, linked: false });
+    expect(isCalmEnd(changed)).toBe(true);
+    expect(isCalmEnd(entry("host_lost"))).toBe(false);
+    expect(isCalmEnd(null)).toBe(false);
+  });
+});
+
+describe("the last session's chat", () => {
+  const items = [{ n: 1, id: "a", text: "Hi" }] as ChatMessage[];
+  const unsent = [{ id: "b", kind: "say", text: "Bye", reason: "over" }] as Unsent[];
+
+  it("stays away once it was put away, until another one ended", () => {
+    expect(lastChatShows({ key: "s1", items, unsent: [] }, "", true)).toBe(true);
+    expect(lastChatShows({ key: "s1", items, unsent: [] }, "s1", true)).toBe(false);
+    expect(lastChatShows({ key: "s2", items, unsent: [] }, "s1", true)).toBe(true);
+    expect(lastChatShows({ key: "s1", items: [], unsent: [] }, "", true)).toBe(false);
+  });
+
+  it("keeps the way to a message that never went out", () => {
+    expect(lastChatShows({ key: "s1", items, unsent }, "s1", true)).toBe(true);
+    expect(lastChatShows({ key: "", items: [], unsent }, "s1", true)).toBe(true);
+  });
+
+  it("remembers what was put away for each REAPER", () => {
+    const saved = () => JSON.parse(localStorage.getItem("reamesh.hiddenChat") ?? "{}");
+    hideChat(1, "s1");
+    hideChat(2, "s2");
+    expect(saved()).toEqual({ 1: "s1", 2: "s2" });
+    unhideChat(1);
+    expect(saved()).toEqual({ 2: "s2" });
+    unhideChat(2);
   });
 });

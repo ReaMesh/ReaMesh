@@ -57,7 +57,16 @@ import { localizeLogEntry, reconnectingText } from "@/lib/log";
 import { shownUnsent, type ChatFrame } from "@/lib/chat";
 import { keepLobbyTyped, lobbyTyped, type LobbyTyped } from "@/lib/lobbyTyped";
 import type { NotesFrame } from "@/lib/notes";
-import { isCopyRefusal, setLastSession, useLastSession, type LastSession } from "@/lib/lastSession";
+import {
+  hideChat,
+  isCalmEnd,
+  lastChatShows,
+  setLastSession,
+  useHiddenChat,
+  useLastSession,
+  wayBack,
+  type LastSession,
+} from "@/lib/lastSession";
 import { REPO_URL, finishStarAsk, starAskDue, useStarAsk } from "@/lib/starAsk";
 import {
   copyDirName,
@@ -1794,7 +1803,8 @@ function lastSessionReason(reason: LogEntry, retry: RetryOutcome): string {
 type RetryOutcome = "back" | "unreachable" | "gone";
 
 /** The session that just ended: why, the way back, and the copy it left. Stays
- *  until it is closed or something new starts. */
+ *  until it is closed or something new starts. The X puts rows away and nothing else:
+ *  first the session with its copy, then its chat, which stays where it is. */
 function LastSessionBlock({
   last,
   canReconnect,
@@ -1804,7 +1814,7 @@ function LastSessionBlock({
   chat,
   onOpenChat,
 }: {
-  /** null: a host who stopped, with only the chat left to look at. */
+  /** null: a host who stopped, or a block put away, with only the chat left. */
   last: LastSession | null;
   canReconnect: boolean;
   lastJoin: ExtState["last_join"];
@@ -1835,20 +1845,23 @@ function LastSessionBlock({
       : lastJoin?.ticket
         ? "unreachable"
         : "gone";
-  // Nothing went wrong when the host ended it, or once it is open again.
-  const calm = last?.reason?.code === "host_ended" || retry === "back";
-  const joinAgain =
-    last && isCopyRefusal(last.reason) && lastJoin
-      ? sessions.some((s) => s.session_id === lastJoin.session_id)
-        ? () => joinAsks.get(lastJoin.session_id)?.()
-        : lastJoin.ticket
-          ? () => offerInvite(lastJoin.ticket)
-          : null
-      : null;
-  const close = () => {
+  // Nothing went wrong when the host ended it or the user went to another project,
+  // or once it is open again.
+  const calm = isCalmEnd(last?.reason ?? null) || retry === "back";
+  const askAgain = !lastJoin
+    ? null
+    : sessions.some((s) => s.session_id === lastJoin.session_id)
+      ? () => joinAsks.get(lastJoin.session_id)?.()
+      : lastJoin.ticket
+        ? () => offerInvite(lastJoin.ticket)
+        : null;
+  const back = last && wayBack(last.reason, canReconnect, !!askAgain);
+  const unsent = !!chat && shownUnsent(chat.unsent, ["say"], true).length > 0;
+  const close = (e: React.MouseEvent) => {
     if (port == null) return;
-    setLastSession(port, null);
-    if (chat) send({ cmd: "chat_close", key: chat.key }, port);
+    if (!last || !chat) focusPast(e.currentTarget.closest("section"));
+    if (last) setLastSession(port, null);
+    else if (chat) hideChat(port, chat.key);
   };
   return (
     <motion.section
@@ -1861,9 +1874,9 @@ function LastSessionBlock({
     >
       <div className="flex flex-col gap-2">
         <SectionLabel
-          // Closed already, but for messages that were never sent: those go one
-          // by one, on the Chat screen.
-          aside={(last || chat?.key) && <SectionClose of={t("lastSession")} onClick={close} />}
+          // Messages that were never sent have no other place: they go one by one,
+          // on the Chat screen.
+          aside={(last || !unsent) && <SectionClose of={t("lastSession")} onClick={close} />}
         >
           {t("lastSession")}
         </SectionLabel>
@@ -1871,16 +1884,21 @@ function LastSessionBlock({
           {last && (
             <div className="flex min-h-[60px] items-center gap-3 py-2.5 pr-2.5 pl-3">
               <div className="min-w-0 flex-1">
-                <p className="truncate text-[14px] leading-5 font-medium">{last.name}</p>
+                <Hint label={last.name} overflowOnly>
+                  <p className="truncate text-[14px] leading-5 font-medium">{last.name}</p>
+                </Hint>
                 {last.reason ? (
                   <p className={cn("text-[12px]", calm ? "text-muted-foreground" : "text-amber-500")}>
-                    {lastSessionReason(last.reason, retry)}
+                    {/* The session itself goes on without them. */}
+                    {last.reason.code === "project_changed" && canReconnect
+                      ? t("lastSessionSwitched")
+                      : lastSessionReason(last.reason, retry)}
                   </p>
                 ) : (
                   <p className="text-[12px] text-muted-foreground">{t("lastSessionLeft")}</p>
                 )}
               </div>
-              {canReconnect && (
+              {back === "reconnect" && (
                 <Button
                   variant="secondary"
                   size="sm"
@@ -1890,12 +1908,13 @@ function LastSessionBlock({
                   {last.reason?.code === "reconnect_failed" ? t("tryAgain") : t("reconnectAction")}
                 </Button>
               )}
-              {joinAgain && (
+              {back === "join" && askAgain && (
                 <Button
                   variant="secondary"
                   size="sm"
                   className="text-[13px]"
-                  onClick={joinAgain}
+                  aria-label={`${t("join")}: ${last.name}`}
+                  onClick={askAgain}
                 >
                   {t("join")}
                 </Button>
@@ -1909,9 +1928,7 @@ function LastSessionBlock({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px]">{t("yourCopy")}</p>
                   <Hint label={linkedDir ?? undefined}>
-                    <p
-                      className="truncate text-[12px] text-muted-foreground"
-                    >
+                    <p className={cn("text-[12px] text-muted-foreground", linkedDir ? "truncate" : "text-pretty")}>
                       {!linkedDir ? t("yourCopyKept") : kept && !saved ? t("keptCopy") : folderName(linkedDir)}
                     </p>
                   </Hint>
@@ -2189,8 +2206,8 @@ export function Lobby({
   const mountedAt = useRef(Date.now()).current;
   const last = useLastSession(port);
   const between = !state.reconnecting;
-  const lastChat =
-    chat && (chat.items.length > 0 || shownUnsent(chat.unsent, ["say"], between).length > 0) ? chat : null;
+  const hiddenChat = useHiddenChat(port);
+  const lastChat = chat && lastChatShows(chat, hiddenChat, between) ? chat : null;
   const lastShown = between && (!!last || !!lastChat);
   const showNotes =
     !!notes &&

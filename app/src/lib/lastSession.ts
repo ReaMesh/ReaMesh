@@ -4,6 +4,7 @@
 // instance. Cleared by a new session or the block's X.
 
 import { useSyncExternalStore } from "react";
+import { shownUnsent, type ChatFrame } from "./chat";
 import type { ExtState, LogEntry } from "./types";
 
 export interface LastSession {
@@ -30,6 +31,22 @@ const RETRY_ENDINGS = new Set([
 /** The core won't take that folder as it is: only the join question can go on. */
 export const isCopyRefusal = (reason: LogEntry | null) =>
   !!reason && COPY_REFUSALS.includes(reason.code);
+
+/** The one way back into that session its row offers, if there is one: straight in, or
+ *  through the join question, which is what a refused folder needs. */
+export function wayBack(
+  reason: LogEntry | null,
+  canReconnect: boolean,
+  canAsk: boolean,
+): "reconnect" | "join" | null {
+  if (isCopyRefusal(reason) && canAsk) return "join";
+  return canReconnect ? "reconnect" : null;
+}
+
+/** An end nobody needs to look into: the host's own farewell, or this user going to
+ *  another project in REAPER. */
+export const isCalmEnd = (reason: LogEntry | null) =>
+  !!reason && ["host_ended", "project_changed"].includes(reason.code);
 
 /** What the extension is doing at first when the host vanishes: retrying, with
  *  no error to read the reason from. It shows when that fails some other way. */
@@ -99,4 +116,63 @@ export function useLastSession(port: number | null): LastSession | null {
     },
     () => (port == null ? null : getLastSession(port)),
   );
+}
+
+// The chat of that session has a row of its own, which can be put away too. The chat
+// itself stays with the extension until the next session, so what is remembered here
+// is only which one not to show: also across a restart of the app, REAPER has it still.
+const HIDDEN_KEY = "reamesh.hiddenChat";
+
+function readHidden(): Record<string, string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "null") as unknown;
+    return v && typeof v === "object" ? (v as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+let hidden = readHidden();
+
+function writeHidden(next: Record<string, string>) {
+  hidden = next;
+  try {
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify(next));
+  } catch {
+    // Without storage it stays away until the app closes.
+  }
+  listeners.forEach((l) => l());
+}
+
+export function hideChat(port: number, key: string) {
+  writeHidden({ ...hidden, [port]: key });
+}
+
+/** In a session again: its chat gets its row back when that ends, also when it is
+ *  the same one. */
+export function unhideChat(port: number) {
+  if (!(port in hidden)) return;
+  const { [port]: _, ...rest } = hidden;
+  writeHidden(rest);
+}
+
+export function useHiddenChat(port: number | null): string {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => (port == null ? "" : (hidden[port] ?? "")),
+  );
+}
+
+/** Whether the last session's chat has something to show. One that was put away comes
+ *  back for a message that never went out: this row is the only way to it. */
+export function lastChatShows(
+  chat: Pick<ChatFrame, "key" | "items" | "unsent">,
+  hiddenKey: string,
+  between: boolean,
+): boolean {
+  if (shownUnsent(chat.unsent, ["say"], between).length > 0) return true;
+  return chat.items.length > 0 && (!hiddenKey || chat.key !== hiddenKey);
 }
