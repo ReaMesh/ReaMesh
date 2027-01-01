@@ -1397,7 +1397,7 @@ void fitToClient() {
 void glue(bool onlyPending = false) {
   if (!g_attached) return;
   fitToClient();
-  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeLayers.empty() && g_notes.empty()) return;
+  if (g_peers.empty() && g_marks.empty() && g_takes.empty() && g_takeLayers.empty() && g_notes.idle()) return;
   const double t = now();
   checkScale();
   const Geo g = readGeo();
@@ -1423,7 +1423,7 @@ void onObserver() {
       g_host.pump();
     }
   }
-  if (g_peers.empty() && g_marks.empty() && g_notes.empty()) return;
+  if (g_peers.empty() && g_marks.empty() && g_notes.idle()) return;
   // Updates stopped: the pointer came to rest, so take the prediction back.
   const double t = now();
   for (auto& [id, p] : g_peers)
@@ -1619,14 +1619,14 @@ struct NoteText {
 };
 
 struct SlipLayers {
-  CALayer* card = nil;  // the paper; everything else is in it
-  CALayer* pill = nil;  // behind the number
+  CALayer* card = nil;   // the paper
+  CALayer* sheet = nil;  // what is on it, cut off where it ends
+  CALayer* pill = nil;   // behind the number
   NoteText text, number, name;
+  NoteText before;  // the words it had before, while they fade
   CAShapeLayer* circle = nil;
   CAShapeLayer* check = nil;
   std::string color;
-  bool shown = false, held = false;
-  CGPoint at = CGPointZero;
 };
 std::map<std::string, SlipLayers> g_slips;  // by note id
 CALayer* g_noteDrop = nil;                  // the item a held note would go to
@@ -1634,6 +1634,7 @@ CGFloat g_noteScale = 0;                    // what they were last drawn for
 bool g_noteOtherButton = false;  // another button went down on the field, or while a note was held
 bool g_reaperDrags = false;      // the left button went down on what is REAPER's
 NSPoint g_notePoint = NSZeroPoint;
+NSTimer* g_noteFrames = nil;  // while one moves by itself
 
 NSColor* noteInk(double alpha) { return [NSColor colorWithSRGBRed:28 / 255.0 green:28 / 255.0 blue:32 / 255.0 alpha:alpha]; }
 
@@ -1729,25 +1730,30 @@ SlipLayers makeSlip() {
   l.check.path = check;
   CGPathRelease(check);
   [l.circle addSublayer:l.check];
-  [l.card addSublayer:l.pill];
-  for (NoteText* t : {&l.text, &l.number, &l.name}) {
+  l.sheet = [CALayer layer];
+  l.sheet.masksToBounds = YES;
+  [l.card addSublayer:l.sheet];
+  [l.sheet addSublayer:l.pill];
+  for (NoteText* t : {&l.before, &l.text, &l.number, &l.name}) {
     t->layer = [CALayer layer];
-    [l.card addSublayer:t->layer];
+    [l.sheet addSublayer:t->layer];
   }
-  [l.card addSublayer:l.circle];
+  [l.sheet addSublayer:l.circle];
   [g_noteRoot addSublayer:l.card];
   return l;
 }
 
-// One slip's layers as this pass has it; `z` counts up from the lowest one.
-void placeSlip(const note_slips::Slip& s, const cursor_overlay::Note& n, int z) {
+// One slip's layers as it looks right now; `z` counts up from the lowest one.
+void placeSlip(const cursor_overlay::NoteLook& k, int z) {
   using note_slips::Form;
+  const note_slips::Slip& s = k.slip;
   auto it = g_slips.find(s.id);
   if (it == g_slips.end()) it = g_slips.emplace(s.id, makeSlip()).first;
   SlipLayers& l = it->second;
-  if (n.color != l.color) {
-    l.color = n.color;
-    NSColor* c = parseColor(n.color);
+  const auto mix = [](double a, double b, double share) { return a + (b - a) * share; };
+  if (k.note.color != l.color) {
+    l.color = k.note.color;
+    NSColor* c = parseColor(l.color);
     const auto paper = [](double v) { return v + (1 - v) * kStyle.notePaper; };
     l.card.backgroundColor = [NSColor colorWithSRGBRed:paper(c.redComponent)
                                                  green:paper(c.greenComponent)
@@ -1755,42 +1761,35 @@ void placeSlip(const note_slips::Slip& s, const cursor_overlay::Note& n, int z) 
                                                  alpha:1].CGColor;
   }
 
-  const CGRect bounds = CGRectMake(0, 0, s.r.w, s.r.h);
-  if (!CGRectEqualToRect(bounds, l.card.bounds) || s.held != l.held) {
-    l.held = s.held;
-    const double r = std::min(kStyle.noteRadius, s.r.h * 0.4);
-    l.card.bounds = bounds;
-    l.card.cornerRadius = r;
-    // It hangs from an edge: only the lower corners are round.
-    l.card.maskedCorners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner |
-                           (s.held ? kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner : 0);
-    l.card.shadowRadius = s.held ? kStyle.noteHeldShadowRadius : kStyle.noteShadowRadius;
-    l.card.shadowOffset = CGSizeMake(0, s.held ? kStyle.noteHeldShadowOffsetY : kStyle.noteShadowOffsetY);
+  const CGRect bounds = CGRectMake(0, 0, k.r.w, k.r.h);
+  const double r = std::min({kStyle.noteRadius, k.r.h * 0.4, k.r.w * 0.4});
+  // It hangs from an edge: only the lower corners are round.
+  const CACornerMask corners = kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner |
+                               (s.held ? kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner : 0);
+  if (!CGRectEqualToRect(bounds, l.card.bounds) || corners != l.card.maskedCorners) {
+    l.card.bounds = l.sheet.frame = bounds;
+    l.card.cornerRadius = l.sheet.cornerRadius = r;
+    l.card.maskedCorners = l.sheet.maskedCorners = corners;
     CGPathRef edge = CGPathCreateWithRoundedRect(bounds, r, r, nullptr);
     l.card.shadowPath = edge;
     CGPathRelease(edge);
   }
-  l.card.opacity = s.held ? kStyle.noteHeld : 1;
+  l.card.shadowRadius = mix(kStyle.noteShadowRadius, kStyle.noteHeldShadowRadius, k.lift);
+  l.card.shadowOffset = CGSizeMake(0, mix(kStyle.noteShadowOffsetY, kStyle.noteHeldShadowOffsetY, k.lift));
+  l.card.opacity = k.alpha * mix(1, kStyle.noteHeld, k.lift);
   l.card.zPosition = z;
-
   // A held one above the arrange already hangs from the ruler.
-  const CGPoint at = CGPointMake(toPixel(s.r.x), toPixel(s.held && g_notePoint.y < 0 ? 0 : s.r.y));
-  if (l.shown && !g_reduceMotion && g_noteSprings.count(n.item) && !samePoint(at, l.at))
-    springTo(l.card, l.at, at, kStyle.springStiffness);
-  else if (l.shown)
-    l.card.position = at;
-  else
-    snapTo(l.card, at);
-  l.at = at;
-  l.shown = true;
+  l.card.position = CGPointMake(toPixel(k.r.x), toPixel(s.held && g_notePoint.y < 0 ? 0 : k.r.y));
   l.card.hidden = NO;
 
   // The field shows the text of the one that is edited.
   setNoteText(l.text, s.form == Form::Edit ? "" : s.text, noteTextFont(), s.textBox, s.r);
-  const double words = g_notes.pale(s.id) ? kStyle.notePending : 1;
-  l.text.layer.opacity = s.filled ? kStyle.noteTicked : words;
-  l.name.layer.opacity = l.number.layer.opacity = words;
-  setNoteText(l.name, s.nameBox.w > 0 ? n.name : "", noteNameFont(), s.nameBox, s.r);
+  const double words = mix(1, kStyle.notePending, k.pale);
+  l.text.layer.opacity = mix(words, kStyle.noteTicked, k.tick);
+  l.number.layer.opacity = words;
+  setNoteText(l.before, k.was > 0 ? k.before.text : "", noteTextFont(), k.before.textBox, k.before.r);
+  l.before.layer.opacity = k.was * words;
+
   note_slips::Rect number = s.numberBox;
   if (s.form == Form::Flap && !s.number.empty()) {
     // The flap is the number's box: in its middle.
@@ -1808,13 +1807,20 @@ void placeSlip(const note_slips::Slip& s, const cursor_overlay::Note& n, int z) 
     l.pill.frame = CGRectInset(l.number.layer.frame, -note_slips::kNumberGap / 1.5, 0);
     l.pill.cornerRadius = number.h / 2;
   }
-  l.circle.hidden = s.circle.w <= 0;
-  if (!l.circle.hidden) {
-    l.circle.frame = CGRectMake(s.circle.x - s.r.x, s.circle.y - s.r.y, s.circle.w, s.circle.h);
+
+  const note_slips::Slip& o = k.opened;
+  const bool foot = k.foot > 0 && o.circle.w > 0;
+  setNoteText(l.name, foot && o.nameBox.w > 0 ? k.note.name : "", noteNameFont(), o.nameBox, o.r);
+  l.name.layer.opacity = k.foot * words;
+  l.circle.hidden = !foot;
+  if (foot) {
+    l.circle.frame = CGRectMake(o.circle.x - o.r.x, o.circle.y - o.r.y, o.circle.w, o.circle.h);
     l.circle.contentsScale = l.check.contentsScale = g_scale;
-    l.circle.strokeColor = noteInk(s.filled ? 1 : 0.5).CGColor;
-    l.circle.fillColor = s.filled ? noteInk(1).CGColor : nil;
-    l.check.hidden = !s.filled;
+    l.circle.opacity = k.foot;
+    l.circle.strokeColor = noteInk(mix(0.5, 1, k.tick)).CGColor;
+    l.circle.fillColor = noteInk(k.tick).CGColor;
+    l.check.hidden = k.tick <= 0;
+    l.check.strokeEnd = k.tick;
   }
 }
 
@@ -1911,7 +1917,7 @@ void clearNotes();
 // the paper with it when nothing was written on the only one.
 void syncField() {
   if (g_fieldNote != g_notes.board.editing()) closeField();
-  if (g_notes.empty() && !g_slips.empty()) clearNotes();
+  if (g_notes.idle() && !g_slips.empty()) clearNotes();
 }
 
 // Opens the field if it isn't, and keeps it on its slip.
@@ -1950,7 +1956,19 @@ bool noteOutline(const std::string& item, note_slips::Rect* r) {
   return false;
 }
 
+// Runs the loop as often as the screen can show it: nothing else may happen
+// while a slip is on its way.
+void setNoteFrames(bool on) {
+  if (on == (g_noteFrames != nil)) return;
+  [g_noteFrames invalidate];
+  g_noteFrames = nil;
+  if (!on) return;
+  g_noteFrames = [NSTimer timerWithTimeInterval:1.0 / 120 repeats:YES block:^(NSTimer*) {}];
+  [NSRunLoop.mainRunLoop addTimer:g_noteFrames forMode:NSRunLoopCommonModes];
+}
+
 void dropNotes() {
+  setNoteFrames(false);
   for (auto& [id, l] : g_slips) [l.card removeFromSuperlayer];
   g_slips.clear();
   g_noteDrop.hidden = YES;
@@ -1976,42 +1994,42 @@ void clearNotes() {
   setNoteTop(0);
 }
 
-// Every note to where its item is now, at most 120 times a second. In between
-// a few comparisons.
+// Every note to where its item is now, at most 120 times a second, and twice as
+// often while one moves by itself. In between a few comparisons.
 void layoutNotes(const Geo& g, double t, bool viewMoved) {
-  if (g_notes.empty()) return;
+  if (g_notes.idle()) return;
   g_notes.tick(t);
   g_notes.deliver(g_host);
   syncField();
-  if (!g.ok || (t - g_notesLaidAt < 1.0 / 120 && g_noteSprings.empty())) return;
+  const bool moving = g_notes.moving();
+  if (!g.ok) return setNoteFrames(false);
+  if (t - g_notesLaidAt < 1.0 / (moving ? 240 : 120) && g_noteSprings.empty()) return;
   // While REAPER drags an item it moves without any other sign of it.
   if (g_reaperDrags) g_reaperDrags = cursor_overlay::mouseHeld();
-  if (!viewMoved && !g_notesMoved && !g_reaperDrags && g_noteSprings.empty() && !g_notes.dirty()) return;
+  if (!viewMoved && !g_notesMoved && !g_reaperDrags && !moving && g_noteSprings.empty() && !g_notes.dirty()) return;
   g_notesLaidAt = t;
   g_notesMoved = false;
 
   static const note_slips::Measure measure = measureNote;
   static const cursor_overlay::NoteStage::Outline outline = noteOutline;
-  const auto& slips = g_notes.pass(g_host, g.t0, g.spp, {g.W, g.H, cursor_overlay::pixelScale()}, measure, outline);
-  if (!g_notes.changed() && g_noteSprings.empty() && g_scale == g_noteScale) return;
+  g_notes.pass(g_host, g.t0, g.spp, {g.W, g.H, cursor_overlay::pixelScale()}, measure, outline);
+  if (!g_notes.changed() && !moving && g_noteSprings.empty() && g_scale == g_noteScale) return;
   g_noteScale = g_scale;
+  const auto& looks = g_notes.looks(t, !viewMoved && !g_reaperDrags, g_reduceMotion, g_noteSprings, true);
   [CATransaction begin];
   [CATransaction setDisableActions:YES];
   std::set<std::string> seen;
   int z = 0;
-  for (const note_slips::Slip& s : slips) {
-    const cursor_overlay::Note* n = g_notes.find(s.id);
-    if (!n) continue;
-    seen.insert(s.id);
-    placeSlip(s, *n, z++);
-    if (s.form == note_slips::Form::Edit) placeField(s);
+  for (const cursor_overlay::NoteLook* k : looks) {
+    seen.insert(k->slip.id);
+    placeSlip(*k, z++);
+    if (k->slip.id == g_notes.board.editing()) placeField(k->slip);
   }
   for (auto i = g_slips.begin(); i != g_slips.end();) {
     if (seen.count(i->first)) {
       ++i;
     } else if (g_notes.find(i->first)) {  // out of view: its pictures are kept
       i->second.card.hidden = YES;
-      i->second.shown = false;
       ++i;
     } else {
       [i->second.card removeFromSuperlayer];
@@ -2022,6 +2040,8 @@ void layoutNotes(const Geo& g, double t, bool viewMoved) {
   [CATransaction commit];
   g_noteSprings.clear();
   setNoteTop(g_notes.topRow());
+  setNoteFrames(g_notes.moving());
+  if (g_notes.idle()) clearNotes();
 }
 
 // ---------- the mouse on notes ----------
@@ -2660,7 +2680,7 @@ void setNotes(const std::vector<Note>& notes, bool show) {
   if (!g_attached) return;
   @autoreleasepool {
     g_notes.set(notes, show);
-    if (g_notes.empty()) clearNotes();
+    if (g_notes.idle()) clearNotes();
     if (g_notes.empty() || g_noteView) return;
     ReaMeshCursorView* v = [[ReaMeshCursorView alloc] initWithFrame:g_view.frame];
     CALayer* root = [CALayer layer];
@@ -2715,6 +2735,8 @@ void settleNotes() {
 }
 
 bool noteInUse() { return g_notes.board.inUse(); }
+
+bool notesMoving() { return g_attached && g_notes.unsettled(); }
 
 NoteSupport noteSupport() { return {g_attached, g_attached}; }
 

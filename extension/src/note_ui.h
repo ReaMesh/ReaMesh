@@ -46,6 +46,9 @@ static std::optional<NoteHeld> g_noteHeld;
 static bool g_noteHolding = false;  // the field is closed for that
 // The layer has the notes as they are; false = hand them over again.
 static bool g_notesFed = false;
+// The table that had no sticky to show while the layer was down: those that come
+// then are new, unlike the ones a project is opened with.
+static std::string g_notesNoneIn;
 // What the layer can do with stickies here, known once it has been up.
 static cursor_overlay::NoteSupport g_noteSupport;
 static bool g_noteSupportKnown = false;
@@ -174,7 +177,9 @@ static void feedNotes() {
 
 // Puts the layer up if it isn't, with the notes as they are now.
 static bool noteLayer() {
-  const bool on = cursorAttach();
+  const bool up = g_cursorAttached, on = cursorAttach();
+  if (on && !up && !g_notesNoneIn.empty() && g_notesNoneIn == g_notes.key) cursor_overlay::setNotes({}, true);
+  g_notesNoneIn.clear();
   if (on) feedNotes();
   g_noteSupport = on ? cursor_overlay::noteSupport() : cursor_overlay::NoteSupport{};
   g_noteSupportKnown = true;
@@ -312,7 +317,10 @@ static void noteUiTick() {
   seeNoteEdit();
   resumeNote();
   if (!inSession() && !noteLayerWanted()) {
-    cursorStop();
+    g_notesNoneIn = g_notes.key;
+    feedNotes();
+    if (cursor_overlay::notesMoving()) cursor_overlay::tick();  // the last one is still going
+    else cursorStop();
     return;
   }
   noteLayer();

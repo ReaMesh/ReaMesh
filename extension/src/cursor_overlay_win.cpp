@@ -1984,7 +1984,7 @@ ComPtr<IDWriteTextLayout> noteLines(std::wstring text, double width, bool smallF
 // one hangs from nothing.
 ComPtr<ID2D1PathGeometry> noteShape(double width, double height, bool held) {
   const float w = static_cast<float>(width), h = static_cast<float>(height);
-  const float r = static_cast<float>(std::min(kStyle.noteRadius, height * 0.4)), top = held ? r : 0;
+  const float r = static_cast<float>(std::min({kStyle.noteRadius, height * 0.4, width * 0.4})), top = held ? r : 0;
   ComPtr<ID2D1PathGeometry> g;
   ComPtr<ID2D1GeometrySink> s;
   if (!g_d2dFactory || FAILED(g_d2dFactory->CreatePathGeometry(&g)) || FAILED(g->Open(&s))) return nullptr;
@@ -2006,14 +2006,17 @@ ComPtr<ID2D1PathGeometry> noteShape(double width, double height, bool held) {
   return g;
 }
 
+double mix(double a, double b, double share) { return a + (b - a) * share; }
+
 // A slip's paper, `w` x `h` DIP, and what is on it.
-void paintNote(ID2D1DeviceContext* dc, const note_slips::Slip& s, const cursor_overlay::Note& note, double w, double h) {
+void paintNote(ID2D1DeviceContext* dc, const cursor_overlay::NoteLook& k, double w, double h) {
   using note_slips::Form;
-  const auto onPaper = [&](const note_slips::Rect& b) {
-    return Box{(b.x - s.r.x) / g_scale, (b.y - s.r.y) / g_scale, b.w / g_scale, b.h / g_scale};
+  const note_slips::Slip& s = k.slip;
+  const auto onPaper = [](const note_slips::Slip& of, const note_slips::Rect& b) {
+    return Box{(b.x - of.r.x) / g_scale, (b.y - of.r.y) / g_scale, b.w / g_scale, b.h / g_scale};
   };
   const auto ink = [&](double alpha) { return brush(dc, rgba(kNoteInk, alpha)); };
-  const double words = g_notes.pale(s.id) ? kStyle.notePending : 1;
+  const double words = mix(1, kStyle.notePending, k.pale);
   const auto write = [&](const ComPtr<IDWriteTextLayout>& l, double x, double y, const ComPtr<ID2D1SolidColorBrush>& b) {
     if (l && b)
       dc->DrawTextLayout(D2D1::Point2F(static_cast<float>(x), static_cast<float>(y)), l.Get(), b.Get(),
@@ -2022,17 +2025,27 @@ void paintNote(ID2D1DeviceContext* dc, const note_slips::Slip& s, const cursor_o
   const bool flap = s.form == Form::Flap;
   const ComPtr<ID2D1PathGeometry> shape = noteShape(w, h, s.held);
   if (!shape) return;
-  drawShadow(dc, shape.Get(), kStyle.noteShadowOpacity, s.held ? kStyle.noteHeldShadowRadius : kStyle.noteShadowRadius,
-             s.held ? kStyle.noteHeldShadowOffsetY : kStyle.noteShadowOffsetY);
-  dc->FillGeometry(shape.Get(), brush(dc, rgba(paperOf(note.color))).Get());
+  drawShadow(dc, shape.Get(), kStyle.noteShadowOpacity, mix(kStyle.noteShadowRadius, kStyle.noteHeldShadowRadius, k.lift),
+             mix(kStyle.noteShadowOffsetY, kStyle.noteHeldShadowOffsetY, k.lift));
+  dc->FillGeometry(shape.Get(), brush(dc, rgba(paperOf(k.note.color))).Get());
+  // On its way it is smaller than what will be on it.
+  dc->PushAxisAlignedClip(D2D1::RectF(0, 0, static_cast<float>(w), static_cast<float>(h)), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+
+  const auto text = [&](const note_slips::Slip& of, double alpha) {
+    const Box b = onPaper(of, of.textBox);
+    write(noteLines(widen(of.text), of.wrap / g_scale, false, of.lines), b.x, b.y, ink(alpha));
+  };
+  if (k.was > 0) text(k.before, k.was * words);
+  // The field shows the text of the one being written.
+  if (!flap && s.form != Form::Edit) text(s, mix(words, kStyle.noteTicked, k.tick));
 
   if (!s.number.empty()) {
     const ComPtr<IDWriteTextLayout> number = noteLayout(widen(s.number), 0, true);
     DWRITE_TEXT_METRICS m{};
     if (number && flap && SUCCEEDED(number->GetMetrics(&m))) {
-      write(number, (w - m.width) / 2, (h - note_slips::kLine) / 2, ink(words));
+      write(number, (s.r.w / g_scale - m.width) / 2, (s.r.h / g_scale - note_slips::kLine) / 2, ink(words));
     } else if (number) {
-      const Box b = onPaper(s.numberBox);
+      const Box b = onPaper(s, s.numberBox);
       const double side = note_slips::kNumberGap / 1.5;
       const D2D1_RECT_F pill = D2D1::RectF(static_cast<float>(b.x - side), static_cast<float>(b.y),
                                            static_cast<float>(b.x + b.w + side), static_cast<float>(b.y + b.h));
@@ -2041,46 +2054,50 @@ void paintNote(ID2D1DeviceContext* dc, const note_slips::Slip& s, const cursor_o
       write(number, b.x, b.y, ink(words));
     }
   }
-  // The field shows the text of the one being written.
-  if (flap || s.form == Form::Edit) return;
 
-  const Box text = onPaper(s.textBox);
-  write(noteLines(widen(s.text), s.wrap / g_scale, false, s.lines), text.x, text.y, ink(s.filled ? kStyle.noteTicked : words));
-  if (s.form != Form::Open) return;
-
-  const Box name = onPaper(s.nameBox), circle = onPaper(s.circle);
-  write(noteLines(widen(note.name), name.w, true, 1), name.x, name.y, ink(kStyle.noteFoot * words));
-  const auto at = [&](double x, double y) {
-    return D2D1::Point2F(static_cast<float>(circle.x + x * circle.w), static_cast<float>(circle.y + y * circle.h));
-  };
-  const auto disc = [&](double radius) {
-    return D2D1::Ellipse(at(0.5, 0.5), static_cast<float>(radius), static_cast<float>(radius));
-  };
-  if (!s.filled) {
-    dc->DrawEllipse(disc((circle.w - kStyle.noteCircleLine) / 2), ink(0.5).Get(), static_cast<float>(kStyle.noteCircleLine));
-    return;
+  if (k.foot > 0 && k.opened.circle.w > 0) {
+    const Box name = onPaper(k.opened, k.opened.nameBox), circle = onPaper(k.opened, k.opened.circle);
+    write(noteLines(widen(k.note.name), name.w, true, 1), name.x, name.y, ink(kStyle.noteFoot * words * k.foot));
+    const auto at = [&](double x, double y) {
+      return D2D1::Point2F(static_cast<float>(circle.x + x * circle.w), static_cast<float>(circle.y + y * circle.h));
+    };
+    const auto disc = [&](double radius) {
+      return D2D1::Ellipse(at(0.5, 0.5), static_cast<float>(radius), static_cast<float>(radius));
+    };
+    if (k.tick < 1)
+      dc->DrawEllipse(disc((circle.w - kStyle.noteCircleLine) / 2), ink(0.5 * k.foot).Get(), static_cast<float>(kStyle.noteCircleLine));
+    if (k.tick > 0) {
+      dc->FillEllipse(disc(circle.w / 2), ink(k.tick * k.foot).Get());
+      const ComPtr<ID2D1SolidColorBrush> white = brush(dc, D2D1::ColorF(1, 1, 1, static_cast<float>(k.foot)));
+      const auto line = [&](double x, double y, double toX, double toY, double share) {
+        if (share > 0)
+          dc->DrawLine(at(x, y), at(mix(x, toX, share), mix(y, toY, share)), white.Get(),
+                       static_cast<float>(kStyle.noteCheckLine), roundJoin());
+      };
+      // The short stroke is a third of the way.
+      line(0.29, 0.53, 0.44, 0.68, std::min(k.tick * 3, 1.0));
+      line(0.44, 0.68, 0.72, 0.35, (k.tick * 3 - 1) / 2);
+    }
   }
-  dc->FillEllipse(disc(circle.w / 2), ink(1).Get());
-  const ComPtr<ID2D1SolidColorBrush> white = brush(dc, D2D1::ColorF(1, 1, 1, 1));
-  dc->DrawLine(at(0.29, 0.53), at(0.44, 0.68), white.Get(), static_cast<float>(kStyle.noteCheckLine), roundJoin());
-  dc->DrawLine(at(0.44, 0.68), at(0.72, 0.35), white.Get(), static_cast<float>(kStyle.noteCheckLine), roundJoin());
+  dc->PopAxisAlignedClip();
 }
 
 // `r` is where the paper goes, in whole pixels.
-void drawNote(Node& n, const note_slips::Slip& s, const cursor_overlay::Note& note, const Box& r) {
+void drawNote(Node& n, const cursor_overlay::NoteLook& k, const Box& r) {
   using note_slips::Form;
-  char key[96];
-  snprintf(key, sizeof key, "note%d|%.0fx%.0f|%.2f|%d|%d%d%d|", static_cast<int>(s.form), r.w, r.h, s.wrap, s.lines,
-           s.filled ? 1 : 0, s.held ? 1 : 0, g_notes.pale(s.id) ? 1 : 0);
-  const std::string look = key + note.color + '|' + s.number + '|' + (s.form == Form::Open ? note.name : "") + '|' +
+  const note_slips::Slip& s = k.slip;
+  char key[160];
+  snprintf(key, sizeof key, "note%d|%.0fx%.0f|%.2f|%d|%d|%.3f|%.3f|%.3f|%.3f|%.3f|", static_cast<int>(s.form), r.w, r.h, s.wrap,
+           s.lines, s.held ? 1 : 0, k.tick, k.lift, k.pale, k.foot, k.was);
+  const std::string look = key + k.note.color + '|' + s.number + '|' + (k.foot > 0 ? k.note.name : "") + '|' +
                            (s.form == Form::Edit ? "" : s.text) + scaleKey();
   if (n.look == look) return;
   const double w = r.w / g_scale, h = r.h / g_scale;
-  const double shadow = s.held ? kStyle.noteHeldShadowRadius * 1.5 + kStyle.noteHeldShadowOffsetY
-                               : kStyle.noteShadowRadius * 1.5 + kStyle.noteShadowOffsetY;
+  const double shadow = mix(kStyle.noteShadowRadius, kStyle.noteHeldShadowRadius, k.lift) * 1.5 +
+                        mix(kStyle.noteShadowOffsetY, kStyle.noteHeldShadowOffsetY, k.lift);
   ID2D1DeviceContext* dc = beginDraw(n, w, h, shadow);
   if (!dc) return;
-  paintNote(dc, s, note, w, h);
+  paintNote(dc, k, w, h);
   endDraw(n, dc);
   n.look = look;
 }
@@ -2432,40 +2449,39 @@ void layoutDrop(const Geo& g) {
   setPos(g_noteDrop, {c.x, c.y});
 }
 
-// Every note to where its item is now, at most 120 times a second unless
-// `atOnce`. In between a few comparisons.
+// Every note to where its item is now, or on its way there, at most 120 times a
+// second unless `atOnce`. In between a few comparisons.
 void layoutNotes(const Geo& g, double t, bool moved, bool atOnce) {
   static double last = 0;
   if (moved) g_notesMoved = true;
   // While REAPER drags an item it moves without any other sign of it.
   if (g_reaperDrags) g_reaperDrags = cursor_overlay::mouseHeld();
-  if (!g_notesMoved && !g_reaperDrags && g_noteSprings.empty() && !g_notes.dirty()) return;
+  const bool moving = g_notes.moving();
+  if (!g_notesMoved && !g_reaperDrags && !moving && g_noteSprings.empty() && !g_notes.dirty()) return;
   if (!atOnce && t - last < 1.0 / 120) return;
   last = t;
   g_notesMoved = false;
 
-  const auto& slips = g_notes.pass(g_host, g.t0, g.spp, {g.W, g.H, g_scale}, measureNote, noteOutline);
+  g_notes.pass(g_host, g.t0, g.spp, {g.W, g.H, g_scale}, measureNote, noteOutline);
   // What is below a held one can move away.
-  if (!g_notes.changed() && g_notesDrawn && g_notes.board.held().empty() && g_noteSprings.empty()) return;
+  if (!g_notes.changed() && !moving && g_notesDrawn && g_notes.board.held().empty() && g_noteSprings.empty()) return;
+  // The field is a popup and can't come along with a slip that moves.
+  const auto& looks = g_notes.looks(t, !moved && !g_reaperDrags, g_reduceMotion, g_noteSprings, false);
   std::vector<std::string> order;
-  for (const note_slips::Slip& s : slips) {
-    const cursor_overlay::Note* note = g_notes.find(s.id);
-    if (!note) continue;
+  for (const cursor_overlay::NoteLook* k : looks) {
+    const note_slips::Slip& s = k->slip;
     order.push_back(s.id);
     Node& n = g_slips[s.id];
     if (!n) n = makeNode(g_noteV.Get());
-    const bool written = s.form == note_slips::Form::Edit;
-    Box r = written ? placeField(s, g) : Box{std::round(s.r.x), std::round(s.r.y), std::round(s.r.w), std::round(s.r.h)};
+    Box r{std::round(k->r.x), std::round(k->r.y), std::round(k->r.w), std::round(k->r.h)};
+    if (s.id == g_notes.board.editing()) r = placeField(s, g);
     // A held one above the arrange already hangs from the ruler.
     if (s.held && g_notePoint.y < 0) r.y = 0;
-    drawNote(n, s, *note, r);
-    const double opacity = s.held ? kStyle.noteHeld : 1;
+    const bool seen = r.w >= 1 && r.h >= 1;
+    if (seen) drawNote(n, *k, r);
+    const double opacity = seen ? k->alpha * mix(1, kStyle.noteHeld, k->lift) : 0;
     if (n.op.last() != opacity) setOpacityNow(n, opacity);
-    // The field's popup can't spring along.
-    if (written) snapTo(n, {r.x, r.y});
-    else if (n.placed && !g_reduceMotion && g_noteSprings.count(note->item))
-      springTo(n, {n.ox, n.oy}, {r.x, r.y}, kStyle.springStiffness);
-    else setPos(n, {r.x, r.y});
+    setPos(n, {r.x, r.y});
   }
   g_noteSprings.clear();
   if (order != g_slipOrder) {
@@ -3225,6 +3241,8 @@ void endNote(bool keep) { leaveField(keep, false); }
 void settleNotes() { g_notes.settle(g_host, now()); }
 
 bool noteInUse() { return g_notes.board.inUse(); }
+
+bool notesMoving() { return g_attached && g_notes.unsettled(); }
 
 NoteSupport noteSupport() { return {g_attached, g_attached}; }
 

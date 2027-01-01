@@ -1,18 +1,21 @@
 // What the platform layers share about the stickies besides their layout
 // (note_slips.h): which notes there are, where their items are drawn right now
-// and what is being typed. A layer keeps one NoteStage, asks it for the slips
-// in every pass, draws them, and keeps a text field on the slip that is edited.
+// and what is being typed. A layer keeps one NoteStage, asks it in every pass for
+// the slips and then for their looks (note_motion.h), draws those, and keeps a
+// text field on the slip that is edited.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "cursor_overlay.h"
+#include "note_motion.h"
 #include "note_slips.h"
 
 namespace cursor_overlay {
@@ -39,6 +42,7 @@ class NoteStage {
     notes_ = std::move(notes);
     show_ = show;
     dirty_ = true;
+    if (notes_.empty()) motion_.start();
   }
 
   // Call it in every pass of the loop.
@@ -62,6 +66,8 @@ class NoteStage {
   }
 
   bool empty() const { return notes_.empty(); }
+  // No note, and none still going off the screen.
+  bool idle() const { return notes_.empty() && motion_.empty(); }
   bool dirty() const { return dirty_ || board.dirty(); }
 
   const Note* find(const std::string& id) const {
@@ -78,6 +84,9 @@ class NoteStage {
   const std::vector<note_slips::Slip>& pass(const Host& host, double t0, double spp, const note_slips::View& size,
                                             const note_slips::Measure& measure, const Outline& outline) {
     changed_ = dirty();
+    swayed_ = t0 != t0_ || spp != spp_ || size.w != view_.w || size.h != view_.h;
+    t0_ = t0;
+    spp_ = spp;
     if (!changed_ && !show_ && !board.inUse()) return board.slips();
     before_.swap(spots_);
     spots_.clear();
@@ -114,6 +123,29 @@ class NoteStage {
     return board.layout(spots_, view, measure);
   }
   bool changed() const { return changed_; }
+
+  // What to draw after pass(), bottom to top, and whether that goes on changing
+  // by itself. `still`: nothing in the view is being moved, as far as the layer
+  // knows. `sprung`: items whose outline has just jumped. `rides`: the text
+  // field can move and fade with its paper.
+  const std::vector<const NoteLook*>& looks(double now, bool still, bool calm, const std::set<std::string>& sprung, bool rides) {
+    NoteMotion::Pass p;
+    p.now = now;
+    p.t0 = t0_;
+    p.spp = spp_;
+    p.still = still && !swayed_;
+    p.calm = calm;
+    p.rides = rides;
+    for (const Note& n : notes_) {
+      if (show_ && !board.sent(n.id)) p.here.insert(n.id);
+      if (!sprung.empty() && sprung.count(n.item)) p.pushed.insert(n.id);
+    }
+    return motion_.step(board.slips(), p, [&](const std::string& id) { return find(id); },
+                        [&](const std::string& id) { return pale(id); });
+  }
+  bool moving() const { return motion_.moving(); }
+  // Whether the screen doesn't show yet what it will: news, or a slip on its way.
+  bool unsettled() const { return !idle() && (dirty() || moving()); }
 
   // The height kept for free notes at the ruler, in arrange units: the pills at
   // the top edge sit below it. The same whatever the notes look like right now
@@ -204,8 +236,11 @@ class NoteStage {
   std::map<std::string, Wait> waits_;
   std::string draft_;
   note_slips::View view_;
+  NoteMotion motion_;
+  double t0_ = 0, spp_ = 1;  // the axis of the last pass
   bool show_ = true;
   bool dirty_ = false, changed_ = false;
+  bool swayed_ = false;  // the view isn't where it was in the pass before
 };
 
 }  // namespace cursor_overlay

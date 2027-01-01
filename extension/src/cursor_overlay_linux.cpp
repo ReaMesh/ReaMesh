@@ -2442,7 +2442,7 @@ void drawNoteText(cairo_t* cr, const std::string& text, const NoteFont& f, doubl
 // The paper: it hangs from an edge, so only its lower corners are round. A
 // held one hangs from nothing.
 void paperPath(cairo_t* cr, double w, double h, bool held) {
-  const double r = std::min(kStyle.noteRadius, h * 0.4);
+  const double r = std::min({kStyle.noteRadius, h * 0.4, w * 0.4});
   if (held) return roundedRect(cr, 0, 0, w, h, r);
   A.cairo_new_sub_path(cr);
   A.cairo_move_to(cr, 0, 0);
@@ -2452,45 +2452,55 @@ void paperPath(cairo_t* cr, double w, double h, bool held) {
   A.cairo_close_path(cr);
 }
 
-void drawSlip(Node n, const note_slips::Slip& s, const cursor_overlay::Note& note) {
+double mix(double a, double b, double share) { return a + (b - a) * share; }
+
+// `wPx` x `hPx`: the paper, in whole pixels.
+void drawSlip(Node n, const cursor_overlay::NoteLook& k, double wPx, double hPx) {
   using note_slips::Form;
   if (!n) return;
-  const double wPx = std::round(s.r.w * g_d), hPx = std::round(s.r.h * g_d);
+  const note_slips::Slip &s = k.slip, &o = k.opened;
   // The field shows the text of the one that is edited.
   const std::string text = s.form == Form::Edit ? "" : s.text;
-  const std::string name = s.nameBox.w > 0 ? note.name : "";
-  const bool pale = g_notes.pale(s.id);
-  const double words = pale ? kStyle.notePending : 1;
-  char key[96];
-  snprintf(key, sizeof key, "slip%d|%.0fx%.0f|%.3f|%d|%d%d%d|", static_cast<int>(s.form), wPx, hPx, s.wrap, s.lines,
-           s.filled ? 1 : 0, s.held ? 1 : 0, pale ? 1 : 0);
-  const std::string look = key + note.color + "|" + s.number + "|" + name + "\n" + text + scaleKey();
+  const bool footed = k.foot > 0 && o.circle.w > 0;
+  const std::string name = footed && o.nameBox.w > 0 ? k.note.name : "";
+  const double words = mix(1, kStyle.notePending, k.pale);
+  char key[160];
+  snprintf(key, sizeof key, "slip%d|%.0fx%.0f|%.3f|%d|%d|%.3f|%.3f|%.3f|%.3f|%.3f|", static_cast<int>(s.form), wPx, hPx, s.wrap,
+           s.lines, s.held ? 1 : 0, k.tick, k.lift, k.pale, k.foot, k.was);
+  const std::string look = key + k.note.color + "|" + s.number + "|" + name + "\n" + text + scaleKey();
   if (n->look == look) return;
   const double w = wPx / g_scale, h = hPx / g_scale;
-  const double blur = s.held ? kStyle.noteHeldShadowRadius : kStyle.noteShadowRadius;
-  const double down = s.held ? kStyle.noteHeldShadowOffsetY : kStyle.noteShadowOffsetY;
+  const double blur = mix(kStyle.noteShadowRadius, kStyle.noteHeldShadowRadius, k.lift);
+  const double down = mix(kStyle.noteShadowOffsetY, kStyle.noteHeldShadowOffsetY, k.lift);
   cairo_t* cr = beginDraw(n, w, h, 1.5 * blur + down);
   if (!cr) return;
   const auto paper = [&](cairo_t* c) { paperPath(c, w, h, s.held); };
   drawShadow(n, cr, paper, kStyle.noteShadowOpacity, blur, down);
   A.cairo_new_path(cr);
   paper(cr);
-  const Rgb c = parseColor(note.color);
+  const Rgb c = parseColor(k.note.color);
   const auto light = [](double v) { return v + (1 - v) * kStyle.notePaper; };
   A.cairo_set_source_rgba(cr, light(c.r), light(c.g), light(c.b), 1);
   A.cairo_fill(cr);
+  // On its way it is smaller than what will be on it.
+  A.cairo_save(cr);
+  A.cairo_new_path(cr);
+  paper(cr);
+  A.cairo_clip(cr);
 
-  // Where a part of the slip is on its paper, in DIP.
-  const auto on = [&](const note_slips::Rect& r) {
-    return note_slips::Rect{(r.x - s.r.x) / g_ui, (r.y - s.r.y) / g_ui, r.w / g_ui, r.h / g_ui};
+  // Where a part of a slip is on its paper, in DIP.
+  const auto on = [](const note_slips::Slip& of, const note_slips::Rect& r) {
+    return note_slips::Rect{(r.x - of.r.x) / g_ui, (r.y - of.r.y) / g_ui, r.w / g_ui, r.h / g_ui};
   };
-  drawNoteText(cr, text, kNoteText, s.filled ? kStyle.noteTicked : words, on(s.textBox), s.wrap / g_ui, s.lines);
+  if (k.was > 0)
+    drawNoteText(cr, k.before.text, kNoteText, k.was * words, on(k.before, k.before.textBox), k.before.wrap / g_ui, k.before.lines);
+  drawNoteText(cr, text, kNoteText, mix(words, kStyle.noteTicked, k.tick), on(s, s.textBox), s.wrap / g_ui, s.lines);
   if (!s.number.empty()) {
-    note_slips::Rect r = on(s.numberBox);
+    note_slips::Rect r = on(s, s.numberBox);
     if (s.form == Form::Flap) {
       // The flap is the number's box: in its middle.
       const double wide = measureNote(s.number, 0, true).w / g_ui;
-      r = {(w - wide) / 2, (h - note_slips::kLine) / 2, std::ceil(wide), note_slips::kLine};
+      r = {(r.w - wide) / 2, (r.h - note_slips::kLine) / 2, std::ceil(wide), note_slips::kLine};
     } else {
       const double out = note_slips::kNumberGap / 1.5;
       roundedRect(cr, r.x - out, r.y, r.x + r.w + out, r.y + r.h, r.h / 2);
@@ -2499,28 +2509,38 @@ void drawSlip(Node n, const note_slips::Slip& s, const cursor_overlay::Note& not
     }
     drawNoteText(cr, s.number, kNoteSmall, words, r, 0, 1);
   }
-  const note_slips::Rect foot = on(s.nameBox);
-  drawNoteText(cr, name, kNoteSmall, kStyle.noteFoot * words, foot, foot.w, 1);
-  if (s.circle.w > 0) {
-    const note_slips::Rect r = on(s.circle);
+  if (footed) {
+    const note_slips::Rect foot = on(o, o.nameBox), r = on(o, o.circle);
+    drawNoteText(cr, name, kNoteSmall, kStyle.noteFoot * words * k.foot, foot, foot.w, 1);
     const double d = r.w;
-    A.cairo_new_sub_path(cr);
-    A.cairo_arc(cr, r.x + d / 2, r.y + d / 2, (d - kStyle.noteCircleLine) / 2, 0, 2 * kPi);
-    setSource(cr, noteInk(s.filled ? 1 : 0.5));
-    if (s.filled) A.cairo_fill_preserve(cr);
-    A.cairo_set_line_width(cr, kStyle.noteCircleLine);
-    A.cairo_stroke(cr);
-    if (s.filled) {
+    const auto ring = [&] {
+      A.cairo_new_sub_path(cr);
+      A.cairo_arc(cr, r.x + d / 2, r.y + d / 2, (d - kStyle.noteCircleLine) / 2, 0, 2 * kPi);
+      A.cairo_set_line_width(cr, kStyle.noteCircleLine);
+    };
+    if (k.tick < 1) {
+      ring();
+      setSource(cr, noteInk(0.5 * k.foot));
+      A.cairo_stroke(cr);
+    }
+    if (k.tick > 0) {
+      ring();
+      setSource(cr, noteInk(k.tick * k.foot));
+      A.cairo_fill_preserve(cr);
+      A.cairo_stroke(cr);
+      // The short stroke of the check is a third of the way.
+      const double first = std::min(k.tick * 3, 1.0), second = (k.tick * 3 - 1) / 2;
       A.cairo_move_to(cr, r.x + d * 0.29, r.y + d * 0.53);
-      A.cairo_line_to(cr, r.x + d * 0.44, r.y + d * 0.68);
-      A.cairo_line_to(cr, r.x + d * 0.72, r.y + d * 0.35);
+      A.cairo_line_to(cr, r.x + d * mix(0.29, 0.44, first), r.y + d * mix(0.53, 0.68, first));
+      if (second > 0) A.cairo_line_to(cr, r.x + d * mix(0.44, 0.72, second), r.y + d * mix(0.68, 0.35, second));
       A.cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
       A.cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
       A.cairo_set_line_width(cr, kStyle.noteCheckLine);
-      A.cairo_set_source_rgba(cr, 1, 1, 1, 1);
+      A.cairo_set_source_rgba(cr, 1, 1, 1, k.foot);
       A.cairo_stroke(cr);
     }
   }
+  A.cairo_restore(cr);
   endDraw(n, cr);
   n->look = look;
 }
@@ -2802,8 +2822,8 @@ void setNoteTop(double top) {
   g_viewSettleUntil = std::max(g_viewSettleUntil, now() + 0.1);
 }
 
-// Every note to where its item is now, at most 120 times a second. In between
-// a few comparisons.
+// Every note to where its item is now, or on its way there, at most 120 times a
+// second. In between a few comparisons.
 void layoutNotes(const Geo& g, double t, bool viewMoved) {
   g_notes.tick(t);
   g_notes.deliver(g_host);
@@ -2811,45 +2831,42 @@ void layoutNotes(const Geo& g, double t, bool viewMoved) {
   if (t - g_notesLaidAt < 1.0 / 120 && g_noteSprings.empty()) return;
   // While REAPER drags an item it moves without any other sign of it.
   if (g_reaperDrags) g_reaperDrags = (queryPointer().mask & Button1Mask) != 0;
-  if (!viewMoved && !g_notesMoved && !g_reaperDrags && g_noteSprings.empty() && !g_notes.dirty()) return;
+  const bool moving = g_notes.moving();
+  if (!viewMoved && !g_notesMoved && !g_reaperDrags && !moving && g_noteSprings.empty() && !g_notes.dirty()) return;
   g_notesLaidAt = t;
   g_notesMoved = false;
 
   static const note_slips::Measure measure = measureNote;
   static const cursor_overlay::NoteStage::Outline outline = noteOutline;
-  const auto& slips = g_notes.pass(g_host, g.t0, g.spp * g_d, {g.W / g_d, g.H / g_d, g_ui}, measure, outline);
+  g_notes.pass(g_host, g.t0, g.spp * g_d, {g.W / g_d, g.H / g_d, g_ui}, measure, outline);
   // The field goes along with REAPER's window, and what is below a held one
   // can move away.
   const bool busy = !g_notes.board.editing().empty() || !g_notes.board.held().empty();
-  if (!g_notes.changed() && !busy && g_noteSprings.empty() && g_scale == g_noteScale) return;
+  if (!g_notes.changed() && !busy && !moving && g_noteSprings.empty() && g_scale == g_noteScale) return;
   g_noteScale = g_scale;
+  // The field is a window of its own and can't come along with a slip that moves.
+  const auto& looks = g_notes.looks(t, !viewMoved && !g_reaperDrags, g_reduceMotion, g_noteSprings, false);
   std::map<std::string, Node> gone;
   gone.swap(g_slips);
   bool typing = true;
-  for (const note_slips::Slip& s : slips) {
-    const cursor_overlay::Note* note = g_notes.find(s.id);
-    if (!note) continue;
+  for (const cursor_overlay::NoteLook* k : looks) {
+    const note_slips::Slip& s = k->slip;
     Node n = nullptr;
     if (const auto it = gone.find(s.id); it != gone.end()) {
       n = it->second;
       gone.erase(it);
     }
+    if (!n) n = makeNode(g_noteN);
     // A held one above the arrange already hangs from the ruler.
-    const double y = s.held && g_notePoint.y < 0 ? 0 : s.r.y;
-    const Pt at{std::round(s.r.x * g_d), std::round(y * g_d)};
-    if (!n) {
-      n = makeNode(g_noteN);
-      setPos(n, at);
-    } else if (!g_reduceMotion && g_noteSprings.count(note->item)) {
-      springTo(n, {n->ox, n->oy}, at, kStyle.springStiffness);
-    } else {
-      setPos(n, at);
-    }
+    const double y = s.held && g_notePoint.y < 0 ? 0 : k->r.y;
+    setPos(n, {std::round(k->r.x * g_d), std::round(y * g_d)});
     g_slips[s.id] = n;
     raise(n);
-    drawSlip(n, s, *note);
-    setOpacityNow(n, s.held ? kStyle.noteHeld : 1);
-    if (s.form == note_slips::Form::Edit) typing = placeField(s);
+    const double w = std::round(k->r.w * g_d), h = std::round(k->r.h * g_d);
+    const bool seen = w >= 1 && h >= 1;
+    if (seen) drawSlip(n, *k, w, h);
+    setOpacityNow(n, seen ? k->alpha * mix(1, kStyle.noteHeld, k->lift) : 0);
+    if (s.id == g_notes.board.editing()) typing = placeField(s);
   }
   for (auto& [id, n] : gone) removeNode(n);
   placeDrop(g);
@@ -3605,7 +3622,7 @@ bool wantFrames(double t) {
   if (!g_mapped && !(g_dumpPath && *g_dumpPath)) return false;
   if (g_animating || t < g_viewSettleUntil || t < g_marksSettleUntil || t < g_geomSettleUntil) return true;
   if (t - g_newsAt < 0.4) return true;
-  if (notesUp() && (g_notes.dirty() || g_slipButtons || g_reaperDrags)) return true;
+  if (notesUp() && (g_notes.dirty() || g_notes.moving() || g_slipButtons || g_reaperDrags)) return true;
   for (const auto& [id, p] : g_peers)
     if (p.pendingSpring || p.pendingClick || t < p.morph.start + p.morph.dur + 0.1) return true;
   return false;
@@ -4247,14 +4264,14 @@ void setNotes(const std::vector<Note>& notes, bool show) {
   if (!g_main) return;
   g_notes.set(notes, show);
   if (!g_attached) return;
-  if (g_notes.empty()) {
+  if (g_notes.empty()) g_overSlip = false;
+  if (g_notes.idle()) {
     // Nothing left to read or draw: the board forgets what it held.
     g_notes.board.layout({}, {}, measureNote);
     for (auto& [id, n] : g_slips) removeNode(n);
     g_slips.clear();
     setOpacityNow(g_noteDrop, 0);
     setNoteTop(0);
-    g_overSlip = false;
   }
   scheduleFrames();
 }
@@ -4293,6 +4310,8 @@ void settleNotes() {
 }
 
 bool noteInUse() { return g_notes.board.inUse(); }
+
+bool notesMoving() { return g_attached && g_notes.unsettled(); }
 
 NoteSupport noteSupport() {
   return {g_attached, g_attached && g_swellNotes && !g_fieldFailed};

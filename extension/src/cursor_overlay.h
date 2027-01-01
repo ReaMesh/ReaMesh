@@ -297,6 +297,9 @@ void settleNotes();
 // Whether a note is opened, written on, held or ticked off just now: then the
 // layer is needed even with notes hidden.
 bool noteInUse();
+// Whether the notes still have to get to where they were put, or off the screen:
+// a layer that is no longer needed stays until they have.
+bool notesMoving();
 
 // What works here: stickies are drawn, one can type on them. Without a layer
 // nothing does.

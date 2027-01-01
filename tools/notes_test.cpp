@@ -1,7 +1,8 @@
 // Unit test for the pure helpers behind the notes in the arrange:
 // extension/src/note_tie.h (which item a note belongs to after an edit) and
 // extension/src/note_slips.h (how the stickies are laid out and take the
-// mouse). No REAPER and no Rust library needed.
+// mouse) and extension/src/note_motion.h (how they get from one look to the
+// next). No REAPER and no Rust library needed.
 //
 // Build & run:
 //   clang++ -std=c++20 -Wall -Wextra -Iextension/src tools/notes_test.cpp
@@ -1523,6 +1524,192 @@ static void testStage() {
   assert(pass().size() == 1 && stageAsked > asked);
 }
 
+// ---------- note_motion.h ----------
+
+static void testMotion() {
+  using cursor_overlay::NoteLook;
+  static double scroll, place;
+  scroll = 0, place = 200;
+  cursor_overlay::Host host{};
+  host.noteSpots = [](double, double, std::vector<Note>* notes) {
+    for (Note& n : *notes) n.left = 0 - scroll, n.right = 700 - scroll, n.top = 50, n.bottom = 100, n.x = (n.id == "b" ? 420 : place) - scroll;
+  };
+  host.noteButtons = [](double, double, double, double, std::vector<note_slips::Rect>*) {};
+  host.noteEvent = [](const cursor_overlay::NoteEvent&) {};
+  const auto noDrag = [](const std::string&, note_slips::Rect*) { return false; };
+  cursor_overlay::NoteStage st;
+  double t = 100;
+  bool calm = false, rides = true;
+  std::set<std::string> sprung;
+  const auto pass = [&]() -> const std::vector<const NoteLook*>& {
+    st.tick(t);
+    st.pass(host, scroll, 1, view(), measureText, noDrag);
+    const auto& looks = st.looks(t, true, calm, sprung, rides);
+    sprung.clear();
+    return looks;
+  };
+  const auto look = [&](const std::string& id) -> const NoteLook* {
+    for (const NoteLook* k : pass())
+      if (k->slip.id == id) return k;
+    return nullptr;
+  };
+  // Until it rests; it has to, and soon.
+  const auto settle = [&] {
+    const double from = t;
+    do {
+      pass();
+      t += 1 / 60.0;
+      assert(t - from < 0.5);
+    } while (st.moving());
+  };
+  const auto there = [&](const NoteLook* k) {
+    return k && near(k->r.x, k->slip.r.x) && near(k->r.y, k->slip.r.y) && near(k->r.w, k->slip.r.w) && near(k->r.h, k->slip.r.h) &&
+           near(k->alpha, 1) && near(k->was, 0) && near(k->lift, 0);
+  };
+  const auto sticky = [](const std::string& id, const std::string& text) {
+    cursor_overlay::Note n;
+    n.id = id;
+    n.item = "item " + id;
+    n.text = text;
+    n.mine = true;
+    return n;
+  };
+
+  // Those a project comes with are simply there. One whose text is cut off
+  // comes to rest like any other.
+  st.set({sticky("a", kLong)}, true);
+  assert(there(look("a")) && !st.moving() && look("a")->slip.cut);
+
+  // A new one unrolls from its edge, and never gets larger than it will be.
+  st.set({sticky("a", kLong), sticky("b", "louder")}, true);
+  const NoteLook* k = look("b");
+  assert(near(k->r.h, 0) && near(k->alpha, 0) && near(k->r.y, k->slip.r.y) && st.moving() && there(look("a")));
+  for (double h = 0; st.moving(); t += 1 / 60.0) {
+    k = look("b");
+    assert(k->r.h >= h - 1e-9 && k->r.h <= k->slip.r.h + 1e-9 && k->r.w <= k->slip.r.w + 1e-9);
+    h = k->r.h;
+  }
+  assert(there(look("b")));
+
+  // Opened it grows from where it is, and turned back on the way it goes on
+  // from there: nothing ever jumps.
+  const double slim = look("b")->r.w;
+  st.board.open("b");
+  k = look("b");
+  assert(k->slip.form == Form::Open && near(k->r.w, slim) && near(k->foot, 0));
+  double w = slim;
+  for (int i = 0; i < 40; ++i) {
+    if (i == 5) st.board.close();
+    if (i == 9) st.board.open("b");
+    k = look("b");
+    assert(std::fabs(k->r.w - w) < 30);
+    w = k->r.w;
+    t += 1 / 60.0;
+  }
+  settle();
+  assert(there(look("b")) && near(look("b")->foot, 1) && look("b")->r.w > slim);
+  // The same words in the same place don't fade; those that break anew do.
+  st.board.close();
+  assert(near(look("b")->was, 0));
+  st.board.open("a");
+  assert(near(look("a")->was, 1) && look("a")->before.cut);
+  settle();
+  st.board.close();
+  settle();
+
+  // Scrolling takes a slip along at once, resting or not.
+  scroll = 37;
+  assert(there(look("b")) && !st.moving());
+  st.board.open("b");
+  pass();
+  t += 0.05;
+  k = look("b");
+  const double at = k->r.x, high = k->r.h;
+  scroll = 60;
+  k = look("b");
+  assert(near(k->r.x, at - 23) && near(k->r.h, high));
+  scroll = 0;
+  st.board.close();
+  settle();
+
+  // Its item sprang somewhere else: the slip comes after it.
+  const double old = look("a")->r.x;
+  place = 260;
+  sprung = {"item a"};
+  assert(near(look("a")->r.x, old) && st.moving());
+  settle();
+  assert(near(look("a")->r.x, old + 60));
+  place = 200;
+  assert(near(look("a")->r.x, old) && !st.moving());
+
+  // In the field: with one that is a window of its own the paper is there at
+  // once, and what is typed never waits for it.
+  rides = false;
+  assert(st.edit(host, "b") && there(look("b")));
+  rides = true;
+  settle();
+  st.typed("one\ntwo\nthree");
+  assert(there(look("b")));
+  st.typed("one");
+  assert(look("b")->r.h > look("b")->slip.r.h);
+  st.finish(host, true, true);
+  settle();
+  assert(there(look("b")) && look("b")->slip.text == "one");
+
+  // One that was deleted rolls up, scrolls along meanwhile, and is gone.
+  st.set({sticky("a", kLong)}, true);
+  k = look("b");
+  const double full = k->r.h, left = k->r.x;
+  assert(near(k->alpha, 1));
+  t += 0.05;
+  scroll = 10;
+  k = look("b");
+  assert(k->alpha < 0.8 && k->r.h < full && near(k->r.x, left - 10) && k->slip.text == "one");
+  scroll = 0;
+  settle();
+  assert(!look("b") && !st.moving() && !st.idle());
+
+  // Scrolled out of view and back in there is nothing to see of it.
+  scroll = 5000;
+  assert(pass().empty() && !st.moving());
+  scroll = 0;
+  assert(there(look("a")) && !st.moving());
+
+  // Switched off and on again; on the way back it goes on from where it was.
+  st.set({sticky("a", kLong)}, false);
+  pass();
+  t += 0.03;
+  const double dim = look("a")->alpha;
+  st.set({sticky("a", kLong)}, true);
+  assert(near(look("a")->alpha, dim) && dim < 1);
+  settle();
+  assert(there(look("a")));
+  st.set({sticky("a", kLong)}, false);
+  settle();
+  assert(pass().empty());
+  st.set({sticky("a", kLong)}, true);
+  assert(near(look("a")->alpha, 0));
+  settle();
+
+  // "Reduce motion": it fades, and has its size and place at once.
+  calm = true;
+  st.set({sticky("a", kLong), sticky("b", "louder")}, true);
+  k = look("b");
+  assert(near(k->alpha, 0) && near(k->r.h, k->slip.r.h) && near(k->r.w, k->slip.r.w));
+  settle();
+  st.board.open("b");
+  k = look("b");
+  assert(near(k->r.w, k->slip.r.w) && near(k->foot, 0));
+  settle();
+  calm = false;
+
+  // The last one goes: until it has, there is something to draw.
+  st.set({}, true);
+  assert(st.unsettled() && look("a") && st.empty() && !st.idle() && st.moving());
+  settle();
+  assert(pass().empty() && st.idle() && !st.unsettled());
+}
+
 int main() {
   testPlaces();
   testPlainEdits();
@@ -1540,6 +1727,7 @@ int main() {
   testDrags();
   testScrolling();
   testStage();
+  testMotion();
   randomRuns("files", 1500, false, false, 99.7);
   randomRuns("MIDI", 1500, true, false, 99.5);
   randomRuns("takes, playrates", 750, false, true, 99.2);

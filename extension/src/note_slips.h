@@ -118,6 +118,7 @@ struct Slip {
   Rect textBox;
   double wrap = 0;  // width the text is laid out with, that of textBox
   int lines = 0;    // ends with "..." after that many
+  bool cut = false;  // and there is more of it
   std::string number;  // of a pile: how many, opened which of them ("2/3")
   Rect numberBox;
   std::string next;  // the note a click on the number opens
@@ -394,6 +395,11 @@ class Board {
     return !open_.empty() || !edit_.empty() || !held_.empty() ||
            std::any_of(ticks_.begin(), ticks_.end(), [](const auto& t) { return !t.second.sent; });
   }
+  // Ticked off for good, and only waiting to be taken from the notes.
+  bool sent(const std::string& id) const {
+    const auto i = ticks_.find(id);
+    return i != ticks_.end() && i->second.sent;
+  }
   bool dirty() const { return dirty_; }
   std::vector<Event> events() { return std::exchange(events_, {}); }
 
@@ -432,10 +438,6 @@ class Board {
     hover_.clear();
   }
 
-  bool sent(const std::string& id) const {
-    const auto i = ticks_.find(id);
-    return i != ticks_.end() && i->second.sent;
-  }
   bool grown(const std::string& id) const { return id == edit_ || id == peek_ || id == open_ || ticks_.count(id); }
 
   static bool inRow(const Note& n) { return !n.hidden && n.bottom > n.clipTop; }
@@ -565,6 +567,7 @@ class Board {
     o.text = flat(n.text);
     o.wrap = std::min(f.wrap, f.w - 2 * kPadX * s - numberWidth(number));
     o.lines = f.lines;
+    o.cut = size(o.text, o.wrap).lines > o.lines;
     o.textBox = {x + kPadX * s, y + kPadTop * s, o.wrap, f.lines * kLine * s};
     return o;
   }

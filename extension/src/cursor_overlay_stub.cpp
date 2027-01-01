@@ -24,6 +24,7 @@ std::string editedNote() { return {}; }
 void endNote(bool) {}
 void settleNotes() {}
 bool noteInUse() { return false; }
+bool notesMoving() { return false; }
 NoteSupport noteSupport() { return {}; }
 int noteKey(void*) { return 0; }
 bool isNoteField(void*) { return false; }
